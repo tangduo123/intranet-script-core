@@ -51,11 +51,11 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.6";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.7";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
 const EXPECTED_SBOM_CREATED = "2026-08-02T03:11:43Z";
 
-test("the source and distributable metadata declare one rc.6 product identity", async () => {
+test("the source and distributable metadata declare one rc.7 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -77,7 +77,7 @@ test("the source and distributable metadata declare one rc.6 product identity", 
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
 });
 
-test("the public release surfaces declare rc.6 assets and preserve the failed rc.5 audit truth", async () => {
+test("the public release surfaces declare rc.7 assets and preserve the failed rc.5 and rc.6 audit truth", async () => {
   const [rootReadme, releaseReadme, releaseNotes] = await Promise.all([
     readFile(rootReadmePath, "utf8"),
     readFile(releaseReadmePath, "utf8"),
@@ -86,21 +86,44 @@ test("the public release surfaces declare rc.6 assets and preserve the failed rc
   const normalizedReleaseNotes = releaseNotes.replace(/\s+/gu, " ");
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.6.zip",
-    "intranet-script-core-0.1.0-rc.6.zip.sha256",
-    "intranet-script-core-0.1.0-rc.6.build-receipt.json",
+    "intranet-script-core-0.1.0-rc.7.zip",
+    "intranet-script-core-0.1.0-rc.7.zip.sha256",
+    "intranet-script-core-0.1.0-rc.7.build-receipt.json",
   ]) {
     assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
   }
-  assert.doesNotMatch(rootReadme, /intranet-script-core-0\.1\.0-rc\.5\.(?:zip|build-receipt\.json)/u);
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.6（Windows prerelease）$/mu);
-  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.6$/mu);
+  assert.doesNotMatch(
+    rootReadme,
+    /intranet-script-core-0\.1\.0-rc\.(?:5|6)\.(?:zip|build-receipt\.json)/u,
+  );
+  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.7（Windows prerelease）$/mu);
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.7$/mu);
   assert.match(normalizedReleaseNotes, /rc\.5.*LOCAL_FAILED_PRE_BUILD_SOURCE_CLOSURE/isu);
+  assert.match(
+    normalizedReleaseNotes,
+    /rc\.5 frozen local identity is commit `ee16f4d379e439f75633f1f5f7b8c0205e60d025`, tree `50d8f43e3a60cfe7d8fd7a4f24fa341c3ee12940`, and annotated tag object `87938284b08a122a989bf282a92e1c9412e4de6b`\./u,
+  );
   assert.match(normalizedReleaseNotes, /No rc\.5 build assets were produced; no push or GitHub Release occurred\./u);
-  assert.match(normalizedReleaseNotes, /Its annotated tag remains unchanged as local audit evidence\./u);
+  assert.match(normalizedReleaseNotes, /rc\.6.*LOCAL_FAILED_POST_BUILD_CUSTOMER_GUIDE_VERSION_DRIFT/isu);
+  assert.match(
+    normalizedReleaseNotes,
+    /rc\.6 frozen local identity is commit `00eb67d62263348ac825caa285067fac7922ace5`, tree `3b1285464205f56bfc1f98176c150aea131591a2`, and annotated tag object `5a9dc2dab879a0f161bd60f45b63db4872c0a425`\./u,
+  );
+  assert.match(
+    normalizedReleaseNotes,
+    /All repository gates, source closure, runtime staging, two fresh builds, and public verification passed locally\./u,
+  );
+  assert.match(
+    normalizedReleaseNotes,
+    /The candidate stopped before offline lifecycle, push, or GitHub Release because post-build review found that USER-GUIDE\.zh-CN\.md still named rc\.5 assets\./u,
+  );
+  assert.match(
+    normalizedReleaseNotes,
+    /The rc\.5 and rc\.6 annotated tags remain unchanged as local audit evidence\./u,
+  );
 });
 
-test("the rc.6 release notes state the implemented network-policy binding contract", async () => {
+test("the rc.7 release notes state the implemented network-policy binding contract", async () => {
   const releaseNotes = (await readFile(releaseNotesPath, "utf8")).replace(/\s+/gu, " ");
 
   assert.doesNotMatch(

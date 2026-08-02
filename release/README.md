@@ -1,4 +1,4 @@
-# intranet-script-core 0.1.0-rc.6（Windows prerelease）
+# intranet-script-core 0.1.0-rc.7（Windows prerelease）
 
 这是一个面向外部 OpenCode 1.18.9 宿主的 MVP1。核心仅限自动化脚本生成及其确定性生命周期。
 它是领域中立、Windows 原生、loopback 单用户的 Release candidate。

@@ -21,12 +21,19 @@ export const PRODUCTION_FROZEN_RC5 = Object.freeze({
   tree: "50d8f43e3a60cfe7d8fd7a4f24fa341c3ee12940",
 });
 
+export const PRODUCTION_FROZEN_RC6 = Object.freeze({
+  commit: "00eb67d62263348ac825caa285067fac7922ace5",
+  tagObject: "5a9dc2dab879a0f161bd60f45b63db4872c0a425",
+  tree: "3b1285464205f56bfc1f98176c150aea131591a2",
+});
+
 const BASE_POLICY = Object.freeze({
-  expectedCommitCount: 3,
+  expectedCommitCount: 4,
   expectedTags: Object.freeze([
     "intranet-script-core-0.1.0-rc.4",
     "intranet-script-core-0.1.0-rc.5",
     "intranet-script-core-0.1.0-rc.6",
+    "intranet-script-core-0.1.0-rc.7",
   ]),
   forbiddenAncestors: Object.freeze(["83dd080d70fec5dc66fb12921a5c1ee40ba252ec"]),
   allowedRootEntries: Object.freeze([
@@ -88,6 +95,21 @@ function git(root, args, allowedStatuses = [0]) {
   return execution;
 }
 
+function inspectAnnotatedTagObject(root, objectId) {
+  const lines = git(root, ["cat-file", "-p", objectId]).stdout.split(/\r?\n/u);
+  const headerEnd = lines.indexOf("");
+  const headers = headerEnd >= 0 ? lines.slice(0, headerEnd) : lines;
+  const value = (name) => {
+    const prefix = `${name} `;
+    return headers.find((line) => line.startsWith(prefix))?.slice(prefix.length) ?? "";
+  };
+  return {
+    embeddedTagName: value("tag"),
+    targetObjectType: value("type"),
+    targetObjectId: value("object").toLowerCase(),
+  };
+}
+
 function inspectRepository(root, policy) {
   const head = git(root, ["rev-parse", "--verify", "HEAD"]).stdout.trim();
   const commitCount = Number(git(root, ["rev-list", "--count", "HEAD"]).stdout.trim());
@@ -114,6 +136,17 @@ function inspectRepository(root, policy) {
   const frozenRc5Tree = frozenRc5Exists
     ? git(root, ["rev-parse", `${policy.frozenRc5.commit}^{tree}`]).stdout.trim()
     : "";
+  const frozenRc6Exists = git(root, ["cat-file", "-e", `${policy.frozenRc6.commit}^{commit}`], [0, 128])
+    .status === 0;
+  const frozenRc6AndParents = frozenRc6Exists
+    ? git(root, ["rev-list", "--parents", "--max-count=1", policy.frozenRc6.commit])
+      .stdout.trim()
+      .split(/\s+/u)
+    : [];
+  const frozenRc6Parents = frozenRc6AndParents.slice(1);
+  const frozenRc6Tree = frozenRc6Exists
+    ? git(root, ["rev-parse", `${policy.frozenRc6.commit}^{tree}`]).stdout.trim()
+    : "";
   const forbiddenAncestors = policy.forbiddenAncestors.filter((ancestor) => {
     const object = git(root, ["cat-file", "-e", `${ancestor}^{commit}`], [0, 128]);
     return object.status === 0
@@ -136,7 +169,10 @@ function inspectRepository(root, policy) {
     .filter(Boolean)
     .map((record) => {
       const [name, objectType, objectId] = record.split("\0");
-      return { name, objectType, objectId };
+      const tagObject = objectType === "tag"
+        ? inspectAnnotatedTagObject(root, objectId)
+        : { embeddedTagName: "", targetObjectType: "", targetObjectId: "" };
+      return { name, objectType, objectId, ...tagObject };
     })
     .sort((left, right) => left.name.localeCompare(right.name, "en"));
 
@@ -152,6 +188,9 @@ function inspectRepository(root, policy) {
     frozenRc5Exists,
     frozenRc5Parents,
     frozenRc5Tree,
+    frozenRc6Exists,
+    frozenRc6Parents,
+    frozenRc6Tree,
     forbiddenAncestors,
     rootEntries,
     trackedPaths,
@@ -222,10 +261,31 @@ function validateRepository(repository, policy) {
         });
       }
     }
-    if (repository.headParents[0] !== policy.frozenRc5.commit) {
+    if (!repository.frozenRc6Exists) {
+      violations.push({ code: "RC6_COMMIT_MISSING", expected: policy.frozenRc6.commit });
+    } else {
+      if (repository.frozenRc6Tree !== policy.frozenRc6.tree) {
+        violations.push({
+          code: "RC6_TREE_MISMATCH",
+          expected: policy.frozenRc6.tree,
+          actual: repository.frozenRc6Tree,
+        });
+      }
+      if (
+        repository.frozenRc6Parents.length !== 1
+        || repository.frozenRc6Parents[0] !== policy.frozenRc5.commit
+      ) {
+        violations.push({
+          code: "RC6_PARENT_COMMIT_MISMATCH",
+          expected: [policy.frozenRc5.commit],
+          actual: repository.frozenRc6Parents,
+        });
+      }
+    }
+    if (repository.headParents[0] !== policy.frozenRc6.commit) {
       violations.push({
-        code: "RC6_PARENT_COMMIT_MISMATCH",
-        expected: policy.frozenRc5.commit,
+        code: "RC7_PARENT_COMMIT_MISMATCH",
+        expected: policy.frozenRc6.commit,
         actual: repository.headParents[0],
       });
     }
@@ -251,6 +311,7 @@ function validateRepository(repository, policy) {
       const rc4Tag = repository.tags.find(({ name }) => name === policy.expectedTags[0]);
       const rc5Tag = repository.tags.find(({ name }) => name === policy.expectedTags[1]);
       const rc6Tag = repository.tags.find(({ name }) => name === policy.expectedTags[2]);
+      const rc7Tag = repository.tags.find(({ name }) => name === policy.expectedTags[3]);
       if (rc4Tag.objectType === "tag" && rc4Tag.objectId !== policy.frozenRc4.tagObject) {
         violations.push({
           code: "RC4_TAG_OBJECT_MISMATCH",
@@ -285,13 +346,42 @@ function validateRepository(repository, policy) {
           actual: rc5Target,
         });
       }
+      if (rc6Tag.objectType === "tag" && rc6Tag.objectId !== policy.frozenRc6.tagObject) {
+        violations.push({
+          code: "RC6_TAG_OBJECT_MISMATCH",
+          tag: rc6Tag.name,
+          expected: policy.frozenRc6.tagObject,
+          actual: rc6Tag.objectId,
+        });
+      }
       const rc6Target = git(repository.root, ["rev-parse", `${rc6Tag.name}^{commit}`]).stdout.trim();
-      if (rc6Target !== repository.head) {
+      if (rc6Target !== policy.frozenRc6.commit) {
         violations.push({
           code: "TAG_COMMIT_MISMATCH",
           tag: rc6Tag.name,
-          expected: repository.head,
+          expected: policy.frozenRc6.commit,
           actual: rc6Target,
+        });
+      }
+      if (rc7Tag.objectType === "tag" && rc7Tag.embeddedTagName !== rc7Tag.name) {
+        violations.push({
+          code: "RC7_TAG_NAME_MISMATCH",
+          tag: rc7Tag.name,
+          expected: rc7Tag.name,
+          actual: rc7Tag.embeddedTagName,
+        });
+      }
+      if (
+        rc7Tag.objectType === "tag"
+        && (rc7Tag.targetObjectType !== "commit" || rc7Tag.targetObjectId !== repository.head)
+      ) {
+        violations.push({
+          code: "RC7_TAG_TARGET_MISMATCH",
+          tag: rc7Tag.name,
+          expectedType: "commit",
+          actualType: rc7Tag.targetObjectType,
+          expectedObject: repository.head,
+          actualObject: rc7Tag.targetObjectId,
         });
       }
     }
@@ -327,10 +417,11 @@ export function guardRepository(
   {
     frozenRc4 = PRODUCTION_FROZEN_RC4,
     frozenRc5 = PRODUCTION_FROZEN_RC5,
+    frozenRc6 = PRODUCTION_FROZEN_RC6,
   } = {},
 ) {
   const root = path.resolve(repositoryRoot);
-  const policy = { ...BASE_POLICY, frozenRc4, frozenRc5 };
+  const policy = { ...BASE_POLICY, frozenRc4, frozenRc5, frozenRc6 };
   const repository = inspectRepository(root, policy);
   const violations = validateRepository(repository, policy);
   return {
@@ -349,6 +440,9 @@ export function guardRepository(
       frozenRc5Exists: repository.frozenRc5Exists,
       frozenRc5Parents: repository.frozenRc5Parents,
       frozenRc5Tree: repository.frozenRc5Tree,
+      frozenRc6Exists: repository.frozenRc6Exists,
+      frozenRc6Parents: repository.frozenRc6Parents,
+      frozenRc6Tree: repository.frozenRc6Tree,
       forbiddenAncestors: repository.forbiddenAncestors,
       rootEntries: repository.rootEntries,
       trackedPathCount: repository.trackedPaths.length,
@@ -359,6 +453,7 @@ export function guardRepository(
       expectedTags: policy.expectedTags,
       frozenRc4: policy.frozenRc4,
       frozenRc5: policy.frozenRc5,
+      frozenRc6: policy.frozenRc6,
       allowedRootEntries: policy.allowedRootEntries,
       forbiddenRootEntries: policy.forbiddenRootEntries,
       forbiddenNamedPathRule: policy.forbiddenNamedPathRule,

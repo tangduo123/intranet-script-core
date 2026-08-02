@@ -173,7 +173,7 @@ Remove-Variable AuthDocument, ProviderAuth, SelectedAuth
 - provider 官方 API base URL；
 - 组织针对该 provider **默认 endpoint** 的 egress 登记。
 
-本 rc.5 guided contract 固定 `gatewayUrlRef=null`，runtime 使用产品私有 `OPENCODE_CONFIG`，project config 在该 runtime 中禁止读取。客户 OpenCode 配置中的 custom baseURL 不会进入该 runtime，所以不能据此声称 custom endpoint 已生效。custom baseURL 或 custom gateway 若是所选 provider 的依赖，本 rc.5 guided path 必须停止，不能声称 `READY`。
+该 guided contract 固定 `gatewayUrlRef=null`，runtime 使用产品私有 `OPENCODE_CONFIG`，project config 在该 runtime 中禁止读取。客户 OpenCode 配置中的 custom baseURL 不会进入该 runtime，所以不能据此声称 custom endpoint 已生效。custom baseURL 或 custom gateway 若是所选 provider 的依赖，该 guided path 必须停止，不能声称 `READY`。
 
 当前只支持 provider 默认 API endpoint。不要搜索、读取或合并客户 OpenCode 配置，也不要把 resolved config 打到终端；无法从上述权威来源确认默认 API base URL 时必须停止。
 

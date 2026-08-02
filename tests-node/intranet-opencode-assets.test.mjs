@@ -527,6 +527,19 @@ test("the customer guide extracts the verified archive into a fresh payload root
   assert.ok(installCommand > dispatcherCheck, "the dispatcher file check must precede install");
 });
 
+test("the customer guide keeps the guided endpoint contract independent of release candidates", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+
+  assert.doesNotMatch(
+    guide,
+    /\brc\.(?:4|5|6)\b/iu,
+    "the customer journey must not couple the guided contract to an obsolete release candidate",
+  );
+});
+
 test("the customer guide obtains the model endpoint hostname from an authoritative source", async () => {
   const guide = await fs.readFile(
     path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
@@ -559,7 +572,7 @@ test("the customer guide obtains the model endpoint hostname from an authoritati
   assert.doesNotMatch(
     endpointSection,
     /\$UsesCustomBaseUrl|\$OpenCodeConfigFile|provider\.<id>\.options\.baseURL|Get-Content[^\r\n]*OpenCodeConfig/u,
-    "the rc.5 guided path must not read or infer a customer OpenCode config",
+    "the guided path must not read or infer a customer OpenCode config",
   );
   assert.match(endpointSection, /\$ModelEndpointHost\s*=\s*\$EndpointUri\.Host/u);
   assert.match(
