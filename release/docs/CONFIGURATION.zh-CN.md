@@ -138,7 +138,7 @@ $env:INTRANET_TARGET_HOST_APPROVAL = "exact:app.qa.corp.internal"
 $env:INTRANET_TARGET_HOST_APPROVAL = "suffix:qa.corp.internal"
 ```
 
-若 `INTRANET_TARGET_BASE_URL=https://app.qa.corp.internal`，上面两种规则都可匹配；
+若 `INTRANET_TARGET_BASE_URL` 中的 hostname 是 `app.qa.corp.internal`，上面两种规则都可匹配；
 `suffix:qa.corp.internal` 不会匹配 `evilqa.corp.internal`。suffix 必须是至少两段的 DNS 名，
 IP 地址只能用 `exact:<ip>`。比较时按小写 ASCII hostname 进行，不接受尾随点；产品不执行
 DNS 查询、反向解析或网络探测。该变量缺失、格式非法或与 URL hostname 不匹配都会在

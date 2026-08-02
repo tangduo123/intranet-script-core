@@ -15,11 +15,18 @@ export const PRODUCTION_FROZEN_RC4 = Object.freeze({
   tree: "e63a7c39e68c4fa42c1f7358873b0097c5eb299d",
 });
 
+export const PRODUCTION_FROZEN_RC5 = Object.freeze({
+  commit: "ee16f4d379e439f75633f1f5f7b8c0205e60d025",
+  tagObject: "87938284b08a122a989bf282a92e1c9412e4de6b",
+  tree: "50d8f43e3a60cfe7d8fd7a4f24fa341c3ee12940",
+});
+
 const BASE_POLICY = Object.freeze({
-  expectedCommitCount: 2,
+  expectedCommitCount: 3,
   expectedTags: Object.freeze([
     "intranet-script-core-0.1.0-rc.4",
     "intranet-script-core-0.1.0-rc.5",
+    "intranet-script-core-0.1.0-rc.6",
   ]),
   forbiddenAncestors: Object.freeze(["83dd080d70fec5dc66fb12921a5c1ee40ba252ec"]),
   allowedRootEntries: Object.freeze([
@@ -96,6 +103,17 @@ function inspectRepository(root, policy) {
   const rootTree = rootCommit
     ? git(root, ["rev-parse", `${rootCommit}^{tree}`]).stdout.trim()
     : "";
+  const frozenRc5Exists = git(root, ["cat-file", "-e", `${policy.frozenRc5.commit}^{commit}`], [0, 128])
+    .status === 0;
+  const frozenRc5AndParents = frozenRc5Exists
+    ? git(root, ["rev-list", "--parents", "--max-count=1", policy.frozenRc5.commit])
+      .stdout.trim()
+      .split(/\s+/u)
+    : [];
+  const frozenRc5Parents = frozenRc5AndParents.slice(1);
+  const frozenRc5Tree = frozenRc5Exists
+    ? git(root, ["rev-parse", `${policy.frozenRc5.commit}^{tree}`]).stdout.trim()
+    : "";
   const forbiddenAncestors = policy.forbiddenAncestors.filter((ancestor) => {
     const object = git(root, ["cat-file", "-e", `${ancestor}^{commit}`], [0, 128]);
     return object.status === 0
@@ -131,6 +149,9 @@ function inspectRepository(root, policy) {
     rootCommits,
     rootCommit,
     rootTree,
+    frozenRc5Exists,
+    frozenRc5Parents,
+    frozenRc5Tree,
     forbiddenAncestors,
     rootEntries,
     trackedPaths,
@@ -180,10 +201,31 @@ function validateRepository(repository, policy) {
         actual: repository.rootTree,
       });
     }
-    if (repository.headParents[0] !== policy.frozenRc4.commit) {
+    if (!repository.frozenRc5Exists) {
+      violations.push({ code: "RC5_COMMIT_MISSING", expected: policy.frozenRc5.commit });
+    } else {
+      if (repository.frozenRc5Tree !== policy.frozenRc5.tree) {
+        violations.push({
+          code: "RC5_TREE_MISMATCH",
+          expected: policy.frozenRc5.tree,
+          actual: repository.frozenRc5Tree,
+        });
+      }
+      if (
+        repository.frozenRc5Parents.length !== 1
+        || repository.frozenRc5Parents[0] !== policy.frozenRc4.commit
+      ) {
+        violations.push({
+          code: "RC5_PARENT_COMMIT_MISMATCH",
+          expected: [policy.frozenRc4.commit],
+          actual: repository.frozenRc5Parents,
+        });
+      }
+    }
+    if (repository.headParents[0] !== policy.frozenRc5.commit) {
       violations.push({
-        code: "RC5_PARENT_COMMIT_MISMATCH",
-        expected: policy.frozenRc4.commit,
+        code: "RC6_PARENT_COMMIT_MISMATCH",
+        expected: policy.frozenRc5.commit,
         actual: repository.headParents[0],
       });
     }
@@ -208,6 +250,7 @@ function validateRepository(repository, policy) {
       }
       const rc4Tag = repository.tags.find(({ name }) => name === policy.expectedTags[0]);
       const rc5Tag = repository.tags.find(({ name }) => name === policy.expectedTags[1]);
+      const rc6Tag = repository.tags.find(({ name }) => name === policy.expectedTags[2]);
       if (rc4Tag.objectType === "tag" && rc4Tag.objectId !== policy.frozenRc4.tagObject) {
         violations.push({
           code: "RC4_TAG_OBJECT_MISMATCH",
@@ -225,13 +268,30 @@ function validateRepository(repository, policy) {
           actual: rc4Target,
         });
       }
+      if (rc5Tag.objectType === "tag" && rc5Tag.objectId !== policy.frozenRc5.tagObject) {
+        violations.push({
+          code: "RC5_TAG_OBJECT_MISMATCH",
+          tag: rc5Tag.name,
+          expected: policy.frozenRc5.tagObject,
+          actual: rc5Tag.objectId,
+        });
+      }
       const rc5Target = git(repository.root, ["rev-parse", `${rc5Tag.name}^{commit}`]).stdout.trim();
-      if (rc5Target !== repository.head) {
+      if (rc5Target !== policy.frozenRc5.commit) {
         violations.push({
           code: "TAG_COMMIT_MISMATCH",
           tag: rc5Tag.name,
-          expected: repository.head,
+          expected: policy.frozenRc5.commit,
           actual: rc5Target,
+        });
+      }
+      const rc6Target = git(repository.root, ["rev-parse", `${rc6Tag.name}^{commit}`]).stdout.trim();
+      if (rc6Target !== repository.head) {
+        violations.push({
+          code: "TAG_COMMIT_MISMATCH",
+          tag: rc6Tag.name,
+          expected: repository.head,
+          actual: rc6Target,
         });
       }
     }
@@ -262,9 +322,15 @@ function validateRepository(repository, policy) {
   return violations;
 }
 
-export function guardRepository(repositoryRoot, { frozenRc4 = PRODUCTION_FROZEN_RC4 } = {}) {
+export function guardRepository(
+  repositoryRoot,
+  {
+    frozenRc4 = PRODUCTION_FROZEN_RC4,
+    frozenRc5 = PRODUCTION_FROZEN_RC5,
+  } = {},
+) {
   const root = path.resolve(repositoryRoot);
-  const policy = { ...BASE_POLICY, frozenRc4 };
+  const policy = { ...BASE_POLICY, frozenRc4, frozenRc5 };
   const repository = inspectRepository(root, policy);
   const violations = validateRepository(repository, policy);
   return {
@@ -280,6 +346,9 @@ export function guardRepository(repositoryRoot, { frozenRc4 = PRODUCTION_FROZEN_
       rootCommits: repository.rootCommits,
       rootCommit: repository.rootCommit,
       rootTree: repository.rootTree,
+      frozenRc5Exists: repository.frozenRc5Exists,
+      frozenRc5Parents: repository.frozenRc5Parents,
+      frozenRc5Tree: repository.frozenRc5Tree,
       forbiddenAncestors: repository.forbiddenAncestors,
       rootEntries: repository.rootEntries,
       trackedPathCount: repository.trackedPaths.length,
@@ -289,6 +358,7 @@ export function guardRepository(repositoryRoot, { frozenRc4 = PRODUCTION_FROZEN_
       expectedCommitCount: policy.expectedCommitCount,
       expectedTags: policy.expectedTags,
       frozenRc4: policy.frozenRc4,
+      frozenRc5: policy.frozenRc5,
       allowedRootEntries: policy.allowedRootEntries,
       forbiddenRootEntries: policy.forbiddenRootEntries,
       forbiddenNamedPathRule: policy.forbiddenNamedPathRule,

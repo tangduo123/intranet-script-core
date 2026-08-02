@@ -6,12 +6,17 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 const EXPECTED_DESCRIPTION = "MVP1 standalone automation-script generation core for the external OpenCode 1.18.9 host.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.5";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.6";
 const FROZEN_RC4 = Object.freeze({
   commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
   tag: "intranet-script-core-0.1.0-rc.4",
   tagObject: "d26e41a66313ccaba65b011a650597fb1fcb9e38",
   tree: "e63a7c39e68c4fa42c1f7358873b0097c5eb299d",
+});
+const FROZEN_RC5 = Object.freeze({
+  commit: "ee16f4d379e439f75633f1f5f7b8c0205e60d025",
+  tag: "intranet-script-core-0.1.0-rc.5",
+  tree: "50d8f43e3a60cfe7d8fd7a4f24fa341c3ee12940",
 });
 const REQUIRED_ARGUMENTS = [
   "--repository",
@@ -177,6 +182,19 @@ async function getJson(url) {
   return response.json();
 }
 
+async function getOptionalJson(url) {
+  const response = await fetch(url, {
+    headers: {
+      accept: "application/vnd.github+json",
+      "user-agent": "intranet-script-core-publication-verifier",
+      "x-github-api-version": "2022-11-28",
+    },
+  });
+  if (response.status === 404) return { exists: false, value: null };
+  if (!response.ok) throw new Error(`GET ${url.pathname} returned HTTP ${response.status}`);
+  return { exists: true, value: await response.json() };
+}
+
 async function download(url) {
   const response = await fetch(url, {
     headers: { "user-agent": "intranet-script-core-publication-verifier" },
@@ -196,19 +214,32 @@ async function verify() {
   const apiBase = options.get("--api-base") || "https://api.github.com";
   const repositoryPath = `/repos/${repositoryName}`;
 
-  const [repository, mainRef, commitObject, frozenRc4CommitObject, tagRefs, release, notes] = await Promise.all([
+  const [
+    repository,
+    mainRef,
+    commitObject,
+    frozenRc5CommitObject,
+    frozenRc4CommitObject,
+    tagRefs,
+    release,
+    failedRc5Release,
+    notes,
+  ] = await Promise.all([
     getJson(apiUrl(apiBase, repositoryPath)),
     getJson(apiUrl(apiBase, `${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC5.commit}`)),
     getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC4.commit}`)),
     getJson(apiUrl(apiBase, `${repositoryPath}/git/matching-refs/tags/`, "per_page=100")),
     getJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(expectedTag)}`)),
+    getOptionalJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC5.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
   const remoteTree = await getJson(apiUrl(apiBase, `${repositoryPath}/git/trees/${commitTreeSha}`, "recursive=1"));
   const expectedTagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${expectedTag}`);
   const frozenRc4TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC4.tag}`);
+  const failedRc5TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC5.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(apiBase, `${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
     : null;
@@ -277,11 +308,30 @@ async function verify() {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC4.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC5.commit) {
     violations.push({
-      code: "REMOTE_RC5_PARENT_MISMATCH",
-      expected: [FROZEN_RC4.commit],
+      code: "REMOTE_RC6_PARENT_MISMATCH",
+      expected: [FROZEN_RC5.commit],
       actual: currentParents,
+    });
+  }
+  const frozenRc5Parents = Array.isArray(frozenRc5CommitObject.parents)
+    ? frozenRc5CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(frozenRc5CommitObject.sha ?? "").toLowerCase() !== FROZEN_RC5.commit
+    || String(frozenRc5CommitObject.tree?.sha ?? "").toLowerCase() !== FROZEN_RC5.tree
+    || frozenRc5Parents.length !== 1
+    || frozenRc5Parents[0] !== FROZEN_RC4.commit
+  ) {
+    violations.push({
+      code: "FROZEN_RC5_COMMIT_MISMATCH",
+      expected: { commit: FROZEN_RC5.commit, tree: FROZEN_RC5.tree, parents: [FROZEN_RC4.commit] },
+      actual: {
+        commit: String(frozenRc5CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(frozenRc5CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: frozenRc5Parents,
+      },
     });
   }
   const frozenRc4Parents = Array.isArray(frozenRc4CommitObject.parents)
@@ -311,6 +361,14 @@ async function verify() {
     || tagNames.some((name, index) => name !== expectedTagNames[index])
   ) {
     violations.push({ code: "TAG_SET_MISMATCH", expected: expectedTagNames, actual: tagNames });
+  }
+  if (failedRc5TagRef) {
+    violations.push({
+      code: "FAILED_RC5_TAG_PUBLISHED",
+      tag: FROZEN_RC5.tag,
+      objectType: failedRc5TagRef.object?.type ?? null,
+      objectSha: failedRc5TagRef.object?.sha ?? null,
+    });
   }
   if (!expectedTagRef) {
     violations.push({ code: "EXPECTED_TAG_MISSING", tag: expectedTag });
@@ -470,6 +528,13 @@ async function verify() {
   if (bodyDigest !== notesDigest) {
     violations.push({ code: "RELEASE_BODY_MISMATCH", notesSha256: notesDigest, bodySha256: bodyDigest });
   }
+  if (failedRc5Release.exists) {
+    violations.push({
+      code: "FAILED_RC5_RELEASE_PUBLISHED",
+      tag: FROZEN_RC5.tag,
+      releaseId: failedRc5Release.value?.id ?? null,
+    });
+  }
 
   return {
     schemaVersion: 1,
@@ -485,7 +550,7 @@ async function verify() {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FROZEN_RC4.commit,
+      expectedParent: FROZEN_RC5.commit,
       remoteParents: currentParents,
     },
     tree: {
@@ -514,6 +579,17 @@ async function verify() {
       tagObject: frozenRc4TagRef?.object?.sha ?? null,
       annotated: frozenRc4TagRef?.object?.type === "tag",
       tagCommit: String(frozenRc4TagObject?.object?.sha ?? "").toLowerCase() || null,
+    },
+    frozenRc5: {
+      commit: FROZEN_RC5.commit,
+      remoteCommit: String(frozenRc5CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FROZEN_RC5.tree,
+      remoteTree: String(frozenRc5CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: frozenRc5Parents,
+      tag: FROZEN_RC5.tag,
+      tagPublished: Boolean(failedRc5TagRef),
+      releasePublished: failedRc5Release.exists,
+      releaseId: failedRc5Release.value?.id ?? null,
     },
     release: {
       id: release.id,

@@ -11,18 +11,23 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(repositoryRoot, "scripts", "intranet-github-publication-verify.mjs");
 const repository = "tangduo123/intranet-script-core";
-const expectedTag = "intranet-script-core-0.1.0-rc.5";
+const expectedTag = "intranet-script-core-0.1.0-rc.6";
 const frozenRc4 = Object.freeze({
   commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
   tag: "intranet-script-core-0.1.0-rc.4",
   tagObject: "d26e41a66313ccaba65b011a650597fb1fcb9e38",
   tree: "e63a7c39e68c4fa42c1f7358873b0097c5eb299d",
 });
+const frozenRc5 = Object.freeze({
+  commit: "ee16f4d379e439f75633f1f5f7b8c0205e60d025",
+  tag: "intranet-script-core-0.1.0-rc.5",
+  tree: "50d8f43e3a60cfe7d8fd7a4f24fa341c3ee12940",
+});
 const expectedDescription = "MVP1 standalone automation-script generation core for the external OpenCode 1.18.9 host.";
 const expectedAssetNames = [
-  "intranet-script-core-0.1.0-rc.5.build-receipt.json",
-  "intranet-script-core-0.1.0-rc.5.zip",
-  "intranet-script-core-0.1.0-rc.5.zip.sha256",
+  "intranet-script-core-0.1.0-rc.6.build-receipt.json",
+  "intranet-script-core-0.1.0-rc.6.zip",
+  "intranet-script-core-0.1.0-rc.6.zip.sha256",
 ];
 
 function sha256(buffer) {
@@ -103,17 +108,17 @@ async function createPublicationFixture(mutate = () => {}) {
   const commit = runGit(localRoot, ["rev-parse", "HEAD"]);
   const commitTreeSha = runGit(localRoot, ["rev-parse", "HEAD^{tree}"]);
   const tree = localTree(localRoot);
-  const notes = "# intranet-script-core 0.1.0-rc.5\r\n\r\nOpenCode 1.18.9 automation script generation MVP1.\r\n";
+  const notes = "# intranet-script-core 0.1.0-rc.6\r\n\r\nOpenCode 1.18.9 automation script generation MVP1.\r\n";
   await fs.writeFile(notesPath, notes, "utf8");
 
   const assetBodies = new Map();
-  const zipName = "intranet-script-core-0.1.0-rc.5.zip";
-  const zipBody = Buffer.from("deterministic rc.5 ZIP fixture\n", "utf8");
+  const zipName = "intranet-script-core-0.1.0-rc.6.zip";
+  const zipBody = Buffer.from("deterministic rc.6 ZIP fixture\n", "utf8");
   assetBodies.set(zipName, zipBody);
   assetBodies.set(`${zipName}.sha256`, Buffer.from(`${sha256(zipBody)}  ${zipName}\n`, "utf8"));
   assetBodies.set(
-    "intranet-script-core-0.1.0-rc.5.build-receipt.json",
-    Buffer.from(`${JSON.stringify({ schemaVersion: 1, version: "0.1.0-rc.5" }, null, 2)}\n`, "utf8"),
+    "intranet-script-core-0.1.0-rc.6.build-receipt.json",
+    Buffer.from(`${JSON.stringify({ schemaVersion: 1, version: "0.1.0-rc.6" }, null, 2)}\n`, "utf8"),
   );
   await Promise.all([...assetBodies].map(([name, body]) => fs.writeFile(path.join(assetsRoot, name), body)));
 
@@ -130,6 +135,11 @@ async function createPublicationFixture(mutate = () => {}) {
     commitObject: {
       sha: commit,
       tree: { sha: commitTreeSha },
+      parents: [{ sha: frozenRc5.commit }],
+    },
+    frozenRc5CommitObject: {
+      sha: frozenRc5.commit,
+      tree: { sha: frozenRc5.tree },
       parents: [{ sha: frozenRc4.commit }],
     },
     frozenRc4CommitObject: {
@@ -160,6 +170,7 @@ async function createPublicationFixture(mutate = () => {}) {
       body: notes.replaceAll("\r\n", "\n"),
       assets: [],
     },
+    failedRc5Release: null,
     assetBodies,
   };
   mutate(state);
@@ -173,6 +184,7 @@ async function createPublicationFixture(mutate = () => {}) {
       [prefix, state.repository],
       [`${prefix}/git/ref/heads/main`, state.mainRef],
       [`${prefix}/git/commits/${commit}`, state.commitObject],
+      [`${prefix}/git/commits/${frozenRc5.commit}`, state.frozenRc5CommitObject],
       [`${prefix}/git/commits/${frozenRc4.commit}`, state.frozenRc4CommitObject],
       [`${prefix}/git/trees/${commit}`, state.tree],
       [`${prefix}/git/trees/${commitTreeSha}`, state.tree],
@@ -181,6 +193,9 @@ async function createPublicationFixture(mutate = () => {}) {
       [`${prefix}/git/tags/${frozenRc4.tagObject}`, state.frozenRc4TagObject],
       [`${prefix}/releases/tags/${expectedTag}`, state.release],
     ]);
+    if (state.failedRc5Release !== null) {
+      jsonRoutes.set(`${prefix}/releases/tags/${frozenRc5.tag}`, state.failedRc5Release);
+    }
     if (jsonRoutes.has(url.pathname)) {
       response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       response.end(`${JSON.stringify(jsonRoutes.get(url.pathname))}\n`);
@@ -230,7 +245,7 @@ async function createPublicationFixture(mutate = () => {}) {
   };
 }
 
-test("the publication verifier accepts a complete public rc.5 fixture with byte-stable JSON", async () => {
+test("the publication verifier accepts public rc.6 while rc.5 remains an untagged unreleased parent", async () => {
   const fixture = await createPublicationFixture();
   try {
     const first = await runVerifier(fixture);
@@ -253,8 +268,8 @@ test("the publication verifier accepts a complete public rc.5 fixture with byte-
     assert.equal(report.main.expectedCommit, fixture.commit);
     assert.equal(report.main.remoteCommit, fixture.commit);
     assert.equal(report.main.localCommit, fixture.commit);
-    assert.equal(report.main.expectedParent, frozenRc4.commit);
-    assert.deepEqual(report.main.remoteParents, [frozenRc4.commit]);
+    assert.equal(report.main.expectedParent, frozenRc5.commit);
+    assert.deepEqual(report.main.remoteParents, [frozenRc5.commit]);
     assert.equal(report.tree.truncated, false);
     assert.equal(report.tree.remoteBlobCount, 2);
     assert.equal(report.tree.localBlobCount, 2);
@@ -270,6 +285,17 @@ test("the publication verifier accepts a complete public rc.5 fixture with byte-
       tagObject: frozenRc4.tagObject,
       annotated: true,
       tagCommit: frozenRc4.commit,
+    });
+    assert.deepEqual(report.frozenRc5, {
+      commit: frozenRc5.commit,
+      remoteCommit: frozenRc5.commit,
+      tree: frozenRc5.tree,
+      remoteTree: frozenRc5.tree,
+      parents: [frozenRc4.commit],
+      tag: frozenRc5.tag,
+      tagPublished: false,
+      releasePublished: false,
+      releaseId: null,
     });
     assert.equal(report.release.prerelease, true);
     assert.equal(report.release.draft, false);
@@ -333,7 +359,7 @@ test("the publication verifier rejects drift in the public repository descriptio
 
 test("the publication verifier rejects release body drift after LF normalization", async () => {
   const fixture = await createPublicationFixture((state) => {
-    state.release.body = "# intranet-script-core 0.1.0-rc.5\n\nDrifted release notes.\n";
+    state.release.body = "# intranet-script-core 0.1.0-rc.6\n\nDrifted release notes.\n";
   });
   try {
     const execution = await runVerifier(fixture);
@@ -397,7 +423,7 @@ test("the publication verifier rejects a moved or recreated frozen rc.4 tag", as
   }
 });
 
-test("the publication verifier rejects a current commit that is not the sole child of rc.4", async () => {
+test("the publication verifier rejects a current commit that is not the sole child of rc.5", async () => {
   const unexpectedParent = "f".repeat(40);
   const fixture = await createPublicationFixture((state) => {
     state.commitObject.parents = [{ sha: unexpectedParent }];
@@ -409,8 +435,8 @@ test("the publication verifier rejects a current commit that is not the sole chi
     const report = JSON.parse(execution.stdout);
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "REMOTE_RC5_PARENT_MISMATCH",
-      expected: [frozenRc4.commit],
+      code: "REMOTE_RC6_PARENT_MISMATCH",
+      expected: [frozenRc5.commit],
       actual: [unexpectedParent],
     }]);
   } finally {
@@ -418,7 +444,88 @@ test("the publication verifier rejects a current commit that is not the sole chi
   }
 });
 
-test("the publication verifier rejects a lightweight rc.5 tag", async () => {
+test("the publication verifier rejects drift in the frozen rc.5 commit or tree", async () => {
+  const driftedTree = "9".repeat(40);
+  const fixture = await createPublicationFixture((state) => {
+    state.frozenRc5CommitObject.tree.sha = driftedTree;
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.equal(execution.stderr, "", execution.stderr);
+    const report = JSON.parse(execution.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "FROZEN_RC5_COMMIT_MISMATCH",
+      expected: {
+        commit: frozenRc5.commit,
+        tree: frozenRc5.tree,
+        parents: [frozenRc4.commit],
+      },
+      actual: {
+        commit: frozenRc5.commit,
+        tree: driftedTree,
+        parents: [frozenRc4.commit],
+      },
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects publication of the failed local rc.5 tag", async () => {
+  const localAuditTagObject = "87938284b08a122a989bf282a92e1c9412e4de6b";
+  const fixture = await createPublicationFixture((state) => {
+    state.tagRefs.push({
+      ref: `refs/tags/${frozenRc5.tag}`,
+      object: { type: "tag", sha: localAuditTagObject },
+    });
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.equal(execution.stderr, "", execution.stderr);
+    const report = JSON.parse(execution.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [
+      {
+        code: "TAG_SET_MISMATCH",
+        expected: [frozenRc4.tag, expectedTag],
+        actual: [frozenRc4.tag, frozenRc5.tag, expectedTag],
+      },
+      {
+        code: "FAILED_RC5_TAG_PUBLISHED",
+        tag: frozenRc5.tag,
+        objectType: "tag",
+        objectSha: localAuditTagObject,
+      },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects publication of a failed rc.5 release", async () => {
+  const fixture = await createPublicationFixture((state) => {
+    state.failedRc5Release = { id: 405, tag_name: frozenRc5.tag };
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.equal(execution.stderr, "", execution.stderr);
+    const report = JSON.parse(execution.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "FAILED_RC5_RELEASE_PUBLISHED",
+      tag: frozenRc5.tag,
+      releaseId: 405,
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects a lightweight rc.6 tag", async () => {
   const fixture = await createPublicationFixture((state) => {
     const ref = state.tagRefs.find(({ ref: name }) => name === `refs/tags/${expectedTag}`);
     ref.object.type = "commit";
@@ -439,7 +546,7 @@ test("the publication verifier rejects a lightweight rc.5 tag", async () => {
   }
 });
 
-test("the publication verifier rejects any tag in addition to frozen rc.4 and current rc.5", async () => {
+test("the publication verifier rejects any tag in addition to frozen rc.4 and current rc.6", async () => {
   const extraTag = "intranet-script-core-0.1.0-rc.3";
   const fixture = await createPublicationFixture((state) => {
     state.tagRefs.push({ ref: `refs/tags/${extraTag}`, object: { type: "tag", sha: "d".repeat(40) } });
@@ -460,8 +567,8 @@ test("the publication verifier rejects any tag in addition to frozen rc.4 and cu
   }
 });
 
-test("the publication verifier rejects a release that is missing one of the three rc.5 assets", async () => {
-  const missingAsset = "intranet-script-core-0.1.0-rc.5.build-receipt.json";
+test("the publication verifier rejects a release that is missing one of the three rc.6 assets", async () => {
+  const missingAsset = "intranet-script-core-0.1.0-rc.6.build-receipt.json";
   const fixture = await createPublicationFixture((state) => {
     state.assetBodies.delete(missingAsset);
   });
@@ -482,7 +589,7 @@ test("the publication verifier rejects a release that is missing one of the thre
 });
 
 test("the publication verifier rejects a same-size asset whose downloaded digest drifted", async () => {
-  const assetName = "intranet-script-core-0.1.0-rc.5.zip";
+  const assetName = "intranet-script-core-0.1.0-rc.6.zip";
   const fixture = await createPublicationFixture((state) => {
     const drifted = Buffer.from(state.assetBodies.get(assetName));
     drifted[0] ^= 1;

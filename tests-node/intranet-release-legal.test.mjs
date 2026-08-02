@@ -40,16 +40,22 @@ const dependencyManifestPath = fileURLToPath(
 const releaseNotesPath = fileURLToPath(
   new URL("../RELEASE-NOTES.md", import.meta.url),
 );
+const rootReadmePath = fileURLToPath(
+  new URL("../README.md", import.meta.url),
+);
+const releaseReadmePath = fileURLToPath(
+  new URL("../release/README.md", import.meta.url),
+);
 
 const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.5";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.6";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
 const EXPECTED_SBOM_CREATED = "2026-08-02T03:11:43Z";
 
-test("the source and distributable metadata declare one rc.5 product identity", async () => {
+test("the source and distributable metadata declare one rc.6 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -71,7 +77,30 @@ test("the source and distributable metadata declare one rc.5 product identity", 
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
 });
 
-test("the rc.5 release notes state the implemented network-policy binding contract", async () => {
+test("the public release surfaces declare rc.6 assets and preserve the failed rc.5 audit truth", async () => {
+  const [rootReadme, releaseReadme, releaseNotes] = await Promise.all([
+    readFile(rootReadmePath, "utf8"),
+    readFile(releaseReadmePath, "utf8"),
+    readFile(releaseNotesPath, "utf8"),
+  ]);
+  const normalizedReleaseNotes = releaseNotes.replace(/\s+/gu, " ");
+
+  for (const assetName of [
+    "intranet-script-core-0.1.0-rc.6.zip",
+    "intranet-script-core-0.1.0-rc.6.zip.sha256",
+    "intranet-script-core-0.1.0-rc.6.build-receipt.json",
+  ]) {
+    assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
+  }
+  assert.doesNotMatch(rootReadme, /intranet-script-core-0\.1\.0-rc\.5\.(?:zip|build-receipt\.json)/u);
+  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.6（Windows prerelease）$/mu);
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.6$/mu);
+  assert.match(normalizedReleaseNotes, /rc\.5.*LOCAL_FAILED_PRE_BUILD_SOURCE_CLOSURE/isu);
+  assert.match(normalizedReleaseNotes, /No rc\.5 build assets were produced; no push or GitHub Release occurred\./u);
+  assert.match(normalizedReleaseNotes, /Its annotated tag remains unchanged as local audit evidence\./u);
+});
+
+test("the rc.6 release notes state the implemented network-policy binding contract", async () => {
   const releaseNotes = (await readFile(releaseNotesPath, "utf8")).replace(/\s+/gu, " ");
 
   assert.doesNotMatch(

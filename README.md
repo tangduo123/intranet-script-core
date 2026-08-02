@@ -20,9 +20,9 @@ customer may choose to hand off to the first real Generation preflight.
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.5.zip`
-- `intranet-script-core-0.1.0-rc.5.zip.sha256`
-- `intranet-script-core-0.1.0-rc.5.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.6.zip`
+- `intranet-script-core-0.1.0-rc.6.zip.sha256`
+- `intranet-script-core-0.1.0-rc.6.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
 receipt, extract the ZIP to a fresh directory, then follow the ordered customer
@@ -58,8 +58,8 @@ configuration uses `INTRANET_TARGET_BASE_URL`, with
 
 This repository contains the complete product source, tests, release builder,
 legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
-history is the frozen product-only rc.4 root plus one product-only rc.5
-remediation commit.
+history is the frozen product-only rc.4 root, the retained failed rc.5 audit
+commit, and one product-only rc.6 remediation commit.
 
 ```powershell
 npm test
