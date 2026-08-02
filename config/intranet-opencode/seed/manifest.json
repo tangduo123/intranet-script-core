@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "intranet-playwright-seed-bundle.v1",
+  "id": "playwright-1.61.0-neutral-seed",
+  "entry": "tests/seed.spec.ts",
+  "files": [
+    {
+      "path": "tests/seed.spec.ts",
+      "sha256": "26e975f2a7278f28c62fa93f255a9a9a4fa104a73921d3fe76452d9bdd1cb679"
+    }
+  ],
+  "digest": "548173001ad993e9343f383ba9c2c3b40253117f13279c5511cef39e719cdc53"
+}

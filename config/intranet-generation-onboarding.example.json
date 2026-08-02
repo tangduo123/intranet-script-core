@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "intranet-generation-onboarding-input.v2",
+  "provider": "<REVIEWED_PROVIDER>",
+  "model": "<REVIEWED_PROVIDER>/<REVIEWED_MODEL>",
+  "generationProfile": {
+    "id": "<REVIEWED_PROFILE_ID>",
+    "projectId": "<REVIEWED_PROJECT_ID>",
+    "version": 2,
+    "targetRef": {
+      "kind": "neutral-target",
+      "id": "<REVIEWED_TARGET_ID>"
+    },
+    "secretRefs": []
+  },
+  "targetBinding": {
+    "id": "<REVIEWED_BINDING_ID>",
+    "version": 2,
+    "targetClass": "neutral-loopback",
+    "targetRef": {
+      "kind": "neutral-target",
+      "id": "<REVIEWED_TARGET_ID>"
+    },
+    "baseUrlRef": "INTRANET_TARGET_BASE_URL",
+    "bindingMacKeyRef": "INTRANET_BINDING_MAC_KEY",
+    "credentialRef": {
+      "kind": "opencode-auth",
+      "id": "<REVIEWED_CREDENTIAL_ID>"
+    },
+    "modelTransport": {
+      "endpointHostRef": "INTRANET_MODEL_ENDPOINT_HOST",
+      "gatewayUrlRef": null,
+      "httpProxyRef": null,
+      "httpsProxyRef": null,
+      "noProxyRef": null,
+      "nodeExtraCaCertRef": null
+    },
+    "browserTransport": {
+      "strategy": "direct",
+      "proxyRef": null
+    },
+    "networkPolicyRef": null,
+    "modelEndpointPolicyRef": {
+      "id": "<REVIEWED_ENDPOINT_POLICY_ID>",
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  }
+}

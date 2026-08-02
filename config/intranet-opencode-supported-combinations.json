@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "intranet-opencode-supported-combinations.v1",
+  "combinations": [
+    {
+      "id": "opencode-1.18.9-node-24.14.1-playwright-1.61.0-target-independent-pgh",
+      "openCodeVersion": "1.18.9",
+      "nodeVersion": "24.14.1",
+      "playwrightVersion": "1.61.0",
+      "playwrightSpecParserDigest": "9201df11ae9c9ee1febd587c5013c4f862aa7e9981b92b86ccbbbd37e71f9124",
+      "cliContractVersion": "opencode-json-v1",
+      "exportContractVersion": "opencode-export-role-transcript-v1",
+      "generationOutputProtocolVersion": "playwright-role-output.v2",
+      "roleContractVersion": "playwright-1.61.0-official-pgh-v5",
+      "agentToolContractVersion": "playwright-1.61.0-opencode-exact-official-v1",
+      "agentToolContractDigest": "da5d173356eb88e8e616be81fae2d9d8dbcc5850be944e2d2260b02cf1683ca7",
+      "dataLoaderDigest": "826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a",
+      "mcpLauncherDigest": "72cf5782f807ba61119409c0cfa700f751e49a4ff802bb9a8246f4276795a3de",
+      "promptPolicyVersion": "mvp1-target-independent-official-v3",
+      "configDigest": "022574ab55cc816a798d0fa2204cb13930f1e34e23fc65f185acbf300356d8ed",
+      "promptSetDigest": "35e120ae204d58fe9a89dfbaa85dd55557e4e1005d90d98acae27159cda6948e",
+      "roleContractDigest": "64a41b49c83aedb289ee64d5699e1ab35f8f3a094b7f3d5dee990f90e8aa0352"
+    }
+  ]
+}

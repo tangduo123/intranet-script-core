@@ -1,0 +1,17 @@
+# Deterministic source and release inputs use LF on every platform.
+* text=auto eol=lf
+
+# Scripts that must stay LF even on Windows checkout
+*.sh text eol=lf
+
+# Preserve reviewed upstream legal bytes that intentionally contain trailing tabs.
+release/legal/nodejs-24.14.1-LICENSE whitespace=-blank-at-eol
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.zip binary
+*.hyb binary
+*.dll binary
+*.pb binary

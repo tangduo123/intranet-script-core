@@ -1,0 +1,1477 @@
+import nodeTest from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+let chromium = null;
+try {
+  ({ chromium } = await import("@playwright/test"));
+} catch {
+  const explicitEntry = process.env.AIAUTOTEST_PLAYWRIGHT_TEST_ENTRY;
+  if (explicitEntry) ({ chromium } = await import(pathToFileURL(explicitEntry).href));
+}
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+process.env.PLAYWRIGHT_BROWSERS_PATH ??= path.join(root, ".playwright-browsers");
+const test = chromium ? nodeTest : nodeTest.skip;
+
+nodeTest("MVP1 UI 保留生成审阅、只通过项目级 Run 合同执行且不暴露内部里程碑", async () => {
+  const [html, script] = await Promise.all([
+    fs.readFile(path.join(root, "web", "intranet-workbench.html"), "utf8"),
+    fs.readFile(path.join(root, "web", "assets", "intranet-workbench.js"), "utf8"),
+  ]);
+  for (const marker of [
+    'id="generationDesk"',
+    'id="generateScript"',
+    'id="scriptReview"',
+    'id="approveConfirmation"',
+    'id="rejectReason"',
+    'id="futureExecution"',
+    'id="futureResults"',
+    'id="previewRun"',
+    'id="runHistoryList"',
+  ]) {
+    assert.match(html, new RegExp(marker), `missing MVP1 review marker ${marker}`);
+  }
+  for (const endpoint of [
+    "/api/intranet/generation/doctor",
+    "/script-versions",
+    "/generate",
+    "/approve",
+    "/reject",
+    "/api/intranet/runs/preview",
+    "/api/intranet/runs",
+  ]) {
+    assert.match(script, new RegExp(endpoint.replaceAll("/", "\\/")), `missing UI API contract ${endpoint}`);
+  }
+  assert.match(script, /AbortController/, "generation/review/Run operations must be cancellable");
+  assert.doesNotMatch(script, /api\/intranet\/tasks\/[^\n]*(?:execute|results)/, "legacy task-scoped execution/results APIs must remain unused");
+  assert.doesNotMatch(`${html}\n${script}`, /INTRA(?:2|3|[-— ]?[23])/iu);
+  assert.match(`${html}\n${script}`, /MVP1/iu);
+  assert.match(`${html}\n${script}`, /OpenCode 1\.18\.9/iu);
+});
+
+test("中文为默认界面，切换到 English 后会持久化且不会翻译用户数据", async () => {
+  const app = await startWorkbenchApp();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+
+    await page.getByRole("heading", { name: "自动化脚本生成核心" }).waitFor();
+    assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+    await page.getByText("Guest checkout 原文", { exact: true }).waitFor();
+
+    await page.getByRole("button", { name: "English" }).click();
+    await page.getByRole("heading", { name: "Automation script generation core" }).waitFor();
+    assert.equal(await page.locator("html").getAttribute("lang"), "en");
+    await page.getByText("Guest checkout 原文", { exact: true }).waitFor();
+
+    await page.reload();
+    await page.getByRole("heading", { name: "Automation script generation core" }).waitFor();
+    assert.equal(await page.locator("html").getAttribute("lang"), "en");
+
+    await page.getByRole("button", { name: "中文" }).click();
+    await page.reload();
+    await page.getByRole("heading", { name: "自动化脚本生成核心" }).waitFor();
+    assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("非技术测试员可以粘贴一个独立场景并按固定本机身份创建任务", async () => {
+  let createRequest;
+  const createdTask = {
+    ...defaultTasks()[0],
+    id: "AUT-000002",
+    title: "会员升级不改写",
+    scenario: "Given a guest, when 升级 succeeds, then show the original member number.",
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "POST" && request.pathname === "/api/intranet/tasks") {
+        createRequest = request;
+        return { payload: { ok: true, task: createdTask } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("textbox", { name: "任务标题" }).fill(createdTask.title);
+    await page.getByRole("textbox", { name: "独立场景" }).fill(createdTask.scenario);
+    await page.getByRole("button", { name: "记录任务" }).click();
+
+    await page.getByText(createdTask.title, { exact: true }).waitFor();
+    await page.getByText(createdTask.scenario, { exact: true }).waitFor();
+    assert.deepEqual(createRequest?.body, {
+      title: createdTask.title,
+      scenario: createdTask.scenario,
+    });
+    assert.equal(createRequest?.headers["x-aiautotest-project"], "project-local");
+    assert.equal(createRequest?.headers["x-aiautotest-actor"], "local-operator");
+    assert.match(createRequest?.headers["idempotency-key"] || "", /^ui-create-task-/);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("迟到的初始任务读取不会覆盖已经创建的任务", async () => {
+  let releaseInitialTaskRead = () => {};
+  const initialTaskReadGate = new Promise((resolve) => {
+    releaseInitialTaskRead = resolve;
+  });
+  const createdTask = {
+    ...defaultTasks()[0],
+    id: "AUT-000002",
+    title: "Mutation wins over initial task load",
+    scenario: "The task created after navigation remains visible when the initial list response arrives late.",
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: async (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/tasks") {
+        await initialTaskReadGate;
+        return { payload: { ok: true, tasks: [], recovery: { source: "current", stale: false } } };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/tasks") {
+        return { payload: { ok: true, task: createdTask } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await waitUntil(() => app.requests.some(
+      (request) => request.method === "GET" && request.pathname === "/api/intranet/tasks",
+    ));
+
+    await page.getByRole("textbox", { name: "任务标题" }).fill(createdTask.title);
+    await page.getByRole("textbox", { name: "独立场景" }).fill(createdTask.scenario);
+    await page.getByRole("button", { name: "记录任务" }).click();
+    await page.getByText(createdTask.title, { exact: true }).waitFor();
+    releaseInitialTaskRead();
+    await page.waitForTimeout(80);
+
+    await page.getByText(createdTask.title, { exact: true }).waitFor();
+    assert.equal(await page.locator("#taskCount").textContent(), "1");
+    assert.match(await page.locator("#selectedTaskSummary").textContent(), /AUT-000002/);
+  } finally {
+    releaseInitialTaskRead();
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("嵌套 schema-less JSON、多记录启停与原始类型会原样提交并呈现", async () => {
+  let saveRequest;
+  const jsonText = JSON.stringify(
+    {
+      records: [
+        {
+          name: "primary",
+          data: {
+            customer: { profile: { tier: "guest" } },
+            quantity: 2,
+            notify: true,
+            token: "${env:WORKBENCH_TOKEN}",
+          },
+        },
+        {
+          name: "parked",
+          enabled: false,
+          data: { customer: { profile: { tier: "member" } }, quantity: 1, notify: false },
+        },
+      ],
+    },
+    null,
+    2,
+  );
+  const dataset = {
+    id: "DATA-000001",
+    projectId: "project-local",
+    name: "checkout-inputs",
+    version: 1,
+    digest: "a".repeat(64),
+    records: JSON.parse(jsonText).records.map((record) => ({ enabled: record.enabled !== false, ...record })),
+    preflight: {
+      ready: false,
+      recordCounts: { enabled: 1, disabled: 1 },
+      fieldTypes: {
+        "customer.profile.tier": "string",
+        notify: "boolean",
+        quantity: "number",
+        token: "secret-ref",
+      },
+      secretRefs: [
+        { key: "WORKBENCH_TOKEN", status: "provided" },
+        { key: "MISSING_TOKEN", status: "missing" },
+      ],
+    },
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "POST" && request.pathname === "/api/intranet/datasets") {
+        saveRequest = request;
+        return { payload: { ok: true, dataset } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("textbox", { name: "数据集名称" }).fill(dataset.name);
+    await page.getByRole("textbox", { name: "JSON 数据" }).fill(jsonText);
+    await page.getByRole("button", { name: "保存 JSON" }).click();
+
+    await page.getByText("1 启用 · 1 停用", { exact: true }).waitFor();
+    await page.getByText("customer.profile.tier · string", { exact: true }).waitFor();
+    await page.getByText("token · secret-ref", { exact: true }).waitFor();
+    await page.getByText("WORKBENCH_TOKEN · 已提供", { exact: true }).waitFor();
+    await page.getByText("MISSING_TOKEN · 缺失", { exact: true }).waitFor();
+    await page.getByText(dataset.digest, { exact: true }).waitFor();
+    assert.deepEqual(saveRequest?.body, { name: dataset.name, jsonText });
+    assert.equal(saveRequest?.headers["x-aiautotest-project"], "project-local");
+    assert.equal(saveRequest?.headers["x-aiautotest-actor"], "local-operator");
+    assert.match(saveRequest?.headers["idempotency-key"] || "", /^ui-save-dataset-/);
+
+    await page.getByRole("button", { name: "English" }).click();
+    await page.getByText("WORKBENCH_TOKEN · provided", { exact: true }).waitFor();
+    await page.getByText("MISSING_TOKEN · missing", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("迟到的初始数据集读取不会覆盖已经保存的数据集", async () => {
+  let releaseInitialDatasetRead = () => {};
+  const initialDatasetReadGate = new Promise((resolve) => {
+    releaseInitialDatasetRead = resolve;
+  });
+  const dataset = {
+    ...defaultDatasets()[0],
+    id: "DATA-000002",
+    name: "mutation-wins-over-initial-dataset-load",
+  };
+  const jsonText = JSON.stringify({ records: dataset.records });
+  const app = await startWorkbenchApp({
+    tasks: [],
+    datasets: [],
+    route: async (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/datasets") {
+        await initialDatasetReadGate;
+        return { payload: { ok: true, datasets: [], recovery: { source: "current", stale: false } } };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/datasets") {
+        return { payload: { ok: true, dataset } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await waitUntil(() => app.requests.some(
+      (request) => request.method === "GET" && request.pathname === "/api/intranet/datasets",
+    ));
+
+    await page.getByRole("textbox", { name: "数据集名称" }).fill(dataset.name);
+    await page.getByRole("textbox", { name: "JSON 数据" }).fill(jsonText);
+    await page.getByRole("button", { name: "保存 JSON" }).click();
+    await page.getByText("JSON 数据已保存", { exact: true }).waitFor();
+    releaseInitialDatasetRead();
+    await page.waitForTimeout(80);
+
+    assert.equal(await page.getByText(dataset.name, { exact: true }).count(), 1);
+    assert.equal(await page.locator("#datasetCount").textContent(), "1");
+    assert.match(await page.locator("#selectedDatasetSummary").textContent(), /DATA-000002/);
+  } finally {
+    releaseInitialDatasetRead();
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("生成预检公开受审工具链与 profile，未选择批准脚本时 Run 保持 fail closed", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return {
+          payload: {
+            ok: true,
+            ready: true,
+            blockers: [],
+            combination,
+            supportedCombination: combination,
+            profiles: [profile],
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/script-versions`) {
+        return { payload: { ok: true, scriptVersions: [], currentApproved: null } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+
+    await page.getByText("OpenCode 工具链已就绪", { exact: true }).waitFor();
+    await page.getByText("fixture-provider/fixture-model", { exact: true }).waitFor();
+    await page.getByText("PROFILE-000001", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "生成候选脚本", exact: true }).isDisabled(), false);
+    assert.equal(await page.getByRole("button", { name: "预览冻结清单", exact: true }).isDisabled(), true);
+    assert.equal(await page.locator("#createRun").isDisabled(), true);
+    assert.equal(app.requests.some(({ pathname }) => /\/(execute|results)(?:\/|$)/.test(pathname)), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("页面启动只读取本地 doctor，用户点击警示按钮后才 POST Generation preflight", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return {
+          payload: {
+            ok: true,
+            ready: false,
+            blockers: ["GENERATION_DOCTOR_NOT_RUN"],
+            combination,
+            supportedCombination: combination,
+            profiles: [profile],
+          },
+        };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
+        return {
+          payload: {
+            ok: true,
+            ready: true,
+            blockers: [],
+            combination,
+            supportedCombination: combination,
+            profiles: [profile],
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByText("此操作将调用已配置的 OpenCode 与 model endpoint；页面启动和状态刷新不会调用。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "运行 Generation 预检", exact: true }).waitFor();
+    assert.equal(app.requests.some(({ method, pathname }) => (
+      method === "POST" && pathname === "/api/intranet/generation/preflight"
+    )), false);
+
+    await page.getByRole("button", { name: "运行 Generation 预检", exact: true }).click();
+    await page.getByText("OpenCode 工具链已就绪", { exact: true }).waitFor();
+    const request = app.requests.find(({ method, pathname }) => (
+      method === "POST" && pathname === "/api/intranet/generation/preflight"
+    ));
+    assert.match(request?.headers["idempotency-key"] || "", /^ui-generation-preflight-/);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("doctor 与 task preflight blockers 可见并在进程启动前保持生成按钮禁用", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return {
+          payload: {
+            ok: true,
+            ready: false,
+            blockers: ["GENERATION_MODEL_PLACEHOLDER", "GENERATION_PROVIDER_PLACEHOLDER"],
+            combination: {
+              ...defaultGenerationCombination(),
+              provider: "placeholder",
+              model: "TODO",
+            },
+            profiles: [],
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: false,
+            blockers: [],
+            generation: {
+              blockers: ["GENERATION_CONFIGURATION_BLOCKED", "EXECUTION_PROFILE_NOT_READY"],
+              profiles: [],
+              combination: null,
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    for (const text of [
+      "模型必须是明确的 provider/model，不能使用占位值",
+      "provider 不能使用占位值",
+      "OpenCode 固定组合尚未就绪",
+      "执行配置尚未开放",
+    ]) {
+      await page.getByText(text, { exact: true }).waitFor();
+    }
+    assert.equal(await page.getByRole("button", { name: "生成候选脚本", exact: true }).isDisabled(), true);
+    assert.equal(app.requests.filter(({ method, pathname }) => method === "POST" && pathname.endsWith("/generate")).length, 0);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("生成候选会冻结任务与 profile 引用，并显示计划、spec、文件、差异、来源和校验", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const scriptVersion = defaultScriptVersion(task, profile, combination);
+  let generationRequest;
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/script-versions`) {
+        return { payload: { ok: true, scriptVersions: [], currentApproved: null } };
+      }
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${task.id}/generate`) {
+        generationRequest = request;
+        return { status: 201, payload: { ok: true, scriptVersion, currentApproved: null, reviewDecision: null } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "生成候选脚本", exact: true }).click();
+
+    await page.getByText("SCRIPT-000001", { exact: true }).first().waitFor();
+    assert.deepEqual(generationRequest?.body, {
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: profile.id, version: profile.version, digest: profile.digest },
+    });
+    assert.match(generationRequest?.headers["idempotency-key"] || "", /^ui-generate-script-/);
+    for (const exactText of [
+      "plans/AUT-000001.plan.md",
+      "tests/generated/AUT-000001.spec.ts",
+      "fixture-provider/fixture-model",
+      task.digest,
+      scriptVersion.digest,
+      profile.digest,
+    ]) {
+      await page.getByText(exactText, { exact: true }).first().waitFor();
+    }
+    assert.equal(await page.locator("#scriptPlan").textContent(), scriptVersion.plan.content);
+    assert.equal(await page.locator("#scriptSpec").textContent(), scriptVersion.spec.content);
+    assert.match(await page.locator("#scriptFiles").textContent(), /场景 原文/);
+    assert.match(await page.locator("#scriptProvenance").textContent(), /fixture-provider\/fixture-model/);
+    assert.match(await page.locator("#scriptLogSummary").textContent(), /planner · ROLE_COMPLETED/);
+    await page.getByText(/尚无批准基线/).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "scriptReview");
+
+    await page.getByRole("button", { name: "English" }).click();
+    assert.equal(await page.locator("#scriptPlan").textContent(), scriptVersion.plan.content);
+    assert.equal(await page.locator("#scriptSpec").textContent(), scriptVersion.spec.content);
+    assert.equal(app.requests.some(({ pathname }) => /\/(execute|results)(?:\/|$)/.test(pathname)), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("生成错误使用稳定本地文案并把焦点移到错误，不回显后端详情或伪造候选", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/preflight")) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/script-versions")) {
+        return { payload: { ok: true, scriptVersions: [], currentApproved: null } };
+      }
+      if (request.method === "POST" && request.pathname.endsWith("/generate")) {
+        return {
+          status: 409,
+          payload: {
+            ok: false,
+            code: "GENERATION_FRESHNESS_CHANGED",
+            message: "backend-only sensitive detail",
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "生成候选脚本", exact: true }).click();
+    await page.getByText("任务或绑定在生成期间变化；迟到候选未发布。", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/backend-only sensitive detail/).count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "generationError");
+    assert.equal(await page.getByText(/SCRIPT-/).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "生成候选脚本", exact: true }).isDisabled(), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("只有勾选明确确认后才能批准候选，并提交 script digest 与 current pointer OCC", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const scriptVersion = defaultScriptVersion(task, profile, combination);
+  let approvalRequest;
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      const scriptBase = `/api/intranet/tasks/${task.id}/script-versions`;
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === scriptBase) {
+        return { payload: { ok: true, scriptVersions: [scriptVersion], currentApproved: null } };
+      }
+      if (request.method === "GET" && request.pathname === `${scriptBase}/${scriptVersion.id}`) {
+        return { payload: { ok: true, scriptVersion, currentApproved: null, reviewDecision: null } };
+      }
+      if (request.method === "POST" && request.pathname === `${scriptBase}/${scriptVersion.id}/approve`) {
+        approvalRequest = request;
+        return {
+          payload: {
+            ok: true,
+            scriptVersion,
+            currentApproved: {
+              scriptVersionId: scriptVersion.id,
+              scriptVersionDigest: scriptVersion.digest,
+              pointerVersion: 1,
+              approvedAt: "2026-07-28T23:10:00.000Z",
+              approvedBy: "local-operator",
+            },
+            reviewDecision: {
+              decision: "approved",
+              actorId: "local-operator",
+              decidedAt: "2026-07-28T23:10:00.000Z",
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("heading", { name: "候选脚本审阅" }).waitFor();
+    const approve = page.getByRole("button", { name: "批准为当前脚本", exact: true });
+    assert.equal(await approve.isDisabled(), true);
+    await page.getByRole("checkbox", { name: /明确批准此版本/ }).check();
+    assert.equal(await approve.isDisabled(), false);
+    await approve.click();
+
+    await page.getByText("已由人工批准 · local-operator · 2026-07-28T23:10:00.000Z", { exact: true }).waitFor();
+    assert.deepEqual(approvalRequest?.body, {
+      expectedScriptVersion: scriptVersion.version,
+      expectedScriptDigest: scriptVersion.digest,
+      expectedCurrentPointerVersion: 0,
+      confirm: true,
+    });
+    assert.match(approvalRequest?.headers["idempotency-key"] || "", /^ui-script-approve-/);
+    assert.equal(await page.getByRole("button", { name: "预览冻结清单", exact: true }).isDisabled(), true);
+    assert.equal(app.requests.some(({ pathname }) => /\/(execute|results)(?:\/|$)/.test(pathname)), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("拒绝原因必填且切换候选不会丢失审阅草稿，提交后原文与不可变引用保留", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const first = defaultScriptVersion(task, profile, combination);
+  const second = {
+    ...defaultScriptVersion(task, profile, combination),
+    id: "SCRIPT-000002",
+    version: 2,
+    digest: "e".repeat(64),
+    spec: { path: "tests/generated/AUT-000001-v2.spec.ts", content: "// 第二候选原文" },
+  };
+  second.files = [{ path: second.spec.path, content: second.spec.content }];
+  const reason = "Missing boundary assertion · 保留原文 SCRIPT-000001";
+  let rejectionRequest;
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: (request) => {
+      const scriptBase = `/api/intranet/tasks/${task.id}/script-versions`;
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === scriptBase) {
+        return { payload: { ok: true, scriptVersions: [first, second], currentApproved: null } };
+      }
+      if (request.method === "GET" && request.pathname === `${scriptBase}/${first.id}`) {
+        return { payload: { ok: true, scriptVersion: first, currentApproved: null, reviewDecision: null } };
+      }
+      if (request.method === "GET" && request.pathname === `${scriptBase}/${second.id}`) {
+        return { payload: { ok: true, scriptVersion: second, currentApproved: null, reviewDecision: null } };
+      }
+      if (request.method === "POST" && request.pathname === `${scriptBase}/${first.id}/reject`) {
+        rejectionRequest = request;
+        return {
+          payload: {
+            ok: true,
+            scriptVersion: first,
+            currentApproved: null,
+            reviewDecision: {
+              decision: "rejected",
+              actorId: "local-operator",
+              decidedAt: "2026-07-28T23:20:00.000Z",
+              reason,
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("heading", { name: "候选脚本审阅" }).waitFor();
+    const reject = page.getByRole("button", { name: "拒绝候选", exact: true });
+    assert.equal(await reject.isDisabled(), true);
+    await page.getByRole("textbox", { name: "拒绝原因" }).fill(reason);
+    await page.getByText("审阅草稿已在本页保留。", { exact: true }).waitFor();
+    assert.equal(await reject.isDisabled(), false);
+
+    await page.getByRole("button", { name: /审阅脚本版本：SCRIPT-000002/ }).click();
+    await page.locator("#scriptReviewIdentity").getByText(/SCRIPT-000002/).waitFor();
+    await page.getByRole("button", { name: /审阅脚本版本：SCRIPT-000001/ }).click();
+    await page.locator("#scriptReviewIdentity").getByText(/SCRIPT-000001/).waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "拒绝原因" }).inputValue(), reason);
+
+    await page.getByRole("button", { name: "English" }).click();
+    assert.equal(await page.getByRole("textbox", { name: "Rejection reason" }).inputValue(), reason);
+    await page.getByRole("button", { name: "Reject candidate", exact: true }).click();
+    await page.getByText(new RegExp(reason)).waitFor();
+
+    assert.deepEqual(rejectionRequest?.body, {
+      expectedScriptVersion: first.version,
+      expectedScriptDigest: first.digest,
+      reason,
+    });
+    assert.match(rejectionRequest?.headers["idempotency-key"] || "", /^ui-script-reject-/);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("生成中的任务切换会 abort 并丢弃迟到候选，不覆盖当前任务审阅状态", async () => {
+  const first = { ...defaultTasks()[0], id: "AUT-000001", title: "Slow generation", digest: "c".repeat(64) };
+  const second = { ...defaultTasks()[0], id: "AUT-000002", title: "Current generation", digest: "f".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const lateCandidate = defaultScriptVersion(first, profile, combination);
+  const app = await startWorkbenchApp({
+    tasks: [first, second],
+    route: async (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      const taskId = request.pathname.split("/")[4];
+      if (request.method === "GET" && request.pathname.endsWith("/preflight")) {
+        return {
+          payload: {
+            ok: true,
+            taskId,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/script-versions")) {
+        return { payload: { ok: true, scriptVersions: [], currentApproved: null } };
+      }
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${first.id}/generate`) {
+        await delay(180);
+        return { status: 201, payload: { ok: true, scriptVersion: lateCandidate, currentApproved: null } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "生成候选脚本", exact: true }).click();
+    await waitUntil(() => app.requests.some(({ method, pathname }) => method === "POST" && pathname.endsWith("/generate")));
+    await page.getByRole("button", { name: /选择任务：Current generation/ }).click();
+    await page.getByText("尚无候选脚本。预检通过后可生成第一个版本。", { exact: true }).waitFor();
+    await page.waitForTimeout(260);
+
+    assert.match(await page.locator("#selectedTaskSummary").textContent(), /AUT-000002 · Current generation/);
+    assert.equal(await page.getByText("SCRIPT-000001", { exact: true }).count(), 0);
+    assert.equal(await page.locator("#scriptReviewContent").isHidden(), true);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("用户取消生成后恢复可操作状态，迟到响应不能发布候选", async () => {
+  const task = { ...defaultTasks()[0], digest: "c".repeat(64) };
+  const combination = defaultGenerationCombination();
+  const profile = defaultGenerationProfile();
+  const lateCandidate = defaultScriptVersion(task, profile, combination);
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    route: async (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: { ok: true, ready: true, blockers: [], combination, profiles: [profile] } };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/preflight")) {
+        return {
+          payload: {
+            ok: true,
+            taskId: task.id,
+            dataReady: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile], combination },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/script-versions")) {
+        return { payload: { ok: true, scriptVersions: [], currentApproved: null } };
+      }
+      if (request.method === "POST" && request.pathname.endsWith("/generate")) {
+        await delay(180);
+        return { status: 201, payload: { ok: true, scriptVersion: lateCandidate, currentApproved: null } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "生成候选脚本", exact: true }).click();
+    const cancel = page.getByRole("button", { name: "取消生成", exact: true });
+    await cancel.waitFor();
+    await cancel.click();
+    await page.getByText("生成已取消；迟到响应不会写入当前页面。", { exact: true }).waitFor();
+    await page.waitForTimeout(260);
+
+    assert.equal(await page.getByText("SCRIPT-000001", { exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "生成候选脚本", exact: true }).isDisabled(), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("选择任务与 JSON 版本后可绑定并预检，生成按 blocker 关闭且 Run 等待批准脚本", async () => {
+  const task = defaultTasks()[0];
+  const dataset = defaultDatasets()[0];
+  let bindRequest;
+  let bound = false;
+  const app = await startWorkbenchApp({
+    tasks: [task],
+    datasets: [dataset],
+    route: (request) => {
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${task.id}/bind-dataset`) {
+        bindRequest = request;
+        bound = true;
+        return {
+          payload: {
+            ok: true,
+            task: {
+              ...task,
+              version: 2,
+              datasetRef: { datasetId: dataset.id, version: dataset.version, digest: dataset.digest },
+              stages: { ...task.stages, data: "ready" },
+            },
+          },
+        };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: bound
+            ? {
+                ok: true,
+                taskId: task.id,
+                dataReady: true,
+                generationReady: false,
+                blockers: [
+                  { code: "EXECUTION_PROFILE_NOT_READY", message: "Execution profile is unavailable." },
+                  { code: "GENERATION_UNAVAILABLE", message: "Generation requires a ready OpenCode preflight." },
+                ],
+              }
+            : {
+                ok: true,
+                taskId: task.id,
+                dataReady: false,
+                generationReady: false,
+                blockers: [{ code: "DATASET_NOT_BOUND", message: "No JSON data set is bound." }],
+              },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: /选择任务.*Guest checkout 原文/ }).click();
+    await page.getByRole("button", { name: /选择数据版本.*checkout-inputs/ }).click();
+    await page.getByRole("button", { name: "绑定所选版本" }).click();
+
+    await page.getByText("数据预检通过", { exact: true }).waitFor();
+    await page.getByText("执行配置尚未开放", { exact: true }).waitFor();
+    assert.deepEqual(bindRequest?.body, {
+      expectedTaskVersion: 1,
+      datasetId: dataset.id,
+      datasetVersion: 1,
+      datasetDigest: dataset.digest,
+    });
+    assert.match(bindRequest?.headers["idempotency-key"] || "", /^ui-bind-dataset-/);
+
+    assert.equal(await page.getByRole("button", { name: "生成候选脚本", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "预览冻结清单", exact: true }).isDisabled(), true);
+    assert.equal(await page.locator("#createRun").isDisabled(), true);
+    await page.getByText("生成配置尚未就绪。", { exact: true }).waitFor();
+    await page.getByText("还没有当前批准脚本。先批准至少一个候选版本。", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("切换任务后迟到的绑定失败不会写入新任务的预检错误", async () => {
+  let releaseBindFailure = () => {};
+  const bindFailureGate = new Promise((resolve) => {
+    releaseBindFailure = resolve;
+  });
+  const first = { ...defaultTasks()[0], id: "AUT-000001", title: "Binding source task" };
+  const second = { ...defaultTasks()[0], id: "AUT-000002", title: "Current task after binding" };
+  const dataset = defaultDatasets()[0];
+  const app = await startWorkbenchApp({
+    tasks: [first, second],
+    datasets: [dataset],
+    route: async (request) => {
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${first.id}/bind-dataset`) {
+        await bindFailureGate;
+        return {
+          status: 409,
+          payload: { ok: false, code: "TASK_VERSION_CONFLICT", message: "old task detail" },
+        };
+      }
+      if (request.method === "GET" && request.pathname.endsWith("/preflight")) {
+        const taskId = request.pathname.includes(second.id) ? second.id : first.id;
+        return {
+          payload: taskId === second.id
+            ? {
+                ok: true,
+                taskId,
+                dataReady: true,
+                generationReady: false,
+                blockers: [{ code: "EXECUTION_PROFILE_NOT_READY" }],
+              }
+            : {
+                ok: true,
+                taskId,
+                dataReady: false,
+                generationReady: false,
+                blockers: [{ code: "DATASET_NOT_BOUND" }],
+              },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "绑定所选版本" }).click();
+    await waitUntil(() => app.requests.some(
+      (request) => request.method === "POST" && request.pathname.endsWith(`${first.id}/bind-dataset`),
+    ));
+
+    await page.getByRole("button", { name: /选择任务.*Current task after binding/ }).click();
+    await page.getByText("数据预检通过", { exact: true }).waitFor();
+    releaseBindFailure();
+    await page.waitForTimeout(80);
+
+    assert.match(await page.locator("#selectedTaskSummary").textContent(), /AUT-000002/);
+    assert.match(await page.locator("#preflightStatus").textContent(), /数据预检通过/);
+    assert.doesNotMatch(await page.locator("#preflightStatus").textContent(), /任务版本已变化/);
+  } finally {
+    releaseBindFailure();
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("切换任务会丢弃迟到预检，并保留尚未保存的场景与 JSON 输入", async () => {
+  const first = { ...defaultTasks()[0], id: "AUT-000001", title: "Slow task" };
+  const second = { ...defaultTasks()[0], id: "AUT-000002", title: "Current task" };
+  const app = await startWorkbenchApp({
+    tasks: [first, second],
+    route: async (request) => {
+      if (request.method !== "GET" || !request.pathname.endsWith("/preflight")) return null;
+      const isSlow = request.pathname.includes(first.id);
+      await delay(isSlow ? 180 : 15);
+      return {
+        payload: isSlow
+          ? {
+              ok: true,
+              taskId: first.id,
+              dataReady: false,
+              generationReady: false,
+              blockers: [{ code: "DATASET_NOT_BOUND", message: "No JSON data set is bound." }],
+            }
+          : {
+              ok: true,
+              taskId: second.id,
+              dataReady: true,
+              generationReady: false,
+              blockers: [{ code: "EXECUTION_PROFILE_NOT_READY", message: "Execution profile is unavailable." }],
+            },
+      };
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("textbox", { name: "任务标题" }).fill("尚未保存的标题");
+    await page.getByRole("textbox", { name: "独立场景" }).fill("尚未保存的 scenario 原文");
+    await page.getByRole("textbox", { name: "JSON 数据" }).fill('{"records":[{"name":"dirty","data":{"value":7}}]}');
+
+    await waitUntil(() => app.requests.some((request) => request.pathname.endsWith(`${first.id}/preflight`)));
+    await page.getByRole("button", { name: /选择任务.*Current task/ }).click();
+    await page.getByText("数据预检通过", { exact: true }).waitFor();
+    await page.getByText("执行配置尚未开放", { exact: true }).waitFor();
+    await page.waitForTimeout(230);
+
+    assert.equal(await page.getByRole("textbox", { name: "任务标题" }).inputValue(), "尚未保存的标题");
+    assert.equal(await page.getByRole("textbox", { name: "独立场景" }).inputValue(), "尚未保存的 scenario 原文");
+    assert.equal(
+      await page.getByRole("textbox", { name: "JSON 数据" }).inputValue(),
+      '{"records":[{"name":"dirty","data":{"value":7}}]}',
+    );
+    assert.equal(await page.getByText("尚未绑定 JSON 数据版本", { exact: true }).count(), 0);
+    assert.match(await page.locator("#selectedTaskSummary").textContent(), /AUT-000002 · Current task/);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("稳定错误码使用当前语言解释，不回显后端英文详情", async () => {
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "POST" && request.pathname === "/api/intranet/datasets") {
+        return {
+          status: 400,
+          payload: {
+            ok: false,
+            code: "DATASET_DANGEROUS_KEY",
+            message: "Backend-only detail must not become fixed UI copy.",
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("textbox", { name: "数据集名称" }).fill("unsafe-input");
+    await page.getByRole("textbox", { name: "JSON 数据" }).fill('{"records":[{"name":"one","data":{"__proto__":"x"}}]}');
+    await page.getByRole("button", { name: "保存 JSON" }).click();
+    await page.getByText("JSON 含有禁止的对象键。", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Backend-only detail/).count(), 0);
+
+    await page.getByRole("button", { name: "English" }).click();
+    await page.getByText("The JSON contains a forbidden object key.", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Backend-only detail/).count(), 0);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("空工作台明确引导创建任务和 JSON 数据", async () => {
+  const app = await startWorkbenchApp({ tasks: [], datasets: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByText("还没有任务。记录第一个独立场景即可开始。", { exact: true }).waitFor();
+    await page.getByText("还没有 JSON 数据。粘贴 records 数据后保存。", { exact: true }).waitFor();
+    assert.equal(await page.locator("#taskCount").textContent(), "0");
+    assert.equal(await page.locator("#datasetCount").textContent(), "0");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("读取错误可见且能通过键盘可达的重试操作恢复", async () => {
+  let taskReads = 0;
+  const app = await startWorkbenchApp({
+    tasks: defaultTasks(),
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/tasks" && taskReads++ === 0) {
+        return { status: 503, payload: { ok: false, code: "INTRANET_INTERNAL_ERROR", message: "raw backend" } };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByText("任务读取失败。请检查本机服务后重试。", { exact: true }).waitFor();
+    const retry = page.getByRole("button", { name: "重试读取任务" });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await page.getByText("Guest checkout 原文", { exact: true }).waitFor();
+    assert.equal(taskReads, 2);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("last-good 恢复快照以醒目只读状态呈现并禁止所有写操作", async () => {
+  const app = await startWorkbenchApp({
+    recovery: { source: "last-good", stale: true, reason: "CURRENT_STATE_INVALID" },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByText("正在显示最近一次有效快照。当前存储损坏，页面保持只读。", { exact: true }).waitFor();
+    assert.equal(await page.locator("body").getAttribute("data-readonly"), "");
+    assert.equal(await page.getByRole("button", { name: "记录任务" }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "保存 JSON" }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "绑定所选版本" }).isDisabled(), true);
+
+    await page.getByRole("button", { name: "English" }).click();
+    await page.getByText(
+      "Showing the last valid snapshot. Current storage is damaged, so this page is read-only.",
+      { exact: true },
+    ).waitFor();
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("1440×900、414×896 与 720×450 验收视口不会产生页面级横向溢出", async () => {
+  const app = await startWorkbenchApp({ datasets: defaultDatasets() });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const viewport of [
+      { width: 1440, height: 900, columns: 2 },
+      { width: 414, height: 896, columns: 1 },
+      { width: 720, height: 450, columns: 1 },
+    ]) {
+      const page = await browser.newPage({ viewport });
+      await page.goto(app.url);
+      await page.getByRole("heading", { name: "自动化脚本生成核心" }).waitFor();
+      const layout = await page.evaluate(() => {
+        const grid = getComputedStyle(document.querySelector(".data-grid")).gridTemplateColumns;
+        const board = document.querySelector(".workflow-board").getBoundingClientRect();
+        return {
+          clientWidth: document.documentElement.clientWidth,
+          scrollWidth: document.documentElement.scrollWidth,
+          gridColumns: grid.split(" ").filter(Boolean).length,
+          boardLeft: board.left,
+          boardRight: board.right,
+        };
+      });
+      assert.ok(layout.scrollWidth <= layout.clientWidth + 1, `${viewport.width} has global horizontal overflow`);
+      assert.equal(layout.gridColumns, viewport.columns, `${viewport.width} uses the expected data layout`);
+      assert.ok(layout.boardLeft >= 0 && layout.boardRight <= viewport.width + 1, `${viewport.width} keeps the track in view`);
+      await page.close();
+    }
+
+    const zoomPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const cdp = await zoomPage.context().newCDPSession(zoomPage);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 720,
+      height: 450,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await zoomPage.goto(app.url);
+    await zoomPage.getByRole("heading", { name: "自动化脚本生成核心" }).waitFor();
+    const zoomLayout = await zoomPage.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      clientWidth: document.documentElement.clientWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    assert.equal(zoomLayout.innerWidth, 720, "200% equivalent reflow uses half the CSS width");
+    assert.ok(zoomLayout.scrollWidth <= zoomLayout.clientWidth + 1, "200% equivalent reflow has no global overflow");
+    await zoomPage.close();
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("键盘焦点清晰可见，语言与表单可操作，并尊重 reduced-motion", async () => {
+  const app = await startWorkbenchApp({ tasks: [], datasets: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(app.url);
+    const english = page.getByRole("button", { name: "English" });
+    await english.focus();
+    const focusStyle = await english.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, transitionDuration: style.transitionDuration };
+    });
+    assert.equal(focusStyle.outlineStyle, "solid");
+    assert.equal(focusStyle.outlineWidth, "3px");
+    assert.notEqual(focusStyle.transitionDuration, "0s");
+    assert.equal(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches), true);
+
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Automation script generation core" }).waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "taskTitle");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+async function startWorkbenchApp({
+  tasks = defaultTasks(),
+  datasets = [],
+  recovery = { source: "current", stale: false },
+  route,
+} = {}) {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url || "/", "http://127.0.0.1");
+    if (url.pathname === "/" || url.pathname === "/intranet") {
+      return serve(response, path.join(root, "web", "intranet-workbench.html"), "text/html; charset=utf-8");
+    }
+    if (url.pathname === "/assets/intranet-workbench.js") {
+      return serve(response, path.join(root, "web", "assets", "intranet-workbench.js"), "text/javascript; charset=utf-8");
+    }
+    if (url.pathname === "/assets/intranet-workbench.css") {
+      return serve(response, path.join(root, "web", "assets", "intranet-workbench.css"), "text/css; charset=utf-8");
+    }
+
+    let body = null;
+    if (request.method !== "GET") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString("utf8");
+      body = raw ? JSON.parse(raw) : null;
+    }
+    const observed = {
+      method: request.method,
+      pathname: url.pathname,
+      headers: request.headers,
+      body,
+    };
+    requests.push(observed);
+    const custom = await route?.(observed);
+    if (custom) return json(response, custom.payload, custom.status);
+
+    if (request.method === "GET" && url.pathname === "/api/intranet/tasks") {
+      return json(response, { ok: true, tasks, recovery });
+    }
+    if (request.method === "GET" && url.pathname === "/api/intranet/datasets") {
+      return json(response, { ok: true, datasets, recovery });
+    }
+    if (request.method === "GET" && url.pathname === "/api/intranet/generation/doctor") {
+      return json(response, {
+        ok: true,
+        ready: false,
+        blockers: ["GENERATION_CONFIGURATION_BLOCKED"],
+        profiles: [],
+      });
+    }
+    if (request.method === "GET" && /\/api\/intranet\/tasks\/[^/]+\/script-versions$/.test(url.pathname)) {
+      return json(response, { ok: true, scriptVersions: [], currentApproved: null });
+    }
+    if (request.method === "GET" && /\/api\/intranet\/tasks\/[^/]+\/preflight$/.test(url.pathname)) {
+      return json(response, {
+        ok: true,
+        taskId: decodeURIComponent(url.pathname.split("/")[4]),
+        dataReady: false,
+        generationReady: false,
+        blockers: [
+          { code: "DATASET_NOT_BOUND", message: "No JSON data set is bound." },
+          { code: "GENERATION_UNAVAILABLE", message: "Generation requires a ready OpenCode preflight." },
+        ],
+      });
+    }
+    return json(response, { ok: false, code: "TEST_ROUTE_NOT_FOUND" }, 404);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return {
+    requests,
+    url: `http://127.0.0.1:${address.port}/intranet`,
+    close: () => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
+  };
+}
+
+function defaultTasks() {
+  return [
+    {
+      id: "AUT-000001",
+      version: 1,
+      digest: "c".repeat(64),
+      projectId: "project-local",
+      title: "Guest checkout 原文",
+      scenario: "A guest submits a valid order and sees its confirmation number.",
+      status: "draft",
+      datasetRef: null,
+      stages: {
+        task: "ready",
+        data: "blocked",
+        generation: "unavailable",
+        approval: "unavailable",
+        execution: "unavailable",
+        results: "unavailable",
+      },
+    },
+  ];
+}
+
+function defaultDatasets() {
+  return [
+    {
+      id: "DATA-000001",
+      projectId: "project-local",
+      name: "checkout-inputs",
+      version: 1,
+      digest: "b".repeat(64),
+      records: [{ name: "default", enabled: true, data: { quantity: 2 } }],
+      preflight: {
+        ready: true,
+        recordCounts: { enabled: 1, disabled: 0 },
+        fieldTypes: { quantity: "number" },
+        secretRefs: [],
+      },
+    },
+  ];
+}
+
+function defaultGenerationCombination() {
+  return {
+    openCodeVersion: "0.0.0-fixture",
+    nodeVersion: process.versions.node,
+    playwrightVersion: "1.61.0",
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    cliContractVersion: "opencode-json-v1",
+    roleContractVersion: "playwright-planner-generator-healer-v1",
+    promptPolicyVersion: "mvp1-prompt-v1",
+  };
+}
+
+function defaultGenerationProfile() {
+  return {
+    id: "PROFILE-000001",
+    version: 1,
+    digest: "a".repeat(64),
+    reviewStatus: "approved",
+    targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  };
+}
+
+function defaultScriptVersion(task, profile, combination = defaultGenerationCombination()) {
+  const specContent = [
+    'import { test, expect } from "@playwright/test";',
+    'test("场景 原文", async ({ page }) => {',
+    "  await expect(page).toHaveURL(/.*/);",
+    "});",
+  ].join("\n");
+  return {
+    id: "SCRIPT-000001",
+    version: 1,
+    status: "candidate",
+    digest: "d".repeat(64),
+    plan: { path: "plans/AUT-000001.plan.md", content: "# PLAN 原文" },
+    spec: { path: "tests/generated/AUT-000001.spec.ts", content: specContent },
+    files: [{ path: "tests/generated/AUT-000001.spec.ts", content: specContent }],
+    provenance: {
+      taskRef: { id: task.id, version: task.version, digest: task.digest },
+      datasetRef: { datasetId: "DATA-000001", version: 1, digest: "b".repeat(64) },
+      profileRef: { id: profile.id, version: profile.version, digest: profile.digest },
+      toolchain: combination,
+    },
+    validation: { status: "passed", blockers: [] },
+    logSummary: [
+      { role: "planner", code: "ROLE_COMPLETED" },
+      { role: "generator", code: "ROLE_COMPLETED" },
+      { role: "healer", code: "ROLE_COMPLETED" },
+    ],
+  };
+}
+
+async function serve(response, file, contentType) {
+  try {
+    const content = await fs.readFile(file);
+    response.writeHead(200, { "Content-Type": contentType });
+    response.end(content);
+  } catch (error) {
+    response.writeHead(error?.code === "ENOENT" ? 404 : 500, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end(error?.message || "serve failed");
+  }
+}
+
+function json(response, payload, status = 200) {
+  response.writeHead(status || 200, { "Content-Type": "application/json; charset=utf-8" });
+  response.end(JSON.stringify(payload));
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitUntil(predicate, timeoutMs = 2_000) {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error("Timed out waiting for observed request");
+    await delay(10);
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "intranet-generation-profile.v3",
+  "provider": "placeholder",
+  "model": "TODO",
+  "generationProfile": {
+    "id": "PROFILE-000001",
+    "projectId": "project-local",
+    "version": 2,
+    "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "reviewStatus": "approved",
+    "targetRef": {
+      "kind": "neutral-target",
+      "id": "TARGET-000001"
+    },
+    "secretRefs": []
+  },
+  "targetBinding": {
+    "id": "TARGET-BINDING-000001",
+    "version": 2,
+    "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "reviewStatus": "approved",
+    "targetClass": "neutral-loopback",
+    "targetRef": {
+      "kind": "neutral-target",
+      "id": "TARGET-000001"
+    },
+    "baseUrlRef": "INTRANET_TARGET_BASE_URL",
+    "bindingMacKeyRef": "INTRANET_BINDING_MAC_KEY",
+    "credentialRef": {
+      "kind": "opencode-auth",
+      "id": "TODO-CREDENTIAL-REF"
+    },
+    "seedBundle": {
+      "id": "playwright-1.61.0-neutral-seed",
+      "entry": "tests/seed.spec.ts",
+      "manifest": {
+        "path": "config/intranet-opencode/seed/manifest.json",
+        "sha256": "9d702b414247a01542467a91309e160cfbe19d676242d3e4926cd10280a5ff6f"
+      },
+      "files": [
+        {
+          "path": "tests/seed.spec.ts",
+          "sha256": "26e975f2a7278f28c62fa93f255a9a9a4fa104a73921d3fe76452d9bdd1cb679"
+        }
+      ],
+      "digest": "548173001ad993e9343f383ba9c2c3b40253117f13279c5511cef39e719cdc53"
+    },
+    "modelTransport": {
+      "endpointHostRef": "INTRANET_MODEL_ENDPOINT_HOST",
+      "gatewayUrlRef": null,
+      "httpProxyRef": null,
+      "httpsProxyRef": null,
+      "noProxyRef": null,
+      "nodeExtraCaCertRef": null
+    },
+    "browserTransport": {
+      "strategy": "direct",
+      "proxyRef": null
+    },
+    "networkPolicyRef": null,
+    "networkReceipt": null,
+    "modelEndpointPolicyRef": {
+      "id": "TODO-ENDPOINT-POLICY",
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "modelEndpointReceipt": {
+      "path": "receipts/TODO.model-endpoint.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "isolationContractAttestation": {
+      "path": "receipts/isolation-contract-attestation.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "secretIsolationReceipt": null
+  }
+}

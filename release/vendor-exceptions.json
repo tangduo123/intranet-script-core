@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "intranet-vendor-exceptions.v1",
+  "declaration": "Reviewed upstream vendor text only; this manifest does not declare or enable a product host capability.",
+  "package": {
+    "name": "playwright",
+    "version": "1.61.0",
+    "releaseInputId": "runtime-playwright",
+    "treeDigest": {
+      "algorithm": "SHA-256",
+      "scope": "canonical-unpacked-tree-v1",
+      "value": "a9a2509d8c9a3e2dd3d1ded24ac8804456794cdd748e14f0188aecc40f6b942d"
+    }
+  },
+  "exceptions": [
+    {
+      "term": "Codex",
+      "match": "whole-word",
+      "path": "node_modules/playwright/lib/agents/generateAgents.js",
+      "role": "runtime-npm-package",
+      "sourceId": "runtime-playwright:lib/agents/generateAgents.js",
+      "size": 16958,
+      "sha256": "3bae7bde1d05c0fbaaa1a82ce7a39732ff52904de575fe88e69c391a6c41478e",
+      "count": 6
+    },
+    {
+      "term": "Codex",
+      "match": "whole-word",
+      "path": "node_modules/playwright/lib/program.js",
+      "role": "runtime-npm-package",
+      "sourceId": "runtime-playwright:lib/program.js",
+      "size": 13581,
+      "sha256": "2fcbb3f041bd810ffe66fdb5f1253179c31311e2acbf716a0f254b6f683a5e0d",
+      "count": 2
+    }
+  ]
+}

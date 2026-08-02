@@ -1,0 +1,35 @@
+AIAutoTest Intranet Script Core — release notice
+
+This release candidate contains a fixed Node.js 24.14.1 runtime, the
+@playwright/test, playwright, and playwright-core packages at 1.61.0, a
+Chromium Headless Shell build for revision 1228, the Playwright FFmpeg build
+for revision 1011, and the Playwright winldd build for revision 1007.
+
+The product is distributed under the Apache License, Version 2.0. The exact
+product license text is provided at LICENSE. Node.js 24.14.1 license text is
+included at LICENSES/nodejs-24.14.1/LICENSE.
+
+The three Playwright npm package trees retain their upstream Apache-2.0
+license files. The Chromium Headless Shell and FFmpeg component trees retain
+the legal text supplied with those fixed trees. This notice does not infer a
+license where the verified source material does not establish one.
+
+OpenCode is an external prerequisite for candidate generation and is not
+packaged, installed, upgraded, uninstalled, or licensed by this release. Its
+supported-combination manifest is the authoritative compatibility record.
+Model-off installation, verification, operation, backup, recovery, and
+rollback do not invoke OpenCode.
+
+The winldd revision 1007 LICENSE supplement preserves the MIT notice for
+Julien Waechter and the Microsoft Apache-2.0 notice from the pinned Playwright
+source. Its NOTICE preserves the Playwright upstream NOTICE. The official
+winldd ZIP contains only PrintDeps.exe, so the dependency manifest records the
+pinned source/revision mapping, independently computed official-artifact and
+member hashes, and the absence of a published source-to-artifact checksum
+binding. Release assembly remains fail closed if either reviewed legal payload
+is missing or drifts from those declarations.
+
+The exact upstream-host text exception for the pinned Playwright package is
+declared in `release/vendor-exceptions.json`. It does not declare or enable a
+product host capability; path, source identity, size, digest, and occurrence
+drift fail release purity verification.

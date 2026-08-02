@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { isReviewedWinlddLegalSourceIdentity } from "../scripts/intranet-release-cli.mjs";
+
+const productLicensePath = fileURLToPath(
+  new URL("../release/legal/product-LICENSE", import.meta.url),
+);
+const rootLicensePath = fileURLToPath(new URL("../LICENSE", import.meta.url));
+const sbomPath = fileURLToPath(
+  new URL("../release/sbom.spdx.json", import.meta.url),
+);
+const packageManifestPath = fileURLToPath(
+  new URL("../release/package.json", import.meta.url),
+);
+const noticePath = fileURLToPath(
+  new URL("../release/NOTICE", import.meta.url),
+);
+const nodeLicensePath = fileURLToPath(
+  new URL("../release/legal/nodejs-24.14.1-LICENSE", import.meta.url),
+);
+const winlddLicensePath = fileURLToPath(
+  new URL("../release/legal/winldd-1007-LICENSE", import.meta.url),
+);
+const winlddNoticePath = fileURLToPath(
+  new URL("../release/legal/winldd-1007-NOTICE", import.meta.url),
+);
+const dependencyManifestPath = fileURLToPath(
+  new URL("../release/dependency-manifest.json", import.meta.url),
+);
+
+const WINLDD_LICENSE_SHA256 =
+  "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
+const WINLDD_NOTICE_SHA256 =
+  "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.4";
+const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
+const EXPECTED_SBOM_CREATED = "2026-08-02T03:11:43Z";
+
+test("the distributable metadata declares one rc.4 product identity", async () => {
+  const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
+  const dependencyManifest = JSON.parse(await readFile(dependencyManifestPath, "utf8"));
+  const sbom = JSON.parse(await readFile(sbomPath, "utf8"));
+  const product = sbom.packages.find(({ SPDXID }) => SPDXID === "SPDXRef-Package-Product");
+
+  assert.equal(packageManifest.version, EXPECTED_PRODUCT_VERSION);
+  assert.equal(dependencyManifest.product.version, EXPECTED_PRODUCT_VERSION);
+  assert.equal(sbom.name, EXPECTED_RELEASE_NAME);
+  assert.equal(sbom.creationInfo.created, EXPECTED_SBOM_CREATED);
+  assert.equal(
+    sbom.documentNamespace,
+    `urn:aiautotest:sbom:intranet-script-core:${EXPECTED_PRODUCT_VERSION}`,
+  );
+  assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
+});
+
+test("the product release declares Apache-2.0 and carries the exact license text", async () => {
+  const licenseBytes = await readFile(productLicensePath);
+  assert.deepEqual(await readFile(rootLicensePath), licenseBytes);
+  const canonicalLicenseText = licenseBytes.toString("utf8")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n");
+  assert.equal(
+    createHash("sha256").update(canonicalLicenseText).digest("hex"),
+    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  );
+  assert.match(canonicalLicenseText, /^\s*Apache License\n\s*Version 2\.0, January 2004\n/u);
+  assert.match(canonicalLicenseText, /Copyright \[yyyy\] \[name of copyright owner\]/u);
+  assert.doesNotMatch(canonicalLicenseText, /Microsoft Corporation|Google Inc\./u);
+
+  const sbom = JSON.parse(await readFile(sbomPath, "utf8"));
+  const product = sbom.packages.find(({ SPDXID }) => SPDXID === "SPDXRef-Package-Product");
+  assert.equal(product.licenseDeclared, "Apache-2.0");
+  assert.equal(product.licenseConcluded, "Apache-2.0");
+
+  const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
+  assert.equal(packageManifest.license, "Apache-2.0");
+
+  const notice = await readFile(noticePath, "utf8");
+  assert.match(notice, /The product is distributed under the Apache License, Version 2\.0\./u);
+  assert.match(notice, /Node\.js 24\.14\.1 license text is\s+included/u);
+  assert.doesNotMatch(notice, /This file neither supplies those missing materials/u);
+});
+
+test("the fixed Node.js 24.14.1 runtime carries its installer-bound license text", async () => {
+  const licenseText = (await readFile(nodeLicensePath, "utf8"))
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n");
+  assert.equal(
+    createHash("sha256").update(licenseText).digest("hex"),
+    "b77fe41e384a263ff9be655f8aa63f3705b90af3b3a226a8683a10c916a6af9d",
+  );
+  assert.match(licenseText, /^Node\.js is licensed for use as follows:\n/u);
+});
+
+test("the dependency manifest binds reviewed product, Node.js, and winldd legal bytes", async () => {
+  const manifest = JSON.parse(await readFile(dependencyManifestPath, "utf8"));
+  const required = new Map(
+    manifest.legalMaterialPolicy.requiredExternalInputs.map((entry) => [entry.id, entry]),
+  );
+  assert.deepEqual(required.get("product-license"), {
+    id: "product-license",
+    payloadRole: "product-license",
+    payloadLocation: "LICENSE",
+    reviewStatus: "reviewed",
+    sha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    sourceIdentity: {
+      kind: "product-license-decision",
+      subject: `intranet-script-core@${EXPECTED_PRODUCT_VERSION}`,
+      decisionId: "INTRA-4-PRODUCT-LICENSE-APACHE-2.0-20260801",
+      licenseExpression: "Apache-2.0",
+      canonicalTextSha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    },
+  });
+  assert.deepEqual(required.get("node-runtime-license"), {
+    id: "node-runtime-license",
+    payloadRole: "third-party-license-supplement",
+    payloadLocation: "LICENSES/nodejs-24.14.1/LICENSE",
+    reviewStatus: "reviewed",
+    sha256: "b77fe41e384a263ff9be655f8aa63f3705b90af3b3a226a8683a10c916a6af9d",
+    sourceIdentity: {
+      kind: "reviewed-container-member-transformation",
+      subject: "Node.js@24.14.1",
+      reviewDecisionId: "INTRA-4-NODEJS-24.14.1-LICENSE-REVIEW-20260801",
+      container: {
+        artifact: "msi:Node.js@24.14.1:{1B257839-6CC3-4882-B2C2-E4C0E70B97EF}",
+        productCode: "{1B257839-6CC3-4882-B2C2-E4C0E70B97EF}",
+        sha256: "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec",
+      },
+      member: {
+        selector: "Control[Dialog_=LicenseAgreementDlg,Control=LicenseText].Text",
+        format: "RTF",
+        encoding: "UTF-8",
+        sha256: "cf9daffc2f47ec83c5216ef505d2942a19149b10a69dcfa0919b512ef383d362",
+      },
+      transformation: {
+        id: "dotnet-system-windows-forms-richtextbox-rtf-to-utf8-lf.v1",
+        outputSha256: "b77fe41e384a263ff9be655f8aa63f3705b90af3b3a226a8683a10c916a6af9d",
+      },
+    },
+  });
+  const winlddComponent = manifest.components.find(({ id }) => id === "playwright-winldd");
+  assert.equal(winlddComponent.version, "1007");
+  assert.equal(winlddComponent.revision, "1007");
+  assert.equal(
+    winlddComponent.integrity.value,
+    "c9d2b50cf739a15b22c46769b85b42d79b7cce4011b328cdd2804e44abc7b729",
+  );
+
+  const winlddLicenseBytes = await readFile(winlddLicensePath);
+  assert.equal(createHash("sha256").update(winlddLicenseBytes).digest("hex"), WINLDD_LICENSE_SHA256);
+  const winlddLicenseText = winlddLicenseBytes.toString("utf8");
+  assert.match(winlddLicenseText, /^MIT License\n\nCopyright \(c\) 2020 Julien Waechter\n/u);
+  assert.match(
+    winlddLicenseText,
+    /Copyright Microsoft Corporation\. All rights reserved\.\n\nLicensed under the Apache License, Version 2\.0/u,
+  );
+
+  const winlddNoticeBytes = await readFile(winlddNoticePath);
+  assert.equal(createHash("sha256").update(winlddNoticeBytes).digest("hex"), WINLDD_NOTICE_SHA256);
+  assert.match(winlddNoticeBytes.toString("utf8"), /^Playwright\nCopyright \(c\) Microsoft Corporation\n/u);
+
+  for (const [id, expectedSha256] of [
+    ["winldd-license", WINLDD_LICENSE_SHA256],
+    ["winldd-notice", WINLDD_NOTICE_SHA256],
+  ]) {
+    const declaration = required.get(id);
+    assert.equal(declaration.reviewStatus, "reviewed");
+    assert.equal(declaration.sha256, expectedSha256);
+    assert.equal(declaration.sourceIdentity.subject, "Playwright winldd@revision.1007");
+    assert.equal(declaration.sourceIdentity.mapping.releaseTag, "v1.61.0");
+    assert.equal(
+      declaration.sourceIdentity.mapping.releaseCommit,
+      "1cc5a90cfa3eaa430b1a991963100f95126caa47",
+    );
+    assert.equal(
+      declaration.sourceIdentity.mapping.revisionIntroductionCommit,
+      "6a99f3a39a63589b178725188e0275c55c99aedc",
+    );
+    assert.equal(declaration.sourceIdentity.mapping.browserPatchesRollReference, "9ad8c4d334");
+    assert.equal(declaration.sourceIdentity.mapping.buildNumber.value, "1007");
+    assert.equal(
+      declaration.sourceIdentity.artifact.sha256,
+      "0069f0d11d4ad6df068a068c003d22fe7dbec192a47bba64b2e115e9c8ce41d8",
+    );
+    assert.deepEqual(declaration.sourceIdentity.artifact.member, {
+      path: "PrintDeps.exe",
+      sizeBytes: 258560,
+      sha256: "020bac54c953c65a0940b314c8afadd2854de2d83125e7b1393054fafd21f330",
+    });
+    assert.deepEqual(declaration.sourceIdentity.limitations, {
+      artifactContainsLegalFiles: false,
+      publishedSourceArtifactChecksumBinding: false,
+    });
+    assert.equal(
+      isReviewedWinlddLegalSourceIdentity({
+        declarationId: id,
+        sourceIdentity: declaration.sourceIdentity,
+        components: manifest.components,
+        payloadSha256: declaration.sha256,
+      }),
+      true,
+    );
+  }
+
+  const drifted = structuredClone(required.get("winldd-license").sourceIdentity);
+  drifted.artifact.member.sha256 = "d".repeat(64);
+  assert.equal(
+    isReviewedWinlddLegalSourceIdentity({
+      declarationId: "winldd-license",
+      sourceIdentity: drifted,
+      components: manifest.components,
+      payloadSha256: WINLDD_LICENSE_SHA256,
+    }),
+    false,
+  );
+  assert.doesNotMatch(JSON.stringify(manifest.legalMaterialPolicy), /[A-Za-z]:\\/u);
+
+  const sbom = JSON.parse(await readFile(sbomPath, "utf8"));
+  const winlddPackage = sbom.packages.find(({ SPDXID }) => (
+    SPDXID === "SPDXRef-Package-Playwright-WinLDD"
+  ));
+  assert.equal(winlddPackage.licenseDeclared, "MIT AND Apache-2.0");
+  assert.equal(winlddPackage.licenseConcluded, "MIT AND Apache-2.0");
+  assert.match(winlddPackage.copyrightText, /Julien Waechter/u);
+  assert.match(winlddPackage.copyrightText, /Microsoft Corporation/u);
+});

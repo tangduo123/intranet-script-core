@@ -1,0 +1,348 @@
+{
+  "schemaVersion": "intranet-release-dependency-manifest.v1",
+  "product": {
+    "id": "intranet-script-core",
+    "version": "0.1.0-rc.4",
+    "packaged": true,
+    "closureIdentitySource": "release/payload-manifest.json"
+  },
+  "components": [
+    {
+      "id": "node-runtime",
+      "name": "Node.js",
+      "kind": "runtime",
+      "version": "24.14.1",
+      "releaseInputId": "runtime-node",
+      "packaged": true,
+      "fileCount": 1,
+      "sizeBytes": 91426304,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "file-bytes",
+        "value": "58e74bf02fc5bbacc41dcb8bef089961cd5bddd37830b87784e4fc624d145d1f"
+      }
+    },
+    {
+      "id": "npm-playwright-test",
+      "name": "@playwright/test",
+      "kind": "npm-package-tree",
+      "version": "1.61.0",
+      "releaseInputId": "runtime-playwright-test",
+      "packaged": true,
+      "fileCount": 11,
+      "sizeBytes": 28544,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "0e5d961c8be791ec02c9413f4e7d40f212fdb7b31928ba1af1c1e6d87e1f3c20"
+      }
+    },
+    {
+      "id": "npm-playwright",
+      "name": "playwright",
+      "kind": "npm-package-tree",
+      "version": "1.61.0",
+      "releaseInputId": "runtime-playwright",
+      "packaged": true,
+      "fileCount": 62,
+      "sizeBytes": 4875203,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "a9a2509d8c9a3e2dd3d1ded24ac8804456794cdd748e14f0188aecc40f6b942d"
+      }
+    },
+    {
+      "id": "npm-playwright-core",
+      "name": "playwright-core",
+      "kind": "npm-package-tree",
+      "version": "1.61.0",
+      "releaseInputId": "runtime-playwright-core",
+      "packaged": true,
+      "fileCount": 106,
+      "sizeBytes": 12701113,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "fe4f45eb3ca9e5c015753d721a5d86695f23ddd44d08d53070a111f5f66d8741"
+      }
+    },
+    {
+      "id": "chromium-headless-shell",
+      "name": "Chromium Headless Shell",
+      "kind": "browser-tree",
+      "version": "149.0.7827.55",
+      "revision": "1228",
+      "releaseInputId": "runtime-browser-chromium",
+      "packaged": true,
+      "fileCount": 292,
+      "sizeBytes": 282539741,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "be1d9dee69aa7dde91feb5b3fd625898e46dd8d3a94cf30c0cfb847c58707ce0"
+      }
+    },
+    {
+      "id": "playwright-ffmpeg",
+      "name": "Playwright FFmpeg",
+      "kind": "browser-support-tree",
+      "version": "n7.0.1-playwright-build-1011",
+      "revision": "1011",
+      "releaseInputId": "runtime-browser-ffmpeg",
+      "packaged": true,
+      "fileCount": 4,
+      "sizeBytes": 3517342,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "5337a1b088c26acd9d5152a976e545af236509e5a9f9a8f90fabc2ae78b84226"
+      }
+    },
+    {
+      "id": "playwright-winldd",
+      "name": "Playwright winldd",
+      "kind": "browser-support-tree",
+      "version": "1007",
+      "revision": "1007",
+      "releaseInputId": "runtime-browser-winldd",
+      "packaged": true,
+      "fileCount": 3,
+      "sizeBytes": 258560,
+      "integrity": {
+        "algorithm": "SHA-256",
+        "scope": "canonical-unpacked-tree-v1",
+        "value": "c9d2b50cf739a15b22c46769b85b42d79b7cce4011b328cdd2804e44abc7b729"
+      }
+    },
+    {
+      "id": "opencode-external-prerequisite",
+      "name": "OpenCode",
+      "kind": "external-prerequisite",
+      "versionSource": "config/intranet-opencode-supported-combinations.json",
+      "releaseInputId": null,
+      "packaged": false,
+      "fileCount": null,
+      "sizeBytes": null,
+      "integrity": null
+    }
+  ],
+  "packagedRuntimeTotals": {
+    "fileCount": 479,
+    "sizeBytes": 395346807
+  },
+  "legalMaterialPolicy": {
+    "failClosed": true,
+    "requiredExternalInputs": [
+      {
+        "id": "product-license",
+        "payloadRole": "product-license",
+        "payloadLocation": "LICENSE",
+        "reviewStatus": "reviewed",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "sourceIdentity": {
+          "kind": "product-license-decision",
+          "subject": "intranet-script-core@0.1.0-rc.4",
+          "decisionId": "INTRA-4-PRODUCT-LICENSE-APACHE-2.0-20260801",
+          "licenseExpression": "Apache-2.0",
+          "canonicalTextSha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      },
+      {
+        "id": "node-runtime-license",
+        "payloadRole": "third-party-license-supplement",
+        "payloadLocation": "LICENSES/nodejs-24.14.1/LICENSE",
+        "reviewStatus": "reviewed",
+        "sha256": "b77fe41e384a263ff9be655f8aa63f3705b90af3b3a226a8683a10c916a6af9d",
+        "sourceIdentity": {
+          "kind": "reviewed-container-member-transformation",
+          "subject": "Node.js@24.14.1",
+          "reviewDecisionId": "INTRA-4-NODEJS-24.14.1-LICENSE-REVIEW-20260801",
+          "container": {
+            "artifact": "msi:Node.js@24.14.1:{1B257839-6CC3-4882-B2C2-E4C0E70B97EF}",
+            "productCode": "{1B257839-6CC3-4882-B2C2-E4C0E70B97EF}",
+            "sha256": "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec"
+          },
+          "member": {
+            "selector": "Control[Dialog_=LicenseAgreementDlg,Control=LicenseText].Text",
+            "format": "RTF",
+            "encoding": "UTF-8",
+            "sha256": "cf9daffc2f47ec83c5216ef505d2942a19149b10a69dcfa0919b512ef383d362"
+          },
+          "transformation": {
+            "id": "dotnet-system-windows-forms-richtextbox-rtf-to-utf8-lf.v1",
+            "outputSha256": "b77fe41e384a263ff9be655f8aa63f3705b90af3b3a226a8683a10c916a6af9d"
+          }
+        }
+      },
+      {
+        "id": "winldd-license",
+        "payloadRole": "third-party-license-supplement",
+        "payloadLocation": "LICENSES/winldd-1007/LICENSE",
+        "reviewStatus": "reviewed",
+        "sha256": "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213",
+        "sourceIdentity": {
+          "kind": "reviewed-official-source-artifact-evidence",
+          "subject": "Playwright winldd@revision.1007",
+          "reviewDecisionId": "INTRA-4-PLAYWRIGHT-WINLDD-1007-LEGAL-REVIEW-20260801",
+          "runtimeTreeSha256": "c9d2b50cf739a15b22c46769b85b42d79b7cce4011b328cdd2804e44abc7b729",
+          "mapping": {
+            "repository": "github:microsoft/playwright",
+            "releaseTag": "v1.61.0",
+            "releaseCommit": "1cc5a90cfa3eaa430b1a991963100f95126caa47",
+            "revisionIntroductionCommit": "6a99f3a39a63589b178725188e0275c55c99aedc",
+            "browserPatchesRollReference": "9ad8c4d334",
+            "buildNumber": {
+              "path": "browser_patches/winldd/BUILD_NUMBER",
+              "value": "1007",
+              "sha256": "7e3b7c72086e2735a656c73b95093d5803cd16d195079a6315b5ad89102c4388"
+            },
+            "browserManifest": {
+              "path": "packages/playwright-core/browsers.json",
+              "sha256": "ee39bc924bc3d1bd895626c2910f1292d109bbfeeb5abd113acb45e1951cc942"
+            },
+            "registry": {
+              "path": "packages/playwright-core/src/server/registry/index.ts",
+              "artifactTemplate": "builds/winldd/%s/winldd-win64.zip",
+              "sha256": "86f11fec707993e2093a1e213298f6198b4957b471fe22d7209cce3b9741b489"
+            },
+            "buildScript": {
+              "path": "browser_patches/winldd/buildwin.bat",
+              "sha256": "b6db3fdc538edfe84861ed61d669348c619848f04c1e3e5daa6459835213c09e"
+            },
+            "archiveScript": {
+              "path": "browser_patches/winldd/archive.sh",
+              "sha256": "49c513abae8630488504f03a73c78f79ce6335156a1af537f7018d5fc6bd5f5d"
+            },
+            "expectedBuilds": {
+              "path": "browser_patches/winldd/EXPECTED_BUILDS",
+              "sha256": "9b3d64c822cc0e0975fb4f0a27489f811749be9fa8201e0f6ca5061be5b61b3e"
+            },
+            "repositoryLicense": {
+              "path": "LICENSE",
+              "sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb"
+            }
+          },
+          "artifact": {
+            "requestedCoordinate": "playwright-cdn:dbazure/download/playwright/builds/winldd/1007/winldd-win64.zip",
+            "resolvedCoordinate": "microsoft-esrp:dbazure/download/playwright/builds/winldd/1007/winldd-win64.zip",
+            "contentType": "application/octet-stream",
+            "sizeBytes": 128684,
+            "sha256": "0069f0d11d4ad6df068a068c003d22fe7dbec192a47bba64b2e115e9c8ce41d8",
+            "observedEtag": "0x7F0690FC613A82463DCDA07E56E449AB6C3E2252AAA34CE538B3A04E0B50D4BC",
+            "observedLastModified": "Wed, 18 Dec 2024 23:34:42 GMT",
+            "member": {
+              "path": "PrintDeps.exe",
+              "sizeBytes": 258560,
+              "sha256": "020bac54c953c65a0940b314c8afadd2854de2d83125e7b1393054fafd21f330"
+            }
+          },
+          "limitations": {
+            "artifactContainsLegalFiles": false,
+            "publishedSourceArtifactChecksumBinding": false
+          },
+          "legalMaterial": {
+            "document": "LICENSE",
+            "licenseExpression": "MIT AND Apache-2.0",
+            "sources": [
+              {
+                "path": "browser_patches/winldd/PrintDeps.cpp",
+                "selection": "leading-license-comments",
+                "sha256": "c1521493a6ef81c53dcd19dc5a9e845ec07d9c395acc49678a512c50f0586260"
+              }
+            ],
+            "transformation": {
+              "id": "extract-leading-license-comments-to-utf8-lf.v1",
+              "outputSizeBytes": 1652,
+              "outputSha256": "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213"
+            }
+          }
+        }
+      },
+      {
+        "id": "winldd-notice",
+        "payloadRole": "third-party-license-supplement",
+        "payloadLocation": "LICENSES/winldd-1007/NOTICE",
+        "reviewStatus": "reviewed",
+        "sha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+        "sourceIdentity": {
+          "kind": "reviewed-official-source-artifact-evidence",
+          "subject": "Playwright winldd@revision.1007",
+          "reviewDecisionId": "INTRA-4-PLAYWRIGHT-WINLDD-1007-LEGAL-REVIEW-20260801",
+          "runtimeTreeSha256": "c9d2b50cf739a15b22c46769b85b42d79b7cce4011b328cdd2804e44abc7b729",
+          "mapping": {
+            "repository": "github:microsoft/playwright",
+            "releaseTag": "v1.61.0",
+            "releaseCommit": "1cc5a90cfa3eaa430b1a991963100f95126caa47",
+            "revisionIntroductionCommit": "6a99f3a39a63589b178725188e0275c55c99aedc",
+            "browserPatchesRollReference": "9ad8c4d334",
+            "buildNumber": {
+              "path": "browser_patches/winldd/BUILD_NUMBER",
+              "value": "1007",
+              "sha256": "7e3b7c72086e2735a656c73b95093d5803cd16d195079a6315b5ad89102c4388"
+            },
+            "browserManifest": {
+              "path": "packages/playwright-core/browsers.json",
+              "sha256": "ee39bc924bc3d1bd895626c2910f1292d109bbfeeb5abd113acb45e1951cc942"
+            },
+            "registry": {
+              "path": "packages/playwright-core/src/server/registry/index.ts",
+              "artifactTemplate": "builds/winldd/%s/winldd-win64.zip",
+              "sha256": "86f11fec707993e2093a1e213298f6198b4957b471fe22d7209cce3b9741b489"
+            },
+            "buildScript": {
+              "path": "browser_patches/winldd/buildwin.bat",
+              "sha256": "b6db3fdc538edfe84861ed61d669348c619848f04c1e3e5daa6459835213c09e"
+            },
+            "archiveScript": {
+              "path": "browser_patches/winldd/archive.sh",
+              "sha256": "49c513abae8630488504f03a73c78f79ce6335156a1af537f7018d5fc6bd5f5d"
+            },
+            "expectedBuilds": {
+              "path": "browser_patches/winldd/EXPECTED_BUILDS",
+              "sha256": "9b3d64c822cc0e0975fb4f0a27489f811749be9fa8201e0f6ca5061be5b61b3e"
+            },
+            "repositoryLicense": {
+              "path": "LICENSE",
+              "sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb"
+            }
+          },
+          "artifact": {
+            "requestedCoordinate": "playwright-cdn:dbazure/download/playwright/builds/winldd/1007/winldd-win64.zip",
+            "resolvedCoordinate": "microsoft-esrp:dbazure/download/playwright/builds/winldd/1007/winldd-win64.zip",
+            "contentType": "application/octet-stream",
+            "sizeBytes": 128684,
+            "sha256": "0069f0d11d4ad6df068a068c003d22fe7dbec192a47bba64b2e115e9c8ce41d8",
+            "observedEtag": "0x7F0690FC613A82463DCDA07E56E449AB6C3E2252AAA34CE538B3A04E0B50D4BC",
+            "observedLastModified": "Wed, 18 Dec 2024 23:34:42 GMT",
+            "member": {
+              "path": "PrintDeps.exe",
+              "sizeBytes": 258560,
+              "sha256": "020bac54c953c65a0940b314c8afadd2854de2d83125e7b1393054fafd21f330"
+            }
+          },
+          "limitations": {
+            "artifactContainsLegalFiles": false,
+            "publishedSourceArtifactChecksumBinding": false
+          },
+          "legalMaterial": {
+            "document": "NOTICE",
+            "licenseExpression": "MIT AND Apache-2.0",
+            "sources": [
+              {
+                "path": "NOTICE",
+                "selection": "entire-file",
+                "sha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d"
+              }
+            ],
+            "transformation": {
+              "id": "identity-authoritative-bytes.v1",
+              "outputSizeBytes": 254,
+              "outputSha256": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

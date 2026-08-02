@@ -1,0 +1,3673 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import {
+  createHash,
+  createHmac,
+} from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  createInstalledOpenCodeRuntime,
+  validateOfficialPlaywrightJsonReport,
+} from "../scripts/lib/intranet-opencode-runtime.mjs";
+import {
+  planGenerationOnboarding,
+  sealGenerationOnboarding,
+} from "../scripts/lib/intranet-generation-onboarding.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const fakeCli = path.join(root, "tests-node", "fixtures", "intranet-opencode-runtime-fake-cli.mjs");
+const mcpLauncher = path.join(root, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs");
+const playwrightSpecParserSourcePath = path.join(
+  root, "node_modules", "playwright", "lib", "transform", "babelBundle.js",
+);
+const seedPath = path.join(
+  root, "config", "intranet-opencode", "seed", "tests", "seed.spec.ts",
+);
+const seedSha256 = rawDigest(await readFile(seedPath));
+const neutralSeedManifestPath = path.join(root, "config", "intranet-opencode", "seed", "manifest.json");
+const neutralSeedManifestSource = await readFile(neutralSeedManifestPath, "utf8");
+const neutralSeedManifest = JSON.parse(neutralSeedManifestSource);
+const neutralSeedBundle = Object.freeze({
+  id: neutralSeedManifest.id,
+  entry: neutralSeedManifest.entry,
+  manifest: Object.freeze({
+    path: "config/intranet-opencode/seed/manifest.json",
+    sha256: rawDigest(neutralSeedManifestSource),
+  }),
+  files: Object.freeze(neutralSeedManifest.files.map((file) => Object.freeze({ ...file }))),
+  digest: neutralSeedManifest.digest,
+});
+const supportedManifest = JSON.parse(await readFile(
+  path.join(root, "config", "intranet-opencode-supported-combinations.json"),
+  "utf8",
+));
+const supportedCombination = supportedManifest.combinations[0];
+
+test("missing deployment profile blocks before any executable is probed", async () => {
+  let calls = 0;
+  const runtime = await createInstalledOpenCodeRuntime({
+    workspaceRoot: root,
+    env: {},
+    async runProcess() {
+      calls += 1;
+      throw new Error("must not run");
+    },
+  });
+  assert.equal(runtime.diagnosis.ready, false);
+  assert.deepEqual(runtime.diagnosis.blockers, ["GENERATION_PROFILE_PATH_MISSING"]);
+  assert.equal(calls, 0);
+});
+
+test("runtime startup and local doctor are model-off until explicit preflight", async (t) => {
+  const prepared = await prepareRuntime(t, { runPreflight: false });
+  assert.equal(prepared.harness.calls.length, 0);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
+
+  const local = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(local.ready, false);
+  assert.equal(prepared.harness.calls.length, 0);
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_CONFIGURATION_BLOCKED",
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+
+  const [preflight, concurrent] = await Promise.all([
+    prepared.runtime.scriptDevelopment.preflight(),
+    prepared.runtime.scriptDevelopment.preflight(),
+  ]);
+  assert.equal(preflight.ready, true, JSON.stringify(preflight));
+  assert.deepEqual(concurrent, preflight);
+  assert.ok(prepared.harness.calls.length > 0);
+  const callCount = prepared.harness.calls.length;
+  assert.deepEqual(await prepared.runtime.scriptDevelopment.preflight(), preflight);
+  assert.equal(prepared.harness.calls.length, callCount);
+});
+
+test("explicit preflight revalidates every pinned local identity after external doctor work", async (t) => {
+  let playwrightCliPath = "";
+  let mutated = false;
+  const prepared = await prepareRuntime(t, {
+    runPreflight: false,
+    envOverrides: ({ temporaryRoot }) => {
+      playwrightCliPath = path.join(
+        temporaryRoot,
+        "dependencies",
+        "node_modules",
+        "@playwright",
+        "test",
+        "cli.js",
+      );
+      return {};
+    },
+    async beforeInvoke({ kind }) {
+      if (kind !== "delete" || mutated) return;
+      mutated = true;
+      await writeFile(playwrightCliPath, "drifted during preflight", "utf8");
+    },
+  });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_TOOL_IDENTITY_CHANGED"]);
+  assert.equal(diagnosis.doctorReceipt, null);
+  assert.ok(prepared.harness.calls.length > 0);
+});
+
+test("doctor proves exact config, model, MCP, auth and tool identities in an isolated stage", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const { runtime, harness, stagingRoot } = prepared;
+  assert.equal(runtime.diagnosis.ready, true, JSON.stringify({ diagnosis: runtime.diagnosis, calls: harness.calls.map(({ kind, options }) => ({ kind, args: options.args, stdin: options.stdin })) }));
+  assert.deepEqual(runtime.diagnosis.blockers, []);
+  assert.equal(harness.sessions.size, 0);
+  assert.deepEqual(await readdir(stagingRoot), []);
+
+  const invocations = harness.calls.map(({ options }) => options.args);
+  assert.deepEqual(invocations, [
+    ["--version"],
+    ["--version"],
+    [prepared.playwrightCliPath, "--version"],
+    ["--pure", "debug", "config"],
+    ["--pure", "models", "fixture-provider"],
+    ["--pure", "mcp", "list"],
+    [
+      "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json",
+      "--model", "fixture-provider/fixture-model", "--title", harness.calls[6].options.args[9],
+      "--dir", harness.calls[6].options.cwd,
+    ],
+    ["--pure", "session", "list", "--format", "json"],
+    ["--pure", "session", "delete", "ses_fixture_preflight"],
+  ]);
+  assert.equal(harness.calls[6].options.args.includes(harness.calls[6].options.stdin), false);
+  assert.match(harness.calls[6].options.stdin, /intranet-opencode-auth-preflight\.v1/);
+  assert.equal(harness.calls[6].options.maxStdinBytes, 16 * 1024);
+  const receiptText = JSON.stringify(runtime.diagnosis.doctorReceipt);
+  assert.doesNotMatch(receiptText, /fixture\.internal|TOP-SECRET|OPENCODE_CONFIG|[A-Z]:\\/i);
+  assert.match(runtime.diagnosis.doctorReceipt.cliIdentityDigest, /^[a-f0-9]{64}$/);
+  assert.match(runtime.diagnosis.doctorReceipt.playwrightSpecParserIdentityDigest, /^[a-f0-9]{64}$/);
+  assert.equal(
+    supportedCombination.playwrightSpecParserDigest,
+    "9201df11ae9c9ee1febd587c5013c4f862aa7e9981b92b86ccbbbd37e71f9124",
+  );
+  assert.match(runtime.diagnosis.doctorReceipt.targetBindingDigest, /^[a-f0-9]{64}$/);
+});
+
+test("actual onboarding plan and seal output is accepted by runtime and develop", async (t) => {
+  const prepared = await prepareRuntime(t, { useCoreOnboarding: true });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("doctor rejects a Playwright spec parser whose bytes drift from the pinned 1.61 identity", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    async beforeRuntime({ temporaryRoot }) {
+      await writeFile(
+        path.join(temporaryRoot, "dependencies", "node_modules", "playwright", "lib", "transform", "babelBundle.js"),
+        "module.exports = {};\n",
+        "utf8",
+      );
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_PLAYWRIGHT_SPEC_PARSER_UNSUPPORTED"],
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("doctor identifies the exact official Playwright 1.61 Planner Generator Healer tool contract", async (t) => {
+  const { runtime } = await prepareRuntime(t);
+  assert.equal(runtime.diagnosis.ready, true, JSON.stringify(runtime.diagnosis));
+  assert.equal(
+    runtime.diagnosis.doctorReceipt.agentToolContractVersion,
+    "playwright-1.61.0-opencode-exact-official-v1",
+  );
+  assert.equal(
+    runtime.diagnosis.doctorReceipt.protocols.agentTools,
+    "playwright-1.61.0-opencode-exact-official-v1",
+  );
+  assert.match(runtime.diagnosis.doctorReceipt.agentToolContractDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(runtime.diagnosis.doctorReceipt.roleConclusions, [
+    { role: "playwright-test-planner", status: "configured" },
+    { role: "playwright-test-generator", status: "configured" },
+    { role: "playwright-test-healer", status: "configured" },
+  ]);
+});
+
+test("doctor accepts only the OpenCode 1.18.9 normalized permission and agent option shape", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    mutate({ kind, result }) {
+      if (kind !== "debug-config") return result;
+      return outputResult(`${JSON.stringify(normalizeOpenCode1189Config(JSON.parse(result.stdout)))}\n`);
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
+});
+
+test("profile v2 proves a value-free neutral capability and a resolvable official seed stage", async (t) => {
+  let observedPlaywrightConfig = "";
+  let stagedLauncherSource = "";
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    envOverrides: {
+      NODE_PATH: path.join(os.tmpdir(), "ambient-node-path-must-not-pass"),
+    },
+    async mutate({ kind, options, result }) {
+      if (kind === "debug-config") {
+        observedPlaywrightConfig = await readFile(path.join(options.cwd, "playwright.config.ts"), "utf8");
+        stagedLauncherSource = await readFile(options.env.AIAUTOTEST_MCP_LAUNCHER_PATH, "utf8");
+      }
+      return result;
+    },
+  });
+  const receipt = prepared.runtime.diagnosis.doctorReceipt;
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.equal(receipt.schemaVersion, "intranet-opencode-runtime-doctor.v3");
+  assert.equal(receipt.seedBundleDigest, neutralSeedBundle.digest);
+  assert.equal(receipt.capabilityBinding.targetClass, "neutral-loopback");
+  assert.equal(receipt.capabilityBinding.seedBundle.entry, "tests/seed.spec.ts");
+  assert.equal(receipt.capabilityBindingDigest, digest(receipt.capabilityBinding));
+  assert.equal(receipt.digest, digest(withoutDigest(receipt)));
+  assert.match(receipt.capabilityBinding.baseUrl.valueMac, /^[a-f0-9]{64}$/);
+  assert.deepEqual(receipt.capabilityBinding.secretRefs, []);
+  assert.doesNotMatch(
+    JSON.stringify(receipt),
+    /127\.0\.0\.1|4173|fixture\.internal|fixture binding mac key|node_modules|[A-Z]:\\/i,
+  );
+  assert.match(observedPlaywrightConfig, /testDir: "\.\/tests"/);
+  assert.match(observedPlaywrightConfig, /testMatch: \["\*\*\/\*\.spec\.ts"\]/);
+  const childCalls = prepared.harness.calls.filter(({ kind }) => (
+    !["node-version", "playwright-version"].includes(kind)
+  ));
+  assert.ok(childCalls.length > 0);
+  for (const { options } of childCalls) {
+    assert.equal(options.env.NODE_PATH, prepared.nodeModulesRoot);
+    assert.notEqual(options.env.NODE_PATH, path.join(os.tmpdir(), "ambient-node-path-must-not-pass"));
+    assert.equal("INTRANET_BINDING_MAC_KEY" in options.env, false);
+    assert.equal("OPENCODE_CONFIG_DIR" in options.env, false);
+    assert.equal(options.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+    assert.equal(options.env.OPENCODE_AUTH_CONTENT, '{"fixture-provider":{"type":"api","key":"provider-secret"}}');
+    assert.equal(options.env.AIAUTOTEST_MCP_COMMAND_SHA256, rawDigest(await readFile(prepared.playwrightCliPath)));
+    for (const privatePathKey of [
+      "HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+      "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+      "OPENCODE_DB", "AIAUTOTEST_MCP_LAUNCHER_PATH", "AIAUTOTEST_MCP_OUTPUT_DIR",
+    ]) {
+      assert.equal(
+        isStrictlyInside(options.cwd, options.env[privatePathKey]),
+        true,
+        `${privatePathKey} must be stage-private`,
+      );
+    }
+  }
+  assert.equal(stagedLauncherSource, await readFile(mcpLauncher, "utf8"));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("runtime captures environment once and tracks nested provider secret leaves for exfiltration", async (t) => {
+  const authContent = JSON.stringify({
+    fixtureProvider: {
+      endpoint: "https://innocuous.fixture.internal",
+      credentials: {
+        values: [{ token: { value: "nested-provider-token-secret" } }],
+      },
+      type: "api",
+    },
+  });
+  const prepared = await prepareRuntime(t, {
+    envOverrides: { OPENCODE_AUTH_CONTENT: authContent },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.equal(prepared.runtime.resolvedSensitiveValues.includes(authContent), true);
+  assert.equal(prepared.runtime.resolvedSensitiveValues.includes("nested-provider-token-secret"), true);
+  assert.equal(prepared.runtime.resolvedSensitiveValues.includes("fixtureProvider"), false);
+  assert.equal(prepared.runtime.resolvedSensitiveValues.includes("https://innocuous.fixture.internal"), false);
+
+  prepared.env.OPENCODE_AUTH_CONTENT = '{"fixture-provider":{"key":"mutated-secret"}}';
+  prepared.env.FIXTURE_BASE_URL = "http://127.0.0.1:4999";
+  assert.equal((await prepared.runtime.scriptDevelopment.doctor()).ready, true);
+  prepared.harness.reset();
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const generation = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  assert.equal(generation.options.env.OPENCODE_AUTH_CONTENT, authContent);
+  assert.equal(generation.options.env.AIAUTOTEST_TARGET_BASE_URL, "http://127.0.0.1:4173");
+});
+
+test("profile rejects reserved loader refs and requires the dedicated binding MAC key", async (t) => {
+  for (const [field, reference] of [
+    ["baseUrlRef", "NODE_OPTIONS"],
+    ["baseUrlRef", "AIAUTOTEST_TARGET_BASE_URL"],
+    ["baseUrlRef", "OPENCODE_AUTH_CONTENT"],
+    ["bindingMacKeyRef", "INTRANET_RELEASE_DIGEST"],
+  ]) {
+    await t.test(`${field}:${reference}`, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        profile: async ({ temporaryRoot }) => {
+          const value = await createFixtureProfileConfigurationV2({ temporaryRoot });
+          value.targetBinding[field] = reference;
+          value.targetBinding.digest = digest(withoutDigest(value.targetBinding));
+          return value;
+        },
+      });
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
+      assert.deepEqual(prepared.runtime.generationProfiles, []);
+      assert.deepEqual(prepared.harness.calls, []);
+    });
+  }
+});
+
+test("reviewed intranet profile binds explicit model and browser transport without raw values", async (t) => {
+  let observedPlaywrightConfig = "";
+  const networkPolicyRef = { id: "NETWORK-POLICY-000001", digest: "8".repeat(64) };
+  const modelTransport = {
+    endpointHostRef: "FIXTURE_MODEL_ENDPOINT_HOST",
+    gatewayUrlRef: "FIXTURE_MODEL_GATEWAY_URL",
+    httpProxyRef: "FIXTURE_HTTP_PROXY",
+    httpsProxyRef: "FIXTURE_HTTPS_PROXY",
+    noProxyRef: "FIXTURE_NO_PROXY",
+    nodeExtraCaCertRef: "FIXTURE_CA_PATH",
+  };
+  const prepared = await prepareRuntime(t, {
+    profile: async ({ temporaryRoot }) => {
+      const caPath = path.join(temporaryRoot, "enterprise-ca.pem");
+      await writeFile(caPath, [
+        "-----BEGIN CERTIFICATE-----",
+        "RklYVFVSRV9FTlRFUlBSSVNFX0NB",
+        "-----END CERTIFICATE-----",
+        "",
+      ].join("\n"), "utf8");
+      return createFixtureProfileConfigurationV2({
+        temporaryRoot,
+        targetClass: "reviewed-intranet",
+        targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
+        networkPolicyRef,
+        modelTransport,
+        browserTransport: { strategy: "playwright-proxy", proxyRef: "FIXTURE_BROWSER_PROXY" },
+        gatewayUrl: "https://model-gateway.fixture.internal/v1",
+      });
+    },
+    envOverrides: ({ temporaryRoot }) => ({
+      FIXTURE_BASE_URL: "https://fixture.internal",
+      FIXTURE_MODEL_GATEWAY_URL: "https://model-gateway.fixture.internal/v1",
+      FIXTURE_HTTP_PROXY: "http://model-proxy.fixture.internal:8080",
+      FIXTURE_HTTPS_PROXY: "https://model-proxy.fixture.internal:8443",
+      FIXTURE_NO_PROXY: "fixture.internal,127.0.0.1",
+      FIXTURE_CA_PATH: path.join(temporaryRoot, "enterprise-ca.pem"),
+      FIXTURE_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
+    }),
+    async mutate({ kind, options, result }) {
+      if (kind === "debug-config") {
+        observedPlaywrightConfig = await readFile(path.join(options.cwd, "playwright.config.ts"), "utf8");
+      }
+      return result;
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  const receipt = prepared.runtime.diagnosis.doctorReceipt;
+  const binding = receipt.capabilityBinding;
+  assert.equal(binding.targetClass, "reviewed-intranet");
+  assert.deepEqual(binding.networkPolicy.ref, networkPolicyRef);
+  assert.match(binding.networkPolicy.receipt.receiptDigest, /^[a-f0-9]{64}$/);
+  assert.match(binding.modelTransport.httpProxy.valueMac, /^[a-f0-9]{64}$/);
+  assert.match(binding.modelTransport.httpsProxy.valueMac, /^[a-f0-9]{64}$/);
+  assert.match(binding.modelTransport.noProxy.valueMac, /^[a-f0-9]{64}$/);
+  assert.match(binding.modelTransport.nodeExtraCaCert.identityMac, /^[a-f0-9]{64}$/);
+  assert.equal(binding.browserTransport.strategy, "playwright-proxy");
+  assert.match(binding.browserTransport.proxy.valueMac, /^[a-f0-9]{64}$/);
+  assert.equal(receipt.capabilityBindingDigest, digest(binding));
+  assert.match(observedPlaywrightConfig, /proxy: \{ server: process\.env\.AIAUTOTEST_BROWSER_PROXY \}/);
+  const child = prepared.harness.calls.find(({ kind }) => kind === "debug-config").options.env;
+  assert.equal(child.HTTP_PROXY, "http://model-proxy.fixture.internal:8080");
+  assert.equal(child.HTTPS_PROXY, "https://model-proxy.fixture.internal:8443");
+  assert.equal(child.NO_PROXY, "fixture.internal,127.0.0.1");
+  assert.equal(child.NODE_EXTRA_CA_CERTS, path.join(prepared.temporaryRoot, "enterprise-ca.pem"));
+  assert.equal(child.AIAUTOTEST_BROWSER_PROXY, "http://browser-proxy.fixture.internal:9090");
+  assert.equal(Object.keys(prepared.runtime).includes("resolvedSensitiveValues"), false);
+  assert.equal(Object.keys(prepared.runtime).includes("resolveExecutionTarget"), false);
+  assert.deepEqual(new Set(prepared.runtime.resolvedSensitiveValues), new Set([
+    "https://fixture.internal",
+    "model-gateway.fixture.internal",
+    "https://model-gateway.fixture.internal/v1",
+    "http://model-proxy.fixture.internal:8080",
+    "https://model-proxy.fixture.internal:8443",
+    "fixture.internal,127.0.0.1",
+    path.join(prepared.temporaryRoot, "enterprise-ca.pem"),
+    "http://browser-proxy.fixture.internal:9090",
+    '{"fixture-provider":{"type":"api","key":"provider-secret"}}',
+    "provider-secret",
+  ]));
+  const executionTarget = await prepared.runtime.resolveExecutionTarget({
+    projectId: prepared.profile.generationProfile.projectId,
+    profileSnapshot: structuredClone(prepared.profile.generationProfile),
+    targetRef: structuredClone(prepared.profile.generationProfile.targetRef),
+  });
+  assert.deepEqual(executionTarget, {
+    baseURL: "https://fixture.internal",
+    environment: {
+      AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
+    },
+    capabilityBindingDigest: receipt.capabilityBindingDigest,
+  });
+  await assert.rejects(
+    prepared.runtime.resolveExecutionTarget({
+      projectId: prepared.profile.generationProfile.projectId,
+      profileSnapshot: {
+        ...structuredClone(prepared.profile.generationProfile),
+        digest: "0".repeat(64),
+      },
+      targetRef: structuredClone(prepared.profile.generationProfile.targetRef),
+    }),
+    (error) => error?.code === "RUN_EXECUTION_PROFILE_DRIFT",
+  );
+  assert.doesNotMatch(JSON.stringify(prepared.runtime), /fixture\.internal|8080|8443|9090/);
+  assert.doesNotMatch(
+    JSON.stringify(receipt),
+    /fixture\.internal|127\.0\.0\.1|8080|8443|9090|enterprise-ca\.pem|model-gateway/i,
+  );
+  prepared.harness.reset();
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const playwrightCalls = prepared.harness.calls.filter(({ kind }) => (
+    kind === "playwright-list" || kind === "playwright-json-validation"
+  ));
+  assert.equal(playwrightCalls.length, 2);
+  for (const { options } of playwrightCalls) {
+    assert.equal(options.env.AIAUTOTEST_BROWSER_PROXY, "http://browser-proxy.fixture.internal:9090");
+    assert.equal(options.env.NODE_EXTRA_CA_CERTS, path.join(prepared.temporaryRoot, "enterprise-ca.pem"));
+    assert.equal(options.env.AIAUTOTEST_TARGET_BASE_URL, "https://fixture.internal");
+    for (const forbidden of [
+      "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "OPENCODE_AUTH_CONTENT", "OPENCODE_CONFIG",
+      "OPENCODE_DB", "OPENCODE_MODEL",
+    ]) assert.equal(options.env[forbidden], undefined, `${forbidden} must not reach Playwright`);
+    assert.doesNotMatch(JSON.stringify(options.env), /provider-secret|model-proxy|model-gateway/i);
+  }
+});
+
+test("reviewed network evidence accepts a canonical split-horizon enterprise FQDN", async (t) => {
+  const networkPolicyRef = { id: "NETWORK-POLICY-000001", digest: "8".repeat(64) };
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+      temporaryRoot,
+      targetClass: "reviewed-intranet",
+      targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
+      networkPolicyRef,
+      baseUrl: "https://test.qa.company.com",
+    }),
+    envOverrides: { FIXTURE_BASE_URL: "https://test.qa.company.com" },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.doctorReceipt.capabilityBinding.networkPolicy.ref, networkPolicyRef);
+});
+
+test("a public URL without reviewed network evidence is rejected", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: async ({ temporaryRoot }) => {
+      const value = await createFixtureProfileConfigurationV2({
+        temporaryRoot,
+        targetClass: "reviewed-intranet",
+        targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
+        networkPolicyRef: { id: "NETWORK-POLICY-000001", digest: "8".repeat(64) },
+        baseUrl: "https://example.com",
+      });
+      value.targetBinding.networkReceipt = null;
+      value.targetBinding.digest = digest(withoutDigest(value.targetBinding));
+      return value;
+    },
+    envOverrides: { FIXTURE_BASE_URL: "https://example.com" },
+  });
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
+});
+
+test("generation rehashes the reviewed enterprise CA before starting OpenCode", async (t) => {
+  let caPath = "";
+  const networkPolicyRef = { id: "NETWORK-POLICY-000001", digest: "8".repeat(64) };
+  const prepared = await prepareRuntime(t, {
+    profile: async ({ temporaryRoot }) => {
+      caPath = path.join(temporaryRoot, "enterprise-ca.pem");
+      await writeFile(caPath, [
+        "-----BEGIN CERTIFICATE-----",
+        "RklYVFVSRV9DQV9CRUZPUkU=",
+        "-----END CERTIFICATE-----",
+        "",
+      ].join("\n"), "utf8");
+      return createFixtureProfileConfigurationV2({
+        temporaryRoot,
+        targetClass: "reviewed-intranet",
+        targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
+        networkPolicyRef,
+        modelTransport: {
+          endpointHostRef: "FIXTURE_MODEL_ENDPOINT_HOST",
+          gatewayUrlRef: null,
+          httpProxyRef: null,
+          httpsProxyRef: null,
+          noProxyRef: null,
+          nodeExtraCaCertRef: "FIXTURE_CA_PATH",
+        },
+      });
+    },
+    envOverrides: () => ({
+      FIXTURE_BASE_URL: "https://fixture.internal",
+      FIXTURE_CA_PATH: caPath,
+    }),
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  await writeFile(caPath, [
+    "-----BEGIN CERTIFICATE-----",
+    "RklYVFVSRV9DQV9BRlRFUg==",
+    "-----END CERTIFICATE-----",
+    "",
+  ].join("\n"), "utf8");
+  prepared.harness.reset();
+  const doctor = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(doctor.ready, false);
+  assert.deepEqual(doctor.blockers, ["GENERATION_SEAL_IDENTITY_CHANGED"]);
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_SEAL_IDENTITY_CHANGED",
+  );
+  assert.deepEqual(prepared.harness.calls, []);
+});
+
+test("generation stages only the pinned generic loader and the frozen request dataset", async (t) => {
+  let stagedLoader = "";
+  let stagedDataset = null;
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    async mutate({ kind, options, result }) {
+      if (kind === "generation") {
+        stagedLoader = await readFile(path.join(options.cwd, "src", "data", "testData.ts"), "utf8");
+        stagedDataset = JSON.parse(await readFile(
+          path.join(options.cwd, "test-data", "DATA-000001.json"),
+          "utf8",
+        ));
+      }
+      return result;
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  const output = await prepared.runtime.scriptDevelopment.develop(request);
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(stagedLoader, await readFile(path.join(root, "src", "data", "testData.ts"), "utf8"));
+  assert.deepEqual(stagedDataset, { records: request.frozenInput.dataset.records });
+  assert.doesNotMatch(`${stagedLoader}\n${JSON.stringify(stagedDataset)}`, /jira|demobank|courseware|login/i);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("OpenCode generation accepts multiple balanced JSON steps around the official role sequence", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    mutate({ kind, result }) {
+      return kind === "generation" ? expandIntoBalancedSteps(result) : result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("the parent returns path-only completion while runtime builds output from staged files", async (t) => {
+  let parentCompletion = null;
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    mutate({ kind, result }) {
+      if (kind !== "generation") return result;
+      const events = parseEvents(result.stdout);
+      parentCompletion = JSON.parse(events.find(({ type }) => type === "text").part.text);
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.deepEqual(parentCompletion, {
+    schemaVersion: "intranet-opencode-generation-completion.v1",
+    status: "completed",
+    planFile: "plans/AUT-000001.plan.md",
+    specFile: "tests/generated/AUT-000001.spec.ts",
+  });
+  assert.equal(output.plan.content, officialFixturePlanContent());
+  assert.match(output.spec.content, /loadTestRecords\("DATA-000001"\)/);
+  assert.equal(output.files[0].content, output.spec.content);
+  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  assert.match(runCall.options.stdin, /intranet-opencode-generation-completion\.v1/);
+  assert.match(runCall.options.stdin, /do not include file contents/i);
+  assert.doesNotMatch(JSON.stringify(parentCompletion), /Frozen plan|loadTestRecords|content/);
+});
+
+test("real Playwright 1.61 --list resolves the isolated seed, generated spec, loader, and dataset", async (t) => {
+  const stage = await mkdtemp(path.join(os.tmpdir(), "intranet-playwright-list-"));
+  t.after(() => rm(stage, { recursive: true, force: true }));
+  await mkdir(path.join(stage, "tests", "generated"), { recursive: true });
+  await mkdir(path.join(stage, "src", "data"), { recursive: true });
+  await mkdir(path.join(stage, "test-data"), { recursive: true });
+  await copyFile(
+    path.join(root, "config", "intranet-opencode", "seed", "tests", "seed.spec.ts"),
+    path.join(stage, "tests", "seed.spec.ts"),
+  );
+  await copyFile(
+    path.join(root, "src", "data", "testData.ts"),
+    path.join(stage, "src", "data", "testData.ts"),
+  );
+  await writeFile(
+    path.join(stage, "test-data", "DATA-000001.json"),
+    `${JSON.stringify({ records: [{ name: "neutral", enabled: true, data: { label: "ready" } }] })}\n`,
+    "utf8",
+  );
+  await writeFile(
+    path.join(stage, "tests", "generated", "AUT-000001.spec.ts"),
+    [
+      'import { test, expect } from "@playwright/test";',
+      'import { loadTestRecords } from "../../src/data/testData";',
+      'const records = loadTestRecords("DATA-000001");',
+      "for (const rec of records) {",
+      '  test("frozen neutral behavior " + rec.name, async ({ page }) => {',
+      '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+      "  });",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(stage, "playwright.config.ts"),
+    [
+      'import { defineConfig } from "@playwright/test";',
+      "export default defineConfig({",
+      '  testDir: "./tests",',
+      '  testMatch: ["**/*.spec.ts"],',
+      '  projects: [{ name: "chromium", use: { browserName: "chromium" } }],',
+      "});",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const result = await executeLocalCommand({
+    command: process.execPath,
+    args: [
+      path.join(root, "node_modules", "@playwright", "test", "cli.js"),
+      "test",
+      "--list",
+      "--config",
+      "playwright.config.ts",
+    ],
+    cwd: stage,
+    env: { ...process.env, NODE_PATH: path.join(root, "node_modules") },
+    timeoutMs: 60_000,
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /seed\.spec\.ts/);
+  assert.match(result.stdout, /AUT-000001\.spec\.ts/);
+  assert.match(result.stdout, /frozen neutral behavior neutral/);
+});
+
+test("the governed MCP launcher passes only target transport and a fixed volatile output directory", async (t) => {
+  const stage = await mkdtemp(path.join(os.tmpdir(), "intranet-mcp-launcher-"));
+  t.after(() => rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  await mkdir(outputDirectory);
+  const result = await executeLocalCommand({
+    command: process.execPath,
+    args: [mcpLauncher, process.execPath, fakeCli, "run-test-mcp-server"],
+    cwd: stage,
+    env: {
+      AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_TARGET_BASE_URL: "https://fixture.internal",
+      HOME: "ambient-home-must-not-pass",
+      NODE_PATH: path.join(root, "node_modules"),
+      OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret-must-not-pass"}}',
+      OPENAI_API_KEY: "provider-key-must-not-pass",
+      PROFILE_EXECUTION_SECRET: "target-secret-must-not-pass",
+      XDG_CONFIG_HOME: "ambient-xdg-must-not-pass",
+    },
+    timeoutMs: 30_000,
+  });
+  const observed = JSON.parse(result.stdout);
+  assert.deepEqual(observed, {
+    AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
+    AIAUTOTEST_TARGET_BASE_URL: "https://fixture.internal",
+    NODE_PATH: path.join(root, "node_modules"),
+    PLAYWRIGHT_MCP_OUTPUT_DIR: outputDirectory,
+    PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE: "8388608",
+  });
+  assert.doesNotMatch(result.stdout, /provider-secret|provider-key|target-secret|ambient-home|ambient-xdg/);
+});
+
+test("generation gates staged modules with the pinned Playwright --list command without launching a browser", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+  });
+  prepared.harness.reset();
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const listCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-list");
+  assert.ok(listCall, "the runtime must execute a Playwright collection smoke");
+  assert.equal(listCall.options.command, process.execPath);
+  assert.deepEqual(listCall.options.args, [
+    prepared.playwrightCliPath,
+    "test",
+    "--list",
+    "--config",
+    "playwright.config.ts",
+  ]);
+  assert.equal(listCall.options.cwd.startsWith(prepared.stagingRoot), true);
+  assert.equal(listCall.options.env.NODE_PATH, prepared.nodeModulesRoot);
+  assert.equal(listCall.options.args.includes("--headed"), false);
+});
+
+test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme receipt contract", async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(root, ".tmp-playwright-json-contract-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const absoluteSpecPath = path.join(temporaryRoot, ...specPath.split("/"));
+  const playwrightCliPath = path.join(root, "node_modules", "@playwright", "test", "cli.js");
+  await mkdir(path.dirname(absoluteSpecPath), { recursive: true });
+  await writeFile(
+    path.join(temporaryRoot, "playwright.config.ts"),
+    [
+      "export default {",
+      '  testDir: "./tests",',
+      "  retries: 0,",
+      "  repeatEach: 1,",
+      `  outputDir: ${JSON.stringify(path.join(temporaryRoot, "test-results"))},`,
+      '  projects: [{ name: "chromium" }],',
+      "};",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const cases = [
+    {
+      name: "executable",
+      source: 'import { test } from "@playwright/test";\ntest("contract executable", () => {});\n',
+      disposition: { status: "executable", reason: null },
+      expectedStatus: "passed",
+      status: "expected",
+      resultStatus: "passed",
+      annotationType: null,
+      receiptStatus: "passed",
+    },
+    {
+      name: "fixme",
+      source: 'import { test } from "@playwright/test";\ntest.fixme("contract fixme", () => {});\n',
+      disposition: { status: "non-executing", reason: "HEALER_FIXME" },
+      expectedStatus: "skipped",
+      status: "skipped",
+      resultStatus: "skipped",
+      annotationType: "fixme",
+      receiptStatus: "non-executing",
+    },
+  ];
+  for (const contract of cases) {
+    await t.test(contract.name, async () => {
+      await writeFile(absoluteSpecPath, contract.source, "utf8");
+      const result = await executeLocalCommand({
+        command: process.execPath,
+        args: [
+          playwrightCliPath,
+          "test",
+          specPath,
+          "--project",
+          "chromium",
+          "--workers",
+          "1",
+          "--config",
+          "playwright.config.ts",
+          "--reporter",
+          "json",
+        ],
+        cwd: temporaryRoot,
+        env: { NODE_PATH: path.join(root, "node_modules") },
+        timeoutMs: 60_000,
+        maxStdoutBytes: 8 * 1024 * 1024,
+        maxStderrBytes: 1024 * 1024,
+      });
+      const reportBytes = Buffer.from(result.stdout, "utf8");
+      const report = JSON.parse(result.stdout);
+      const spec = report.suites[0].specs[0];
+      const reportedTest = spec.tests[0];
+      const reportedResult = reportedTest.results[0];
+      const annotationTypes = new Set([
+        ...reportedTest.annotations,
+        ...reportedResult.annotations,
+      ].map(({ type }) => type));
+
+      assert.deepEqual(
+        [report.config.projects[0].id, report.config.projects[0].name],
+        ["chromium", "chromium"],
+      );
+      assert.equal(
+        path.resolve(report.config.projects[0].outputDir),
+        path.resolve(temporaryRoot, "test-results"),
+        "the process-backed contract must not share the repository test-results directory",
+      );
+      assert.equal(spec.file.replaceAll("\\", "/"), specPath.slice("tests/".length));
+      assert.deepEqual(
+        [reportedTest.expectedStatus, reportedTest.status, reportedResult.status, reportedResult.retry],
+        [contract.expectedStatus, contract.status, contract.resultStatus, 0],
+      );
+      assert.equal(annotationTypes.has("fixme"), contract.annotationType === "fixme");
+
+      const receipt = validateOfficialPlaywrightJsonReport(reportBytes, {
+        enabledRecordCount: 1,
+        executionDisposition: contract.disposition,
+        stageDirectory: temporaryRoot,
+        specContent: contract.source,
+        specPath,
+      });
+      assert.equal(receipt.status, contract.receiptStatus);
+      assert.equal(receipt.disposition, contract.disposition.status);
+      assert.equal(receipt.reason, contract.disposition.reason);
+      assert.equal(receipt.specDigest, rawDigest(contract.source));
+      assert.equal(receipt.reportDigest, rawDigest(reportBytes));
+      if (contract.name === "executable") {
+        const expectedOutputDirectory = report.config.projects[0].outputDir;
+        const outputDirectoryMutations = [
+          ["missing", (project) => { delete project.outputDir; }],
+          ["null", (project) => { project.outputDir = null; }],
+          ["object", (project) => { project.outputDir = {}; }],
+          ["empty", (project) => { project.outputDir = ""; }],
+          ["outside-drive", (project) => { project.outputDir = "C:/outside/user-data"; }],
+          ["drive-relative", (project) => { project.outputDir = "C:user-data"; }],
+          ["slash-traversal", (project) => { project.outputDir = `${expectedOutputDirectory}/../test-results`; }],
+          ["backslash-traversal", (project) => { project.outputDir = `${expectedOutputDirectory}\\..\\test-results`; }],
+          ["mixed-separators", (project) => { project.outputDir = expectedOutputDirectory.replace("/", "\\"); }],
+          ["unc", (project) => { project.outputDir = "\\\\server\\share\\test-results"; }],
+          ["win32-namespace", (project) => { project.outputDir = "\\\\?\\C:\\outside\\test-results"; }],
+          ["win32-device", (project) => { project.outputDir = "\\\\.\\C:\\outside\\test-results"; }],
+          ["nt-namespace", (project) => { project.outputDir = "\\??\\C:\\outside\\test-results"; }],
+          ["posix-absolute", (project) => { project.outputDir = "/outside/test-results"; }],
+          ["percent-traversal", (project) => { project.outputDir = `${expectedOutputDirectory}/%2e%2e/test-results`; }],
+          ["case-drift", (project) => { project.outputDir = expectedOutputDirectory.toUpperCase(); }],
+        ];
+        for (const [name, mutate] of outputDirectoryMutations) {
+          const mutated = structuredClone(report);
+          mutate(mutated.config.projects[0]);
+          assert.throws(
+            () => validateOfficialPlaywrightJsonReport(
+              Buffer.from(JSON.stringify(mutated), "utf8"),
+              {
+                enabledRecordCount: 1,
+                executionDisposition: contract.disposition,
+                stageDirectory: temporaryRoot,
+                specContent: contract.source,
+                specPath,
+              },
+            ),
+            (error) => error?.code === "GENERATION_PLAYWRIGHT_JSON_VALIDATION_FAILED",
+            `outputDir mutation must fail closed: ${name}`,
+          );
+        }
+      }
+    });
+  }
+});
+
+test("generation validates the exact post-Healer spec with the official Playwright JSON reporter", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+      temporaryRoot,
+      secretRefs: ["FIXTURE_SECRET"],
+    }),
+    envOverrides: { FIXTURE_SECRET: "target-secret-must-not-pass" },
+  });
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+
+  const output = await prepared.runtime.scriptDevelopment.develop(request);
+  const reportCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-json-validation");
+  const receipt = output.transcriptReceipt.generationEvidence.healer.officialValidation;
+
+  assert.deepEqual(reportCall.options.args, [
+    prepared.playwrightCliPath,
+    "test",
+    "tests/generated/AUT-000001.spec.ts",
+    "--project",
+    "chromium",
+    "--workers",
+    "1",
+    "--config",
+    "playwright.config.ts",
+    "--reporter",
+    "json",
+  ]);
+  assert.equal("PLAYWRIGHT_JSON_OUTPUT_FILE" in reportCall.options.env, false);
+  const listCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-list");
+  for (const call of [listCall, reportCall]) {
+    assert.equal(call.options.env.OPENCODE_AUTH_CONTENT, undefined);
+    assert.equal(Object.keys(call.options.env).some((key) => key.startsWith("OPENCODE_")), false);
+    assert.equal(call.options.env.FIXTURE_SECRET, undefined);
+    assert.doesNotMatch(JSON.stringify(call.options.env), /provider-secret|fixture-credential|target-secret/i);
+  }
+  assert.deepEqual(receipt, {
+    schemaVersion: "intranet-playwright-json-validation-receipt.v2",
+    status: "passed",
+    disposition: "executable",
+    reason: null,
+    project: "chromium",
+    outputDirectory: "test-results",
+    enabledRecordCount: 1,
+    testCount: 1,
+    resultCount: 1,
+    retryCount: 0,
+    globalErrorCount: 0,
+    stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
+    expectedStatusCounts: { passed: 1, skipped: 0 },
+    resultStatusCounts: { passed: 1, skipped: 0 },
+    statusAnnotationTestCounts: { fail: 0, fixme: 0, skip: 0 },
+    specDigest: rawDigest(output.spec.content),
+    reportDigest: receipt.reportDigest,
+  });
+  assert.match(receipt.reportDigest, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(receipt), /stdout|stderr|startTime|duration|title|file/i);
+  const rebound = structuredClone(output);
+  rebound.transcriptReceipt.generationEvidence.healer.officialValidation.stats.expected = 0;
+  rebound.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(rebound.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.validate({ request, output: rebound }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+  const coherentCountRebound = structuredClone(output);
+  const coherentReceipt = coherentCountRebound.transcriptReceipt.generationEvidence.healer.officialValidation;
+  coherentReceipt.enabledRecordCount = 2;
+  coherentReceipt.testCount = 2;
+  coherentReceipt.resultCount = 2;
+  coherentReceipt.stats.expected = 2;
+  coherentReceipt.expectedStatusCounts.passed = 2;
+  coherentReceipt.resultStatusCounts.passed = 2;
+  coherentCountRebound.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(coherentCountRebound.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.validate({ request, output: coherentCountRebound }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+  const outputDirectoryRebound = structuredClone(output);
+  outputDirectoryRebound.transcriptReceipt.generationEvidence.healer.officialValidation.outputDirectory = "../test-results";
+  outputDirectoryRebound.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(outputDirectoryRebound.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.validate({ request, output: outputDirectoryRebound }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+  const dispositionRebound = structuredClone(output);
+  const dispositionReceipt = dispositionRebound.transcriptReceipt.generationEvidence.healer.officialValidation;
+  dispositionReceipt.status = "non-executing";
+  dispositionReceipt.disposition = "non-executing";
+  dispositionReceipt.reason = "HEALER_FIXME";
+  dispositionReceipt.stats.expected = 0;
+  dispositionReceipt.stats.skipped = 1;
+  dispositionReceipt.expectedStatusCounts.passed = 0;
+  dispositionReceipt.expectedStatusCounts.skipped = 1;
+  dispositionReceipt.resultStatusCounts.passed = 0;
+  dispositionReceipt.resultStatusCounts.skipped = 1;
+  dispositionReceipt.statusAnnotationTestCounts.fixme = 1;
+  dispositionRebound.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(dispositionRebound.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.validate({ request, output: dispositionRebound }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("post-Healer JSON validation fails closed on non-passing or unbound official report facts", async (t) => {
+  let activeMutation = (result) => result;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      return kind === "playwright-json-validation" ? activeMutation(result) : result;
+    },
+  });
+  const mutateReport = (mutate) => (result) => {
+    const report = JSON.parse(result.stdout);
+    mutate(report);
+    return outputResult(`${JSON.stringify(report)}\n`);
+  };
+  const firstTest = (report) => report.suites[0].specs[0].tests[0];
+  const firstResult = (report) => firstTest(report).results[0];
+  const cases = [
+    ["expected-skip", mutateReport((report) => { firstTest(report).expectedStatus = "skipped"; })],
+    ["fixme-annotation", mutateReport((report) => { firstTest(report).annotations = [{ type: "fixme" }]; })],
+    ["skip-annotation", mutateReport((report) => { firstResult(report).annotations = [{ type: "skip" }]; })],
+    ["fail-annotation", mutateReport((report) => { firstTest(report).annotations = [{ type: "fail" }]; })],
+    ["actual-skipped", mutateReport((report) => { firstResult(report).status = "skipped"; })],
+    ["flaky", mutateReport((report) => {
+      report.stats.expected = 0;
+      report.stats.flaky = 1;
+    })],
+    ["retry", mutateReport((report) => { firstResult(report).retry = 1; })],
+    ["too-few-tests", mutateReport((report) => {
+      report.suites[0].specs = [];
+      report.stats.expected = 0;
+    })],
+    ["extra-spec", mutateReport((report) => {
+      const extra = structuredClone(report.suites[0].specs[0]);
+      extra.id = "fixture-extra";
+      report.suites[0].specs.push(extra);
+      report.stats.expected = 2;
+    })],
+    ["wrong-file", mutateReport((report) => {
+      report.suites[0].specs[0].file = "tests/generated/OTHER.spec.ts";
+    })],
+    ["wrong-project-id", mutateReport((report) => { firstTest(report).projectId = "firefox"; })],
+    ["global-error", mutateReport((report) => { report.errors.push({ message: "fixture global error" }); })],
+    ["malformed", () => outputResult("{not-json")],
+    ["oversize", () => outputResult(`{"padding":"${"x".repeat(8 * 1024 * 1024)}"}`)],
+    ["nonzero-exit", (result) => ({ ...result, exitCode: 1 })],
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      activeMutation = mutate;
+      prepared.harness.reset();
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_PLAYWRIGHT_JSON_VALIDATION_FAILED",
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("post-Healer validation rejects a staged-spec swap around the official JSON run", async (t) => {
+  let swapped = false;
+  const prepared = await prepareRuntime(t, {
+    async beforeInvoke({ kind, options }) {
+      if (kind !== "playwright-json-validation" || swapped) return;
+      swapped = true;
+      const stagedSpec = path.join(options.cwd, "tests", "generated", "AUT-000001.spec.ts");
+      await writeFile(stagedSpec, `${await readFile(stagedSpec, "utf8")}\n// swapped before reporter\n`, "utf8");
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_PLAYWRIGHT_JSON_VALIDATION_FAILED",
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("the orchestrator delegates exact governed Planner, Generator, and Healer task prompts", async (t) => {
+  let observedTasks = [];
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
+    mutate({ kind, result }) {
+      if (kind === "generation") {
+        observedTasks = parseEvents(result.stdout)
+          .filter(({ type }) => type === "tool_use")
+          .map(({ part }) => structuredClone(part.state.input));
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  const contract = parsePrefixedFixtureJson(runCall.options.stdin, "COMMAND_CONTRACT_JSON:");
+  assert.deepEqual(
+    contract.roleTasks.map(({ role }) => role),
+    ["playwright-test-planner", "playwright-test-generator", "playwright-test-healer"],
+  );
+  assert.deepEqual(
+    observedTasks,
+    contract.roleTasks.map(({ description, prompt, role }) => ({
+      description,
+      prompt,
+      subagent_type: role,
+    })),
+  );
+  assert.match(contract.roleTasks[0].prompt, /tests\/seed\.spec\.ts/);
+  assert.match(contract.roleTasks[0].prompt, /exactly one governed scenario/i);
+  assert.match(contract.roleTasks[1].prompt, /tests\/generated\/AUT-000001\.spec\.ts/);
+  assert.match(contract.roleTasks[1].prompt, /read.*plans\/AUT-000001\.plan\.md.*complete exact plan file contents/i);
+  assert.doesNotMatch(contract.roleTasks[1].prompt, /plan \"plans\/AUT-000001\.plan\.md\"/);
+  assert.match(contract.roleTasks[1].prompt, /loadTestRecords.*DATA-000001/);
+  assert.match(contract.roleTasks[1].prompt, /\.\.\/\.\.\/src\/data\/testData/);
+  assert.match(contract.roleTasks[2].prompt, /projects.*chromium/i);
+  assert.match(contract.roleTasks[2].prompt, /run.*debug.*run/i);
+});
+
+test("doctor receipt is deterministic inside a fixed TTL and blocks coherently at expiry", async (t) => {
+  let clock = "2026-07-30T00:00:00.000Z";
+  const prepared = await prepareRuntime(t, { now: () => clock });
+  const first = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(first.ready, true);
+  assert.equal(first.doctorReceipt.verifiedAt, "2026-07-30T00:00:00.000Z");
+  assert.equal(first.doctorReceipt.expiresAt, "2026-07-30T00:05:00.000Z");
+  const callCount = prepared.harness.calls.length;
+
+  clock = "2026-07-30T00:04:59.999Z";
+  const repeated = await prepared.runtime.scriptDevelopment.doctor();
+  assert.deepEqual(repeated, first);
+  assert.equal(prepared.harness.calls.length, callCount);
+
+  clock = "2026-07-30T00:05:00.000Z";
+  const expired = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(expired.ready, false);
+  assert.deepEqual(expired.blockers, ["GENERATION_DOCTOR_RECEIPT_EXPIRED"]);
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_CONFIGURATION_BLOCKED"
+      && error.details?.blockers?.[0] === "GENERATION_DOCTOR_RECEIPT_EXPIRED"
+    ),
+  );
+  assert.deepEqual(prepared.harness.calls, []);
+});
+
+test("generation rehashes pinned tool identities before and after all OpenCode work", async (t) => {
+  const replacedBefore = await prepareRuntime(t);
+  replacedBefore.harness.reset();
+  await writeFile(replacedBefore.cliPath, "replaced CLI", "utf8");
+  const doctor = await replacedBefore.runtime.scriptDevelopment.preflight();
+  assert.equal(doctor.ready, false);
+  assert.deepEqual(doctor.blockers, ["GENERATION_TOOL_IDENTITY_CHANGED"]);
+  assert.equal(doctor.doctorReceipt, null);
+  assert.equal(replacedBefore.harness.calls.length, 0);
+  await assert.rejects(
+    replacedBefore.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(replacedBefore.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_CONFIGURATION_BLOCKED"
+      && error?.details?.blockers?.[0] === "GENERATION_TOOL_IDENTITY_CHANGED",
+  );
+  assert.deepEqual(replacedBefore.harness.calls, []);
+
+  let replaced = false;
+  let replacePlaywright;
+  const replacedAfter = await prepareRuntime(t, {
+    mutate: async ({ kind, result }) => {
+      if (kind === "generation" && !replaced) {
+        replaced = true;
+        await replacePlaywright();
+      }
+      return result;
+    },
+  });
+  replacePlaywright = () => writeFile(replacedAfter.playwrightCliPath, "replaced Playwright", "utf8");
+  replacedAfter.harness.reset();
+  await assert.rejects(
+    replacedAfter.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(replacedAfter.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_TOOL_IDENTITY_CHANGED",
+  );
+  assert.equal(replacedAfter.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(replacedAfter.stagingRoot), []);
+});
+
+test("ordinary initial generation always executes official Planner Generator Healer in order", async (t) => {
+  const prepared = await prepareRuntime(t);
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  assert.equal(request.frozenInput.task.healingRequested, undefined);
+
+  const output = await prepared.runtime.scriptDevelopment.develop(request);
+
+  assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.deepEqual(output.logSummary.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.deepEqual(output.transcriptReceipt.roles, [
+    { role: "playwright-test-planner", status: "passed" },
+    { role: "playwright-test-generator", status: "passed" },
+    { role: "playwright-test-healer", status: "passed" },
+  ]);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
+    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+  );
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
+    ["ses_fixture_healer", "ses_fixture_generator", "ses_fixture_planner", "ses_fixture_parent"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("generation sends business input only over bounded stdin and returns the exact v2 receipt binding", async (t) => {
+  const prepared = await prepareRuntime(t);
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  const output = await prepared.runtime.scriptDevelopment.develop(request);
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(Object.keys(output.transcriptReceipt).sort(), [
+    "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
+  ]);
+  assert.equal(output.transcriptReceipt.schemaVersion, "intranet-opencode-transcript-receipt.v2");
+  assert.deepEqual(Object.keys(output.transcriptReceipt.bindings).sort(), [
+    "combinationDigest", "configDigest", "generationRequestDigest", "inputDigest",
+    "outputDigest", "profileDigest", "promptSetDigest", "roleContractDigest",
+  ]);
+  assert.equal(output.transcriptReceipt.bindings.inputDigest, request.inputDigest);
+  assert.equal(output.transcriptReceipt.bindings.profileDigest, prepared.profile.generationProfile.digest);
+  assert.equal(output.plan.content, officialFixturePlanContent());
+  assert.deepEqual(output.transcriptReceipt.generationEvidence.planner, {
+    planDigest: rawDigest(output.plan.content),
+    saveInputDigest: digest(officialFixturePlanInput()),
+  });
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.checkpoint.content,
+    output.spec.content,
+  );
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.checkpoint.sha256,
+    rawDigest(output.spec.content),
+  );
+  assert.deepEqual(output.transcriptReceipt.generationEvidence.healer.finalRun, {
+    failedTests: [],
+    inputDigest: digest({
+      locations: ["tests/generated/AUT-000001.spec.ts"],
+      projects: ["chromium"],
+    }),
+    lastRunDigest: rawDigest(`${JSON.stringify({ status: "passed", failedTests: [] })}\n`),
+    status: "passed",
+  });
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.changedSpec, false);
+  assert.equal(
+    output.transcriptReceipt.digest,
+    digest(Object.fromEntries(
+      Object.entries(output.transcriptReceipt).filter(([key]) => key !== "digest"),
+    )),
+  );
+
+  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  assert.deepEqual(runCall.options.args.slice(0, 8), [
+    "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json", "--model",
+    "fixture-provider/fixture-model",
+  ]);
+  assert.equal(runCall.options.args.length, 12);
+  assert.equal(runCall.options.args.some((value) => value.includes("Neutral behavior")), false);
+  assert.match(runCall.options.stdin, /Neutral behavior/);
+  assert.equal(runCall.options.maxStdinBytes, 768 * 1024);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
+    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
+    ["ses_fixture_healer", "ses_fixture_generator", "ses_fixture_planner", "ses_fixture_parent"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  for (const forbiddenResultKey of ["run", "result", "results", "approval", "approvalState"]) {
+    assert.equal(forbiddenResultKey in output, false, `${forbiddenResultKey} must not escape staging`);
+  }
+
+  const validated = await prepared.runtime.scriptDevelopment.validate({ request, output });
+  assert.deepEqual(validated.transcriptReceipt, output.transcriptReceipt);
+
+  const rebound = structuredClone(output);
+  rebound.transcriptReceipt.bindings.outputDigest = "f".repeat(64);
+  rebound.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(rebound.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.validate({ request, output: rebound }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+});
+
+test("a clean Healer first pass exports only the exact-spec test_run", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      return replaceExportedTools(result, [
+        ["read", { filePath: "tests/generated/AUT-000001.spec.ts" }],
+        ["playwright-test_test_run", {
+          locations: ["tests/generated/AUT-000001.spec.ts"],
+          projects: ["chromium"],
+        }],
+      ]);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("generation rejects a missing or non-passing final Playwright last-run result", async (t) => {
+  for (const fixture of [
+    { name: "missing", value: null },
+    { name: "failed", value: { status: "failed", failedTests: ["fixture"] } },
+    { name: "timedout", value: { status: "timedout", failedTests: [] } },
+    { name: "interrupted", value: { status: "interrupted", failedTests: [] } },
+  ]) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        async mutate({ kind, options, result }) {
+          if (kind !== "generation") return result;
+          const lastRunPath = path.join(options.cwd, "test-results", ".last-run.json");
+          if (fixture.value === null) await rm(lastRunPath);
+          else await writeFile(lastRunPath, `${JSON.stringify(fixture.value)}\n`, "utf8");
+          return result;
+        },
+      });
+      prepared.harness.reset();
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("Planner export must carry the exact official 1.61 save schema and rendered plan", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      delete exported.messages[0].parts[1].state.input.name;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  );
+});
+
+test("Generator must read the exact saved plan before setup", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts = exported.messages[0].parts.filter(({ tool }) => tool !== "read");
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  );
+});
+
+test("an unrelated read cannot hide an exact plan read that occurs after Generator setup", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const parts = exported.messages[0].parts;
+      const exactPlanRead = structuredClone(parts[0]);
+      parts[0].state.input.filePath = "README.md";
+      parts.splice(2, 0, exactPlanRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  );
+});
+
+test("Healer debug cycles alternate run and debug, confine edits, and end in test_run", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = 'test("frozen neutral behavior " + rec.name';
+  const after = 'test("healed neutral behavior " + rec.name';
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        const source = await readFile(stagedSpecPath, "utf8");
+        await writeFile(stagedSpecPath, source.replace(before, after), "utf8");
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      return replaceExportedTools(result, [
+        run,
+        ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }],
+        ["playwright-test_browser_snapshot", {}],
+        ["edit", { filePath: specPath, oldString: before, newString: after }],
+        run,
+      ]);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.notEqual(
+    output.transcriptReceipt.generationEvidence.generator.checkpoint.content,
+    output.spec.content,
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.changedSpec, true);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("a proven Healer fixme receives a separate non-executing official JSON receipt", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const after = `    test["fixme"]();\n${before}`;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      return replaceExportedTools(result, [
+        run,
+        ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }],
+        ["edit", { filePath: specPath, oldString: before, newString: after }],
+        run,
+      ]);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const receipt = output.transcriptReceipt.generationEvidence.healer.officialValidation;
+
+  assert.deepEqual(receipt, {
+    schemaVersion: "intranet-playwright-json-validation-receipt.v2",
+    status: "non-executing",
+    disposition: "non-executing",
+    reason: "HEALER_FIXME",
+    project: "chromium",
+    outputDirectory: "test-results",
+    enabledRecordCount: 1,
+    testCount: 1,
+    resultCount: 1,
+    retryCount: 0,
+    globalErrorCount: 0,
+    stats: { expected: 0, skipped: 1, unexpected: 0, flaky: 0 },
+    expectedStatusCounts: { passed: 0, skipped: 1 },
+    resultStatusCounts: { passed: 0, skipped: 1 },
+    statusAnnotationTestCounts: { fail: 0, fixme: 1, skip: 0 },
+    specDigest: rawDigest(output.spec.content),
+    reportDigest: receipt.reportDigest,
+  });
+  assert.match(receipt.reportDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("non-executing JSON validation requires every record to be an exact fixme skip", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const after = `    test.fixme();\n${before}`;
+  let activeReportMutation = (result) => result;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
+        return result;
+      }
+      if (kind === "export" && sessionId === "ses_fixture_healer") {
+        return replaceExportedTools(result, [
+          run,
+          ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }],
+          ["edit", { filePath: specPath, oldString: before, newString: after }],
+          run,
+        ]);
+      }
+      return kind === "playwright-json-validation" ? activeReportMutation(result) : result;
+    },
+  });
+  const mutateReport = (mutate) => (result) => {
+    const report = JSON.parse(result.stdout);
+    mutate(report);
+    return outputResult(`${JSON.stringify(report)}\n`);
+  };
+  const cases = [
+    ["all-pass", mutateReport((report) => {
+      for (const spec of report.suites[0].specs) {
+        const testCase = spec.tests[0];
+        testCase.annotations = [];
+        testCase.expectedStatus = "passed";
+        testCase.status = "expected";
+        testCase.results[0].annotations = [];
+        testCase.results[0].status = "passed";
+      }
+      report.stats.expected = 2;
+      report.stats.skipped = 0;
+    })],
+    ["mixed-pass-fixme", mutateReport((report) => {
+      const testCase = report.suites[0].specs[1].tests[0];
+      testCase.annotations = [];
+      testCase.expectedStatus = "passed";
+      testCase.status = "expected";
+      testCase.results[0].annotations = [];
+      testCase.results[0].status = "passed";
+      report.stats.expected = 1;
+      report.stats.skipped = 1;
+    })],
+    ["skip-instead-of-fixme", mutateReport((report) => {
+      for (const spec of report.suites[0].specs) {
+        spec.tests[0].annotations = [{ type: "skip" }];
+        spec.tests[0].results[0].annotations = [{ type: "skip" }];
+      }
+    })],
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      activeReportMutation = mutate;
+      prepared.harness.reset();
+      const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+      request.frozenInput.dataset.records.push({
+        name: "secondary",
+        enabled: true,
+        data: { label: "sample-2" },
+      });
+      request.frozenInput.dataset.enabledRecordNames.push("secondary");
+      request.inputDigest = digest(request.frozenInput);
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(request),
+        (error) => error?.code === "GENERATION_PLAYWRIGHT_JSON_VALIDATION_FAILED",
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("a computed fixme already present at the Generator checkpoint fails the role lifecycle", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const addComputedFixme = (source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    test["fixme"]();\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  );
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(stagedSpecPath, addComputedFixme(await readFile(stagedSpecPath, "utf8")), "utf8");
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const write = exported.messages[0].parts.find(({ tool }) => (
+        tool === "playwright-test_generator_write_test"
+      ));
+      write.state.input.code = addComputedFixme(write.state.input.code);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  );
+});
+
+test("Healer rejects non-alternating, unconfined, or non-final validation flows", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const debug = ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }];
+  const cases = [
+    { name: "debug before initial run", tools: [debug, run] },
+    { name: "consecutive debug", tools: [run, debug, debug, run] },
+    { name: "missing final run", tools: [run, debug] },
+    { name: "tool after final run", tools: [run, debug, run, ["read", { filePath: specPath }]] },
+    {
+      name: "edit before debug",
+      tools: [run, ["edit", { filePath: specPath }], debug, run],
+    },
+    {
+      name: "edit outside exact spec",
+      tools: [run, debug, ["edit", { filePath: "tests/seed.agnostic.spec.ts" }], run],
+    },
+    {
+      name: "run outside exact spec",
+      tools: [["playwright-test_test_run", {
+        locations: ["tests/seed.agnostic.spec.ts"],
+        projects: ["chromium"],
+      }]],
+    },
+    {
+      name: "run outside exact project",
+      tools: [["playwright-test_test_run", { locations: [specPath], projects: ["firefox"] }]],
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+          return replaceExportedTools(result, fixture.tools);
+        },
+      });
+      prepared.harness.reset();
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+      );
+      assert.equal(prepared.harness.sessions.size, 0);
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("parent session export must prove the pinned orchestrator provider and model", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].info.agent = "unreviewed-orchestrator";
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH",
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("legacy v1 is rejected without exposing an unverified Generation profile", async (t) => {
+  const prepared = await prepareRuntime(t, { profile: fixtureProfileConfiguration() });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_PROFILE_INVALID"],
+  );
+  assert.deepEqual(prepared.runtime.generationProfiles, []);
+  assert.deepEqual(prepared.harness.calls, []);
+  const doctor = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(doctor.ready, false);
+  assert.deepEqual(doctor.blockers, ["GENERATION_PROFILE_INVALID"]);
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_CONFIGURATION_BLOCKED"
+      && error.details?.blockers?.[0] === "GENERATION_PROFILE_INVALID"
+    ),
+  );
+  assert.deepEqual(prepared.harness.calls, []);
+});
+
+test("legacy profile v2 is rejected before any OpenCode probe", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: async ({ temporaryRoot }) => {
+      const value = await createFixtureProfileConfigurationV2({ temporaryRoot });
+      value.schemaVersion = "intranet-generation-profile.v2";
+      return value;
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_PROFILE_INVALID"],
+  );
+  assert.deepEqual(prepared.harness.calls, []);
+});
+
+test("profile v3 reads secret refs only into the exfiltration sentinel and never child environments", async (t) => {
+  const rawTargetSecret = "TARGET-SECRET-MUST-STAY-OUT-OF-BAND";
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+      temporaryRoot,
+      secretRefs: ["FIXTURE_SECRET"],
+    }),
+    envOverrides: { FIXTURE_SECRET: rawTargetSecret },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.equal(prepared.runtime.resolvedSensitiveValues.includes(rawTargetSecret), true);
+  const binding = prepared.runtime.diagnosis.doctorReceipt.capabilityBinding;
+  assert.deepEqual(binding.secretRefs, ["FIXTURE_SECRET"]);
+  assert.deepEqual(binding.secretIsolation, {
+    receipt: {
+      pathDigest: rawDigest("receipts/secret-isolation.json"),
+      receiptDigest: prepared.profile.targetBinding.secretIsolationReceipt.sha256,
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(prepared.runtime), /TARGET-SECRET-MUST-STAY-OUT-OF-BAND/);
+  for (const { options } of prepared.harness.calls) {
+    assert.equal("FIXTURE_SECRET" in options.env, false);
+  }
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.doesNotMatch(JSON.stringify(output), /TARGET-SECRET-MUST-STAY-OUT-OF-BAND/);
+  for (const { options } of prepared.harness.calls) {
+    assert.equal("FIXTURE_SECRET" in options.env, false);
+  }
+});
+
+test("profile v2 requires secret refs to use one canonical sorted order", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+      temporaryRoot,
+      secretRefs: ["Z_TARGET_TOKEN", "A_TARGET_TOKEN"],
+    }),
+    envOverrides: {
+      Z_TARGET_TOKEN: "must-not-be-read-z",
+      A_TARGET_TOKEN: "must-not-be-read-a",
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("profile v2 fails before OpenCode when the secret-isolation receipt is missing, mismatched, or carries credentials", async (t) => {
+  const fixtures = [
+    {
+      name: "missing receipt",
+      blocker: "GENERATION_PROFILE_INVALID",
+      async mutate(profile) {
+        profile.targetBinding.secretIsolationReceipt = null;
+      },
+    },
+    {
+      name: "mismatched target binding",
+      blocker: "GENERATION_SECRET_ISOLATION_RECEIPT_INVALID",
+      async mutate(profile, temporaryRoot) {
+        await rewriteSecretIsolationReceipt(profile, temporaryRoot, (receipt) => {
+          receipt.targetRef.id = "TARGET-MISMATCH";
+        });
+      },
+    },
+    {
+      name: "embedded credentials",
+      blocker: "GENERATION_SECRET_ISOLATION_RECEIPT_INVALID",
+      async mutate(profile, temporaryRoot) {
+        await rewriteSecretIsolationReceipt(profile, temporaryRoot, (receipt) => {
+          receipt.credentials = { token: "must-never-be-accepted" };
+        });
+      },
+    },
+    {
+      name: "raw-value access enabled",
+      blocker: "GENERATION_SECRET_ISOLATION_RECEIPT_INVALID",
+      async mutate(profile, temporaryRoot) {
+        await rewriteSecretIsolationReceipt(profile, temporaryRoot, (receipt) => {
+          receipt.controls.mcpAccessToRawValues = true;
+        });
+      },
+    },
+  ];
+  for (const fixture of fixtures) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        profile: async ({ temporaryRoot }) => {
+          const profile = await createFixtureProfileConfigurationV2({
+            temporaryRoot,
+            secretRefs: ["FIXTURE_SECRET"],
+          });
+          await fixture.mutate(profile, temporaryRoot);
+          profile.targetBinding.digest = digest(withoutDigest(profile.targetBinding));
+          return profile;
+        },
+        envOverrides: { FIXTURE_SECRET: "must-not-be-read" },
+      });
+      assert.equal(prepared.runtime.diagnosis.ready, false);
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, [fixture.blocker]);
+      assert.equal(prepared.harness.calls.length, 0);
+    });
+  }
+});
+
+test("profile v2 forbids a secret-isolation receipt when the reviewed profile has no secret refs", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: async ({ temporaryRoot }) => {
+      const profile = await createFixtureProfileConfigurationV2({ temporaryRoot });
+      const receiptsDirectory = path.join(temporaryRoot, "receipts");
+      profile.targetBinding.secretIsolationReceipt = await writeFixtureReceipt({
+        receiptsDirectory,
+        name: "unexpected-secret-isolation.json",
+        payload: { schemaVersion: "unexpected" },
+      });
+      profile.targetBinding.digest = digest(withoutDigest(profile.targetBinding));
+      return profile;
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_PROFILE_INVALID"],
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("profile and target bindings are recomputed rather than accepted as formatted digests", async (t) => {
+  for (const fixture of [
+    {
+      name: "generation profile",
+      mutate(profile) {
+        profile.generationProfile.projectId = "changed-after-review";
+      },
+      blocker: "GENERATION_PROFILE_INVALID",
+    },
+    {
+      name: "target binding",
+      mutate(profile) {
+        profile.targetBinding.baseUrlRef = "CHANGED_BASE_URL_REF";
+      },
+      blocker: "GENERATION_PROFILE_INVALID",
+    },
+    {
+      name: "target ref",
+      mutate(profile) {
+        profile.targetBinding.targetRef.id = "TARGET-CHANGED";
+        profile.targetBinding.digest = digest(withoutDigest(profile.targetBinding));
+      },
+      blocker: "GENERATION_PROFILE_INVALID",
+    },
+  ]) {
+    await t.test(fixture.name, async (subtest) => {
+      const profile = fixtureProfileConfiguration();
+      fixture.mutate(profile);
+      const prepared = await prepareRuntime(subtest, { profile });
+      assert.equal(prepared.runtime.diagnosis.ready, false);
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, [fixture.blocker]);
+      assert.equal(prepared.harness.calls.length, 0);
+    });
+  }
+});
+
+test("missing or drifted reviewed v2 seed bundles fail before doctor", async (t) => {
+  const cases = [
+    {
+      name: "drifted-file-contract",
+      seedBundle: {
+        ...structuredClone(neutralSeedBundle),
+        files: neutralSeedBundle.files.map((file, index) => (
+          index === 0 ? { ...file, sha256: "f".repeat(64) } : { ...file }
+        )),
+      },
+    },
+    {
+      name: "missing-manifest",
+      seedBundle: {
+        ...structuredClone(neutralSeedBundle),
+        manifest: {
+          path: "config/intranet-opencode/seed/not-present.json",
+          sha256: "a".repeat(64),
+        },
+      },
+    },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+          temporaryRoot,
+          seedBundle: fixture.seedBundle,
+        }),
+      });
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+        fixture.name === "drifted-file-contract"
+          ? "GENERATION_PROFILE_RELEASE_DRIFT"
+          : "GENERATION_PROFILE_INVALID",
+      ]);
+      assert.equal(prepared.harness.calls.length, 0);
+    });
+  }
+});
+
+test("doctor fails closed on effective-config, model, MCP and auth preflight drift", async (t) => {
+  const cases = [
+    {
+      name: "external plugin",
+      blocker: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
+      mutate({ kind, result }) {
+        if (kind !== "debug-config") return result;
+        const config = JSON.parse(result.stdout);
+        config.plugin = ["external-plugin"];
+        return outputResult(JSON.stringify(config));
+      },
+    },
+    {
+      name: "agent model injection",
+      blocker: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
+      mutate({ kind, result }) {
+        if (kind !== "debug-config") return result;
+        const config = JSON.parse(result.stdout);
+        config.agent["playwright-test-planner"].model = "fixture-provider/unreviewed-model";
+        return outputResult(JSON.stringify(config));
+      },
+    },
+    {
+      name: "agent variant injection",
+      blocker: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
+      mutate({ kind, result }) {
+        if (kind !== "debug-config") return result;
+        const config = JSON.parse(result.stdout);
+        config.agent["playwright-test-generator"].variant = "unreviewed";
+        return outputResult(JSON.stringify(config));
+      },
+    },
+    {
+      name: "model absent",
+      blocker: "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+      mutate({ kind, result }) {
+        return kind === "models" ? outputResult("fixture-provider/different-model\n") : result;
+      },
+    },
+    {
+      name: "extra MCP",
+      blocker: "GENERATION_OPENCODE_MCP_NOT_READY",
+      mutate({ kind, result }) {
+        return kind === "mcp"
+          ? outputResult("MCP servers\n● playwright-test connected\n● unreviewed connected\n")
+          : result;
+      },
+    },
+    {
+      name: "nonce mismatch",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      mutate({ kind, result }) {
+        if (kind !== "preflight") return result;
+        const events = parseEvents(result.stdout);
+        const text = events.find((event) => event.type === "text");
+        text.part.text = JSON.stringify({
+          schemaVersion: "intranet-opencode-auth-preflight.v1",
+          nonce: "WRONG",
+        });
+        return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      },
+    },
+    {
+      name: "preflight interruption after session creation",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      mutate({ kind, result }) {
+        if (kind !== "preflight") return result;
+        const error = new Error("fixture preflight interruption");
+        error.code = "PROCESS_ABORTED";
+        error.stdout = result.stdout;
+        throw error;
+      },
+    },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, { mutate: fixture.mutate });
+      assert.equal(prepared.runtime.diagnosis.ready, false);
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, [fixture.blocker]);
+      assert.equal(prepared.harness.sessions.size, 0);
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("PATH-only CLI discovery hashes a regular executable and rejects a linked staging root", async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-opencode-path-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const binDirectory = path.join(temporaryRoot, "bin");
+  await mkdir(binDirectory);
+  const executableName = process.platform === "win32" ? "opencode.EXE" : "opencode";
+  const executablePath = path.join(binDirectory, executableName);
+  await writeFile(executablePath, "fixture executable", "utf8");
+  const prepared = await prepareRuntime(t, {
+    envOverrides: {
+      OPENCODE_CLI_PATH: undefined,
+      PATH: `${binDirectory}${path.delimiter}${process.env.PATH || ""}`,
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+    },
+  });
+  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(prepared.harness.calls[0].options.command, executablePath);
+
+  const realStage = path.join(temporaryRoot, "real-stage");
+  const linkedStage = path.join(temporaryRoot, "linked-stage");
+  await mkdir(realStage);
+  try {
+    await symlink(realStage, linkedStage, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    t.diagnostic(`symlink/junction setup unavailable: ${error.code || error.message}`);
+    return;
+  }
+  const linked = await prepareRuntime(t, {
+    envOverrides: { INTRANET_OPENCODE_STAGING_ROOT: linkedStage },
+  });
+  assert.equal(linked.runtime.diagnosis.ready, false);
+  assert.deepEqual(linked.runtime.diagnosis.blockers, ["GENERATION_STAGING_ROOT_INVALID"]);
+});
+
+test("Windows explicit npm OpenCode shim resolves to the package-declared native executable", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  let npmFixture;
+  const prepared = await prepareRuntime(t, {
+    async envOverrides({ temporaryRoot }) {
+      npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot);
+      return { OPENCODE_CLI_PATH: npmFixture.shimPath };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+});
+
+test("Windows PATH-only npm OpenCode discovery resolves the command shim without a shell", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  let npmFixture;
+  const prepared = await prepareRuntime(t, {
+    async envOverrides({ temporaryRoot }) {
+      npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot);
+      return {
+        OPENCODE_CLI_PATH: undefined,
+        PATH: npmFixture.npmRoot,
+        PATHEXT: ".CMD",
+      };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+});
+
+test("Windows rejects an unrecognized OpenCode command shim before doctor", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  let npmFixture;
+  const prepared = await prepareRuntime(t, {
+    async envOverrides({ temporaryRoot }) {
+      npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot, {
+        shimSource: '@ECHO off\r\n"%COMSPEC%" /c echo unsafe\r\n',
+      });
+      return { OPENCODE_CLI_PATH: npmFixture.shimPath };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_OPENCODE_CLI_IDENTITY_INVALID"]);
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("staging must be an absolute root that never overlaps the immutable product", async (t) => {
+  const relative = await prepareRuntime(t, {
+    envOverrides: { INTRANET_OPENCODE_STAGING_ROOT: "relative-stage" },
+  });
+  assert.deepEqual(relative.runtime.diagnosis.blockers, ["GENERATION_STAGING_ROOT_INVALID"]);
+  assert.equal(relative.harness.calls.length, 0);
+
+  const productNested = await prepareRuntime(t, {
+    envOverrides: {
+      INTRANET_OPENCODE_STAGING_ROOT: path.join(root, "config", "intranet-opencode"),
+    },
+  });
+  assert.deepEqual(productNested.runtime.diagnosis.blockers, ["GENERATION_STAGING_ROOT_INVALID"]);
+  assert.equal(productNested.harness.calls.length, 0);
+});
+
+test("startup removes only expired dead process-owned stages", async (t) => {
+  const marker = ({ kind, pid, createdAt }) => ({
+    schemaVersion: "intranet-opencode-stage-owner.v1",
+    kind,
+    pid,
+    createdAt,
+    ownerToken: "a".repeat(64),
+  });
+  const oldInstant = new Date(Date.now() - (48 * 60 * 60 * 1000)).toISOString();
+  const freshInstant = new Date().toISOString();
+  const prepared = await prepareRuntime(t, {
+    isProcessAlive: (pid) => pid === process.pid,
+    async beforeRuntime({ stagingRoot }) {
+      for (const [name, owner] of [
+        ["generation-expired-dead", marker({ kind: "generation", pid: 999_999_991, createdAt: oldInstant })],
+        ["doctor-fresh-dead", marker({ kind: "doctor", pid: 999_999_992, createdAt: freshInstant })],
+        ["generation-expired-live", marker({ kind: "generation", pid: process.pid, createdAt: oldInstant })],
+      ]) {
+        const directory = path.join(stagingRoot, name);
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          path.join(directory, ".aiautotest-stage-owner.json"),
+          `${JSON.stringify(owner)}\n`,
+          "utf8",
+        );
+      }
+      await mkdir(path.join(stagingRoot, "doctor-unowned-stage"), { recursive: true });
+      await mkdir(path.join(stagingRoot, "user-content"), { recursive: true });
+    },
+  });
+
+  assert.deepEqual((await readdir(prepared.stagingRoot)).sort(), [
+    "doctor-fresh-dead",
+    "doctor-unowned-stage",
+    "generation-expired-live",
+    "user-content",
+  ]);
+});
+
+test("missing Node or Playwright files and a linked CLI identity block before doctor", async (t) => {
+  const missingNode = await prepareRuntime(t, {
+    envOverrides: { AIAUTOTEST_NODE_PATH: path.join(os.tmpdir(), "missing-node-binary") },
+  });
+  assert.deepEqual(missingNode.runtime.diagnosis.blockers, ["GENERATION_NODE_IDENTITY_INVALID"]);
+  assert.equal(missingNode.harness.calls.length, 0);
+
+  const missingPlaywright = await prepareRuntime(t, {
+    envOverrides: { AIAUTOTEST_PLAYWRIGHT_CLI_PATH: path.join(os.tmpdir(), "missing-playwright-cli") },
+  });
+  assert.deepEqual(
+    missingPlaywright.runtime.diagnosis.blockers,
+    ["GENERATION_PLAYWRIGHT_CLI_IDENTITY_INVALID"],
+  );
+  assert.equal(missingPlaywright.harness.calls.length, 0);
+
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-opencode-linked-cli-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const profilePath = path.join(temporaryRoot, "profile.json");
+  const playwrightCliPath = path.join(temporaryRoot, "playwright.js");
+  const linkedCliPath = path.join(temporaryRoot, "opencode-linked.mjs");
+  const profile = await createFixtureProfileConfigurationV2({ temporaryRoot });
+  await writeFile(profilePath, JSON.stringify(profile), "utf8");
+  await writeFile(playwrightCliPath, "fixture playwright", "utf8");
+  const directoryCliPath = path.join(temporaryRoot, "opencode-directory");
+  await mkdir(directoryCliPath);
+  const directoryCli = await createInstalledOpenCodeRuntime({
+    workspaceRoot: root,
+    env: {
+      ...process.env,
+      INTRANET_GENERATION_PROFILE_PATH: profilePath,
+      OPENCODE_CLI_PATH: directoryCliPath,
+      AIAUTOTEST_NODE_PATH: process.execPath,
+      AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
+      FIXTURE_BASE_URL: "http://127.0.0.1:4173",
+      FIXTURE_MODEL_ENDPOINT_HOST: "model-gateway.fixture.internal",
+      INTRANET_BINDING_MAC_KEY: "fixture binding mac key with at least 32 bytes 0001",
+    },
+  });
+  assert.deepEqual(directoryCli.diagnosis.blockers, ["GENERATION_RELEASE_DIGEST_REQUIRED"]);
+  try {
+    await symlink(fakeCli, linkedCliPath, "file");
+  } catch (error) {
+    t.diagnostic(`file symlink setup unavailable: ${error.code || error.message}`);
+    return;
+  }
+  const linkedCli = await createInstalledOpenCodeRuntime({
+    workspaceRoot: root,
+    env: {
+      ...process.env,
+      INTRANET_GENERATION_PROFILE_PATH: profilePath,
+      OPENCODE_CLI_PATH: linkedCliPath,
+      AIAUTOTEST_NODE_PATH: process.execPath,
+      AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
+      FIXTURE_BASE_URL: "http://127.0.0.1:4173",
+      FIXTURE_MODEL_ENDPOINT_HOST: "model-gateway.fixture.internal",
+      INTRANET_BINDING_MAC_KEY: "fixture binding mac key with at least 32 bytes 0001",
+    },
+  });
+  assert.deepEqual(linkedCli.diagnosis.blockers, ["GENERATION_RELEASE_DIGEST_REQUIRED"]);
+});
+
+test("corrupt or missing manifest, shipped assets and profile inputs produce stable blocked runtimes", async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-opencode-corrupt-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const profilePath = path.join(temporaryRoot, "profile.json");
+  await writeFile(
+    profilePath,
+    JSON.stringify(await createFixtureProfileConfigurationV2({ temporaryRoot })),
+    "utf8",
+  );
+
+  const missingManifest = await createInstalledOpenCodeRuntime({
+    workspaceRoot: temporaryRoot,
+    env: { INTRANET_GENERATION_PROFILE_PATH: profilePath },
+  });
+  assert.deepEqual(missingManifest.diagnosis.blockers, ["GENERATION_SUPPORT_MANIFEST_INVALID"]);
+
+  await mkdir(path.join(temporaryRoot, "config"), { recursive: true });
+  await copyFile(
+    path.join(root, "config", "intranet-opencode-supported-combinations.json"),
+    path.join(temporaryRoot, "config", "intranet-opencode-supported-combinations.json"),
+  );
+  const missingAssets = await createInstalledOpenCodeRuntime({
+    workspaceRoot: temporaryRoot,
+    env: { INTRANET_GENERATION_PROFILE_PATH: profilePath },
+  });
+  assert.deepEqual(missingAssets.diagnosis.blockers, ["GENERATION_RELEASE_DIGEST_REQUIRED"]);
+
+  const corruptProfilePath = path.join(temporaryRoot, "corrupt-profile.json");
+  await writeFile(corruptProfilePath, "{", "utf8");
+  const corruptProfile = await createInstalledOpenCodeRuntime({
+    workspaceRoot: root,
+    env: { INTRANET_GENERATION_PROFILE_PATH: corruptProfilePath },
+  });
+  assert.deepEqual(corruptProfile.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
+});
+
+test("parent completion path mismatch fails closed and removes every session and stage", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "generation") return result;
+      const events = parseEvents(result.stdout);
+      const text = events.find((event) => event.type === "text");
+      const completion = JSON.parse(text.part.text);
+      completion.planFile = "plans/UNREVIEWED.plan.md";
+      text.part.text = JSON.stringify(completion);
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_OUTPUT_BINDING_INVALID",
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+for (const unexpectedPath of ["unreviewed.txt", "test-results/unreviewed.txt"]) {
+  test(`stage manifest rejects the exact extra path ${unexpectedPath}`, async (t) => {
+    const prepared = await prepareRuntime(t, {
+      mutate: async ({ kind, options, result }) => {
+        if (kind !== "generation") return result;
+        const filePath = path.join(options.cwd, ...unexpectedPath.split("/"));
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(filePath, "unreviewed", "utf8");
+        return result;
+      },
+    });
+    prepared.harness.reset();
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+    );
+    assert.equal(prepared.harness.sessions.size, 0);
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
+
+test("stage manifest rehashes immutable config, prompts, seed and Playwright config", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ kind, options, result }) => {
+      if (kind !== "generation") return result;
+      await writeFile(path.join(options.cwd, "opencode.json"), "{}\n", "utf8");
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGE_IMMUTABLE_INPUT_CHANGED",
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("stage manifest permits only the explicitly enumerated Playwright last-run state", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ kind, options, result }) => {
+      if (kind !== "generation") return result;
+      await writeFile(
+        path.join(options.cwd, "test-results", ".last-run.json"),
+        JSON.stringify({ status: "passed", failedTests: [] }, null, 2),
+        "utf8",
+      );
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("stage manifest rejects links recursively", async (t) => {
+  let linkCreated = false;
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ kind, options, result }) => {
+      if (kind !== "generation") return result;
+      try {
+        await symlink(
+          path.join(options.cwd, "opencode.json"),
+          path.join(options.cwd, "linked-config.json"),
+          "file",
+        );
+        linkCreated = true;
+      } catch (error) {
+        try {
+          await symlink(
+            path.join(options.cwd, "test-results"),
+            path.join(options.cwd, "linked-results"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+          linkCreated = true;
+        } catch (fallbackError) {
+          t.diagnostic(`link setup unavailable: ${error.code || fallbackError.code || fallbackError.message}`);
+        }
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  let observedError = null;
+  try {
+    await prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    );
+  } catch (error) {
+    observedError = error;
+  }
+  if (!linkCreated) {
+    return;
+  }
+  assert.equal(observedError?.code, "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID");
+});
+
+for (const failure of [
+  {
+    name: "decoder",
+    expectedCode: "GENERATION_OPENCODE_EVENT_INVALID",
+    mutate({ kind, result }) {
+      return kind === "generation" ? outputResult(`${result.stdout}not-json\n`) : result;
+    },
+  },
+  {
+    name: "export",
+    expectedCode: "GENERATION_OPENCODE_EXPORT_FAILED",
+    mutate({ kind, result }) {
+      if (kind !== "export") return result;
+      const error = new Error("fixture export failed");
+      error.code = "PROCESS_EXIT_NONZERO";
+      throw error;
+    },
+  },
+  {
+    name: "cancellation",
+    expectedCode: "GENERATION_CANCELLED",
+    mutate({ kind, result }) {
+      if (kind !== "generation") return result;
+      const error = new Error("fixture cancellation");
+      error.code = "PROCESS_ABORTED";
+      error.stdout = result.stdout;
+      throw error;
+    },
+  },
+]) {
+  test(`${failure.name} failure still deletes all collected sessions and the isolated stage`, async (t) => {
+    const prepared = await prepareRuntime(t, { mutate: failure.mutate });
+    prepared.harness.reset();
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => error?.code === failure.expectedCode,
+    );
+    assert.equal(prepared.harness.sessions.size, 0);
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
+
+test("request abort signal propagates to the parent and child export subprocesses", async (t) => {
+  const controller = new AbortController();
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind !== "export") return result;
+      assert.equal(options.signal, controller.signal);
+      if (sessionId !== "ses_fixture_generator") return result;
+      const error = new Error("fixture export cancellation");
+      error.code = "PROCESS_ABORTED";
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  request.signal = controller.signal;
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(request),
+    (error) => error?.code === "GENERATION_CANCELLED",
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+for (const discoveryFailure of [
+  {
+    name: "corrupt",
+    mutate({ result }) {
+      return outputResult("not-json\n");
+    },
+  },
+  {
+    name: "failed",
+    mutate() {
+      const error = new Error("fixture session list failed");
+      error.code = "PROCESS_EXIT_NONZERO";
+      throw error;
+    },
+  },
+]) {
+  test(`${discoveryFailure.name} session discovery fails closed after generation`, async (t) => {
+    const prepared = await prepareRuntime(t, {
+      mutate(context) {
+        if (
+          context.kind !== "session-list"
+          || !path.basename(context.options.cwd).startsWith("generation-")
+        ) return context.result;
+        return discoveryFailure.mutate(context);
+      },
+    });
+    prepared.harness.reset();
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => error?.code === "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+    );
+    assert.equal(prepared.harness.sessions.size, 0);
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
+
+test("failure to confirm a session deletion overrides success and fails closed", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      return kind === "delete" && sessionId === "ses_fixture_generator"
+        ? outputResult("ambiguous cleanup output\n")
+        : result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+  );
+  assert.equal(prepared.harness.sessions.has("ses_fixture_generator"), true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("cancellation before first stdout recovers the exact titled stage session and deletes it", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ kind }) {
+      if (kind !== "generation") return;
+      const error = new Error("fixture cancellation before stdout");
+      error.code = "PROCESS_ABORTED";
+      error.stdout = "";
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(request),
+    (error) => error?.code === "GENERATION_CANCELLED",
+  );
+
+  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  const titleIndex = runCall.options.args.indexOf("--title");
+  assert.notEqual(titleIndex, -1);
+  const title = runCall.options.args[titleIndex + 1];
+  assert.match(title, /^mvp1-[a-f0-9]{48}$/);
+  assert.doesNotMatch(title, /AUT-000001|GEN-RUNTIME|Neutral behavior/);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "session-list").map(({ options }) => options.args),
+    [["--pure", "session", "list", "--format", "json"]],
+  );
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
+    ["ses_fixture_parent"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("session discovery ignores title-only and directory-only collisions", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, options }) {
+      if (kind !== "session-list") return result;
+      const entries = JSON.parse(result.stdout);
+      const exact = entries.find(({ id }) => id === "ses_fixture_parent");
+      if (!exact) return result;
+      entries.push(
+        { ...exact, id: "ses_fixture_wrong_directory", directory: path.dirname(options.cwd) },
+        { ...exact, id: "ses_fixture_wrong_title", title: `${exact.title}-other` },
+      );
+      return outputResult(`${JSON.stringify(entries)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const deleted = prepared.harness.calls
+    .filter(({ kind }) => kind === "delete")
+    .map(({ sessionId }) => sessionId);
+  assert.equal(deleted.includes("ses_fixture_wrong_directory"), false);
+  assert.equal(deleted.includes("ses_fixture_wrong_title"), false);
+  assert.equal(deleted.includes("ses_fixture_parent"), true);
+});
+
+test("a legacy healing hint cannot change the unconditional three-role initial chain", async (t) => {
+  const prepared = await prepareRuntime(t);
+  prepared.harness.reset();
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  request.frozenInput.task.healingRequested = true;
+  request.inputDigest = digest(request.frozenInput);
+  const output = await prepared.runtime.scriptDevelopment.develop(request);
+
+  assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.deepEqual(output.logSummary.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
+    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+async function prepareRuntime(t, {
+  profile,
+  envOverrides = {},
+  beforeInvoke,
+  beforeRuntime,
+  isProcessAlive,
+  mutate,
+  now,
+  runPreflight = true,
+  useCoreOnboarding = false,
+  wrapEnv = (value) => value,
+} = {}) {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-opencode-runtime-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const profileRoot = path.join(temporaryRoot, "generation-seal");
+  let profilePath = path.join(profileRoot, "generation-profile.json");
+  const cliPath = path.join(temporaryRoot, "opencode-fixture.mjs");
+  const nodeModulesRoot = path.join(temporaryRoot, "dependencies", "node_modules");
+  const playwrightPackageRoot = path.join(nodeModulesRoot, "@playwright", "test");
+  const playwrightRuntimeRoot = path.join(nodeModulesRoot, "playwright");
+  const playwrightSpecParserPath = path.join(playwrightRuntimeRoot, "lib", "transform", "babelBundle.js");
+  const playwrightCliPath = path.join(playwrightPackageRoot, "cli.js");
+  const stagingRoot = path.join(temporaryRoot, "staging");
+  let resolvedProfile = typeof profile === "function"
+    ? await profile({ temporaryRoot })
+    : (profile || await createFixtureProfileConfigurationV2({ temporaryRoot }));
+  const resolvedEnvOverrides = typeof envOverrides === "function"
+    ? await envOverrides({ temporaryRoot, profile: resolvedProfile })
+    : envOverrides;
+  await mkdir(profileRoot, { recursive: true });
+  const fixtureReceiptsRoot = path.join(temporaryRoot, "receipts");
+  try {
+    await rename(fixtureReceiptsRoot, path.join(profileRoot, "receipts"));
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  await copyFile(fakeCli, cliPath);
+  await mkdir(playwrightPackageRoot, { recursive: true });
+  await mkdir(path.dirname(playwrightSpecParserPath), { recursive: true });
+  await writeFile(playwrightCliPath, "fixture playwright cli", "utf8");
+  await writeFile(
+    path.join(playwrightPackageRoot, "package.json"),
+    `${JSON.stringify({
+      name: "@playwright/test",
+      version: "1.61.0",
+      main: "index.js",
+      dependencies: { playwright: "1.61.0" },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  await writeFile(path.join(playwrightPackageRoot, "index.js"), "module.exports = {};\n", "utf8");
+  await writeFile(
+    path.join(playwrightRuntimeRoot, "package.json"),
+    `${JSON.stringify({
+      name: "playwright",
+      version: "1.61.0",
+      exports: {
+        "./lib/transform/babelBundle": "./lib/transform/babelBundle.js",
+      },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  await copyFile(playwrightSpecParserSourcePath, playwrightSpecParserPath);
+  const env = {
+    ...process.env,
+    INTRANET_GENERATION_PROFILE_PATH: profilePath,
+    INTRANET_OPENCODE_STAGING_ROOT: stagingRoot,
+    OPENCODE_CLI_PATH: cliPath,
+    AIAUTOTEST_NODE_PATH: process.execPath,
+    AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
+    FIXTURE_BASE_URL: "http://127.0.0.1:4173",
+    FIXTURE_MODEL_ENDPOINT_HOST: "model-gateway.fixture.internal",
+    INTRANET_BINDING_MAC_KEY: "fixture binding mac key with at least 32 bytes 0001",
+    INTRANET_RELEASE_DIGEST: "a".repeat(64),
+    OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret"}}',
+    ...resolvedEnvOverrides,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete env[key];
+  }
+  if (useCoreOnboarding) {
+    const inputFile = path.join(temporaryRoot, "onboarding-input.json");
+    const {
+      digest: _generationDigest,
+      reviewStatus: _generationReview,
+      ...generationProfileInput
+    } = resolvedProfile.generationProfile;
+    const {
+      digest: _targetDigest,
+      isolationContractAttestation: _attestation,
+      modelEndpointReceipt: _endpointReceipt,
+      networkReceipt: _networkReceipt,
+      reviewStatus: _targetReview,
+      secretIsolationReceipt: _secretReceipt,
+      seedBundle: _seedBundle,
+      ...targetBindingInput
+    } = resolvedProfile.targetBinding;
+    await writeFile(inputFile, `${JSON.stringify({
+      schemaVersion: "intranet-generation-onboarding-input.v2",
+      provider: resolvedProfile.provider,
+      model: resolvedProfile.model,
+      generationProfile: generationProfileInput,
+      targetBinding: targetBindingInput,
+    }, null, 2)}\n`, "utf8");
+    const planned = await planGenerationOnboarding({
+      releaseRoot: root,
+      releaseDigest: env.INTRANET_RELEASE_DIGEST,
+      inputFile,
+      outputRoot: path.join(temporaryRoot, "onboarding-plans"),
+    });
+    const sealed = await sealGenerationOnboarding({
+      releaseRoot: root,
+      releaseDigest: env.INTRANET_RELEASE_DIGEST,
+      planFile: planned.planPath,
+      confirmReviewDigest: planned.reviewDigest,
+      outputRoot: path.join(temporaryRoot, "onboarding-seals"),
+      env,
+    });
+    profilePath = sealed.profilePath;
+    env.INTRANET_GENERATION_PROFILE_PATH = profilePath;
+    resolvedProfile = JSON.parse(await readFile(profilePath, "utf8"));
+  } else {
+    await authorRuntimeGenerationSealFixture({
+      env,
+      profile: resolvedProfile,
+      profileRoot,
+    });
+  }
+  await mkdir(stagingRoot, { recursive: true });
+  if (typeof beforeRuntime === "function") {
+    await beforeRuntime({ env, profile: resolvedProfile, stagingRoot, temporaryRoot });
+  }
+  const harness = createFakeHarness({ beforeInvoke, playwrightCliPath, mutate });
+  const runtimeEnv = wrapEnv(env);
+  const runtime = await createInstalledOpenCodeRuntime({
+    workspaceRoot: root,
+    env: runtimeEnv,
+    ...(now ? { now } : {}),
+    ...(isProcessAlive ? { isProcessAlive } : {}),
+    runProcess: harness.runProcess,
+  });
+  if (runPreflight && typeof runtime.scriptDevelopment.preflight === "function") {
+    await runtime.scriptDevelopment.preflight();
+  }
+  return {
+    cliPath,
+    env: runtimeEnv,
+    harness,
+    nodeModulesRoot,
+    playwrightCliPath,
+    profile: resolvedProfile,
+    profilePath,
+    runtime,
+    stagingRoot,
+    temporaryRoot,
+  };
+}
+
+async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot }) {
+  await mkdir(profileRoot, { recursive: true });
+  if (profile?.schemaVersion !== "intranet-generation-profile.v3") {
+    await writeFile(
+      path.join(profileRoot, "generation-profile.json"),
+      `${JSON.stringify(profile, null, 2)}\n`,
+      "utf8",
+    );
+    return;
+  }
+
+  const {
+    digest: _targetBindingDigest,
+    isolationContractAttestation: _isolationContractAttestation,
+    modelEndpointReceipt: _modelEndpointReceipt,
+    networkReceipt: _networkReceipt,
+    secretIsolationReceipt: _secretIsolationReceipt,
+    ...targetPolicy
+  } = profile.targetBinding;
+  const targetPolicyDigest = fixtureTargetPolicyDigest({
+    generationProfileDigest: profile.generationProfile.digest,
+    targetPolicy,
+  });
+  const bindingKey = String(env[profile.targetBinding.bindingMacKeyRef] || "");
+  const referencedValue = (reference) => reference === null
+    ? null
+    : String(env[reference] || "");
+  let caIdentity = null;
+  const caReference = profile.targetBinding.modelTransport.nodeExtraCaCertRef;
+  if (caReference !== null) {
+    try {
+      const caBytes = await readFile(referencedValue(caReference));
+      caIdentity = { bytes: caBytes.length, sha256: rawDigest(caBytes) };
+    } catch {
+      caIdentity = null;
+    }
+  }
+  const valueMac = (label, value) => value === null
+    ? null
+    : fixtureCapabilityValueMac(bindingKey, label, value);
+  const toolchain = structuredClone(supportedCombination);
+  const controlDeclarations = {
+    filesystemBoundary: "runtime-stage-contract-reviewed",
+    networkBoundary: "deployment-policy-contract-reviewed",
+    childEnvironment: "allowlist-contract-reviewed",
+    targetSecrets: "out-of-band-contract-reviewed",
+  };
+  const {
+    reviewStatus: _targetReviewStatus,
+    seedBundle: _targetSeedBundle,
+    ...planTargetBinding
+  } = targetPolicy;
+  const {
+    digest: _generationProfileDigest,
+    reviewStatus: _generationReviewStatus,
+    ...planGenerationProfile
+  } = profile.generationProfile;
+  const reviewDigest = digest({
+    schemaVersion: "intranet-generation-onboarding-plan.v2",
+    assuranceClass: "operator-reviewed-contract",
+    controlDeclarations,
+    releaseDigest: env.INTRANET_RELEASE_DIGEST,
+    provider: profile.provider,
+    model: profile.model,
+    generationProfile: planGenerationProfile,
+    targetBinding: planTargetBinding,
+    seedBundle: profile.targetBinding.seedBundle,
+    toolchain,
+    generationProfileDigest: profile.generationProfile.digest,
+    targetPolicyDigest,
+  });
+  const attestationPayload = {
+    schemaVersion: "intranet-execution-isolation-contract-attestation.v1",
+    assuranceClass: "operator-reviewed-contract",
+    releaseDigest: env.INTRANET_RELEASE_DIGEST,
+    planReviewDigest: reviewDigest,
+    generationProfileDigest: profile.generationProfile.digest,
+    targetPolicyDigest,
+    toolchain,
+    controlDeclarations,
+    capabilityBindings: {
+      baseUrlMac: valueMac("baseUrl", referencedValue(profile.targetBinding.baseUrlRef)),
+      modelEndpointHostMac: valueMac(
+        "modelEndpointHost",
+        referencedValue(profile.targetBinding.modelTransport.endpointHostRef),
+      ),
+      gatewayUrlMac: valueMac(
+        "modelGatewayUrl",
+        referencedValue(profile.targetBinding.modelTransport.gatewayUrlRef),
+      ),
+      httpProxyMac: valueMac(
+        "modelHttpProxy",
+        referencedValue(profile.targetBinding.modelTransport.httpProxyRef),
+      ),
+      httpsProxyMac: valueMac(
+        "modelHttpsProxy",
+        referencedValue(profile.targetBinding.modelTransport.httpsProxyRef),
+      ),
+      noProxyMac: valueMac(
+        "modelNoProxy",
+        referencedValue(profile.targetBinding.modelTransport.noProxyRef),
+      ),
+      nodeExtraCaCertIdentityMac: valueMac("nodeExtraCaCertIdentity", caIdentity),
+      browserProxyMac: valueMac(
+        "browserProxy",
+        referencedValue(profile.targetBinding.browserTransport.proxyRef),
+      ),
+      opencodeAuthContentMac: valueMac("opencodeAuthContent", String(env.OPENCODE_AUTH_CONTENT || "")),
+    },
+    policyRefs: {
+      networkPolicyRef: structuredClone(profile.targetBinding.networkPolicyRef),
+      modelEndpointPolicyRef: structuredClone(profile.targetBinding.modelEndpointPolicyRef),
+    },
+    review: { confirmedReviewDigest: reviewDigest },
+  };
+  const attestationSignedPayload = {
+    ...attestationPayload,
+    payloadDigest: digest(attestationPayload),
+  };
+  const attestation = {
+    ...attestationSignedPayload,
+    payloadMac: createHmac("sha256", bindingKey).update(canonicalJson({
+      schemaVersion: "intranet-execution-isolation-contract-attestation-mac.v1",
+      purpose: "isolationContractAttestation",
+      payload: attestationSignedPayload,
+    })).digest("hex"),
+  };
+  const attestationSource = `${JSON.stringify(attestation, null, 2)}\n`;
+  const attestationReference = {
+    path: "receipts/isolation-contract-attestation.json",
+    sha256: rawDigest(attestationSource),
+  };
+  await mkdir(path.join(profileRoot, "receipts"), { recursive: true });
+  await writeFile(
+    path.join(profileRoot, ...attestationReference.path.split("/")),
+    attestationSource,
+    "utf8",
+  );
+  profile.targetBinding.isolationContractAttestation = attestationReference;
+  profile.targetBinding.digest = digest(withoutDigest(profile.targetBinding));
+
+  const profileSource = `${JSON.stringify(profile, null, 2)}\n`;
+  await writeFile(path.join(profileRoot, "generation-profile.json"), profileSource, "utf8");
+  const sealPayload = {
+    schemaVersion: "intranet-generation-onboarding-seal.v2",
+    releaseDigest: env.INTRANET_RELEASE_DIGEST,
+    reviewDigest,
+    generationProfileDigest: profile.generationProfile.digest,
+    targetPolicyDigest,
+    profile: { path: "generation-profile.json", sha256: rawDigest(profileSource) },
+    receipts: {
+      isolationContractAttestation: attestationReference,
+      modelEndpoint: structuredClone(profile.targetBinding.modelEndpointReceipt),
+      networkPolicy: structuredClone(profile.targetBinding.networkReceipt),
+      secretIsolation: structuredClone(profile.targetBinding.secretIsolationReceipt),
+    },
+  };
+  const sealSignedPayload = { ...sealPayload, digest: digest(sealPayload) };
+  const sealManifest = {
+    ...sealSignedPayload,
+    payloadMac: createHmac("sha256", bindingKey).update(canonicalJson({
+      schemaVersion: "intranet-generation-onboarding-seal-mac.v1",
+      purpose: "generationOnboardingSeal",
+      payload: sealSignedPayload,
+    })).digest("hex"),
+  };
+  await writeFile(
+    path.join(profileRoot, "seal-manifest.json"),
+    `${JSON.stringify(sealManifest, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
+  shimSource = [
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    '"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe"   %*',
+    "",
+  ].join("\r\n"),
+} = {}) {
+  const npmRoot = path.join(temporaryRoot, "npm");
+  const packageRoot = path.join(npmRoot, "node_modules", "opencode-ai");
+  const shimPath = path.join(npmRoot, "opencode.cmd");
+  const nativeCliPath = path.join(packageRoot, "bin", "opencode.exe");
+  await mkdir(path.dirname(nativeCliPath), { recursive: true });
+  await writeFile(
+    path.join(packageRoot, "package.json"),
+    `${JSON.stringify({
+      name: "opencode-ai",
+      version: "1.18.9",
+      bin: { opencode: "./bin/opencode.exe" },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  await writeFile(nativeCliPath, "fixture native OpenCode executable", "utf8");
+  await writeFile(shimPath, shimSource, "utf8");
+  return { nativeCliPath, npmRoot, packageRoot, shimPath };
+}
+
+function createFakeHarness({ beforeInvoke, playwrightCliPath, mutate }) {
+  const calls = [];
+  const sessions = new Set();
+  const rootSessions = new Map();
+  let generationContract = null;
+  let generationRequest = null;
+  const runProcess = async (options) => {
+    const kind = invocationKind(options, playwrightCliPath);
+    const sessionId = kind === "delete"
+      ? options.args[3]
+      : kind === "export"
+        ? options.args[2]
+        : null;
+    const call = {
+      kind,
+      options: {
+        ...options,
+        args: [...options.args],
+        env: { ...options.env },
+      },
+      sessionId,
+    };
+    calls.push(call);
+    if (kind === "preflight" || kind === "generation") {
+      const titleIndex = options.args.indexOf("--title");
+      const id = kind === "preflight" ? "ses_fixture_preflight" : "ses_fixture_parent";
+      rootSessions.set(id, {
+        id,
+        title: titleIndex === -1 ? "" : options.args[titleIndex + 1],
+        updated: 2,
+        created: 1,
+        projectId: "fixture-project",
+        directory: options.cwd,
+      });
+      sessions.add(id);
+      if (kind === "generation") {
+        generationContract = parsePrefixedFixtureJson(options.stdin, "COMMAND_CONTRACT_JSON:");
+        generationRequest = parsePrefixedFixtureJson(options.stdin, "FROZEN_GENERATION_REQUEST_JSON:");
+      }
+    }
+    if (typeof beforeInvoke === "function") {
+      await beforeInvoke({ kind, options, sessionId });
+    }
+    let result;
+    if (kind === "node-version") {
+      result = outputResult(`v${process.versions.node}\n`);
+    } else if (kind === "playwright-version") {
+      result = outputResult("Version 1.61.0\n");
+    } else if (kind === "playwright-list") {
+      const listedSeed = path.posix.basename(generationContract?.seedFile || "tests/seed.spec.ts");
+      const listedSpec = path.posix.basename(generationContract?.specFile || "tests/generated/AUT-000001.spec.ts");
+      result = outputResult([
+        "Listing tests:",
+        `  [chromium] › ${listedSeed}:4:3 › Test group › seed`,
+        `  [chromium] › generated/${listedSpec}:6:3 › frozen neutral behavior neutral`,
+        "Total: 2 tests in 2 files",
+        "",
+      ].join("\n"));
+    } else if (kind === "playwright-json-validation") {
+      result = outputResult(`${JSON.stringify(await fixturePlaywrightJsonReport({
+        generationContract,
+        generationRequest,
+        options,
+      }))}\n`);
+    } else if (kind === "session-list") {
+      result = outputResult(`${JSON.stringify([...rootSessions.values()])}\n`);
+    } else {
+      result = await executeFakeCli(kind === "export" && generationContract
+        ? {
+          ...options,
+          env: {
+            ...options.env,
+            AIAUTOTEST_FIXTURE_CONTRACT_JSON: JSON.stringify(generationContract),
+          },
+        }
+        : options);
+    }
+    if (kind === "preflight" || kind === "generation") {
+      collectSessions(result.stdout, sessions);
+    }
+    if (typeof mutate === "function") {
+      result = await mutate({ kind, options, result, sessionId }) || result;
+    }
+    if (
+      kind === "delete"
+      && new RegExp(`Session ${escapeRegExp(sessionId)} deleted`, "i").test(result.stdout)
+    ) {
+      sessions.delete(sessionId);
+      rootSessions.delete(sessionId);
+    }
+    return result;
+  };
+  return {
+    calls,
+    sessions,
+    runProcess,
+    reset() {
+      calls.length = 0;
+      sessions.clear();
+      rootSessions.clear();
+      generationContract = null;
+      generationRequest = null;
+    },
+  };
+}
+
+function parsePrefixedFixtureJson(stdin, prefix) {
+  const line = String(stdin || "").split(/\r?\n/).find((value) => value.startsWith(prefix));
+  if (!line) throw new Error(`missing ${prefix}`);
+  return JSON.parse(line.slice(prefix.length));
+}
+
+function executeFakeCli(options) {
+  return executeLocalCommand({
+    ...options,
+    command: process.execPath,
+    args: [fakeCli, ...options.args],
+  });
+}
+
+function executeLocalCommand(options) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      options.command,
+      options.args,
+      {
+        cwd: options.cwd,
+        env: { ...process.env, ...options.env },
+        timeout: options.timeoutMs,
+        windowsHide: true,
+        maxBuffer: Math.max(options.maxStdoutBytes || 1024 * 1024, options.maxStderrBytes || 1024 * 1024),
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          error.stdout = stdout;
+          error.stderr = stderr;
+          reject(error);
+          return;
+        }
+        resolve({
+          exitCode: 0,
+          exitSignal: null,
+          stdout,
+          stderr,
+          stdoutBytes: Buffer.byteLength(stdout),
+          stderrBytes: Buffer.byteLength(stderr),
+        });
+      },
+    );
+    if (options.stdin === undefined) child.stdin.end();
+    else child.stdin.end(options.stdin, "utf8");
+  });
+}
+
+function invocationKind(options, playwrightCliPath) {
+  const args = options.args;
+  if (options.command === process.execPath && args.length === 1 && args[0] === "--version") {
+    return "node-version";
+  }
+  if (
+    options.command === process.execPath
+    && args.length === 2
+    && args[0] === playwrightCliPath
+    && args[1] === "--version"
+  ) return "playwright-version";
+  if (
+    options.command === process.execPath
+    && args.length === 5
+    && args[0] === playwrightCliPath
+    && args[1] === "test"
+    && args[2] === "--list"
+    && args[3] === "--config"
+    && args[4] === "playwright.config.ts"
+  ) return "playwright-list";
+  if (
+    options.command === process.execPath
+    && args.length === 11
+    && args[0] === playwrightCliPath
+    && args[1] === "test"
+    && args[3] === "--project"
+    && args[4] === "chromium"
+    && args[5] === "--workers"
+    && args[6] === "1"
+    && args[7] === "--config"
+    && args[8] === "playwright.config.ts"
+    && args[9] === "--reporter"
+    && args[10] === "json"
+  ) return "playwright-json-validation";
+  if (args[0] === "--version") return "cli-version";
+  if (args[0] === "--pure" && args[1] === "debug") return "debug-config";
+  if (args[0] === "--pure" && args[1] === "models") return "models";
+  if (args[0] === "--pure" && args[1] === "mcp") return "mcp";
+  if (args[0] === "--pure" && args[1] === "export") return "export";
+  if (args[0] === "--pure" && args[1] === "session" && args[2] === "list") return "session-list";
+  if (args[0] === "--pure" && args[1] === "session" && args[2] === "delete") return "delete";
+  if (args[0] === "--pure" && args[1] === "run") {
+    return String(options.stdin || "").includes("intranet-opencode-auth-preflight.v1")
+      ? "preflight"
+      : "generation";
+  }
+  return "unknown";
+}
+
+function isStrictlyInside(rootPath, candidatePath) {
+  if (!path.isAbsolute(String(candidatePath || ""))) return false;
+  const relative = path.relative(path.resolve(rootPath), path.resolve(candidatePath));
+  return Boolean(relative)
+    && relative !== ".."
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative);
+}
+
+function collectSessions(stdout, sessions) {
+  for (const event of parseEvents(stdout)) {
+    if (/^ses_/.test(String(event.sessionID || ""))) sessions.add(event.sessionID);
+    const child = event.part?.state?.metadata?.sessionId;
+    if (/^ses_/.test(String(child || ""))) sessions.add(child);
+  }
+}
+
+function officialFixturePlanInput() {
+  return {
+    name: "Neutral behavior plan",
+    fileName: "plans/AUT-000001.plan.md",
+    overview: "One governed Playwright scenario generated from the frozen AutomationTask.",
+    suites: [{
+      name: "Neutral behavior",
+      seedFile: "tests/seed.spec.ts",
+      tests: [{
+        name: "Neutral behavior",
+        file: "tests/generated/AUT-000001.spec.ts",
+        steps: [
+          {
+            perform: "Navigate through the governed seed setup.",
+            expect: ["The reviewed neutral behavior is available."],
+          },
+          {
+            expect: ["The generated assertion reads expected values from rec.data."],
+          },
+        ],
+      }],
+    }],
+  };
+}
+
+function officialFixturePlanContent() {
+  return [
+    "# Neutral behavior plan",
+    "",
+    "## Application Overview",
+    "",
+    "One governed Playwright scenario generated from the frozen AutomationTask.",
+    "",
+    "## Test Scenarios",
+    "",
+    "### 1. Neutral behavior",
+    "",
+    "**Seed:** `tests/seed.spec.ts`",
+    "",
+    "#### 1.1. Neutral behavior",
+    "",
+    "**File:** `tests/generated/AUT-000001.spec.ts`",
+    "",
+    "**Steps:**",
+    "  1. Navigate through the governed seed setup.",
+    "    - expect: The reviewed neutral behavior is available.",
+    "  2. -",
+    "    - expect: The generated assertion reads expected values from rec.data.",
+    "",
+  ].join("\n");
+}
+
+function fixtureProfileConfiguration({
+  secretRefs = [],
+  seedFile = {
+    path: "tests/seed.agnostic.spec.ts",
+    sha256: seedSha256,
+  },
+} = {}) {
+  const targetRef = { kind: "local-neutral-target", id: "TARGET-000001" };
+  const generationProfilePayload = {
+    id: "PROFILE-000001",
+    projectId: "project-local",
+    version: 1,
+    reviewStatus: "approved",
+    targetRef: structuredClone(targetRef),
+    secretRefs,
+  };
+  const targetBindingPayload = {
+    id: "TARGET-BINDING-000001",
+    version: 1,
+    reviewStatus: "approved",
+    targetRef: structuredClone(targetRef),
+    baseUrlRef: "FIXTURE_BASE_URL",
+    seedFile,
+  };
+  return {
+    schemaVersion: "intranet-generation-profile.v1",
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    generationProfile: {
+      ...generationProfilePayload,
+      digest: digest(generationProfilePayload),
+    },
+    targetBinding: {
+      ...targetBindingPayload,
+      digest: digest(targetBindingPayload),
+    },
+  };
+}
+
+async function createFixtureProfileConfigurationV2({
+  temporaryRoot,
+  secretRefs = [],
+  targetClass = "neutral-loopback",
+  targetRef = { kind: "neutral-target", id: "TARGET-000001" },
+  baseUrlRef = "FIXTURE_BASE_URL",
+  bindingMacKeyRef = "INTRANET_BINDING_MAC_KEY",
+  seedBundle = neutralSeedBundle,
+  modelTransport = {
+    endpointHostRef: "FIXTURE_MODEL_ENDPOINT_HOST",
+    gatewayUrlRef: null,
+    httpProxyRef: null,
+    httpsProxyRef: null,
+    noProxyRef: null,
+    nodeExtraCaCertRef: null,
+  },
+  browserTransport = { strategy: "direct", proxyRef: null },
+  networkPolicyRef = null,
+  credentialRef = { kind: "opencode-auth", id: "fixture-credential" },
+  modelEndpointPolicyRef = { id: "ENDPOINT-POLICY-000001", digest: "9".repeat(64) },
+  baseUrl = targetClass === "neutral-loopback"
+    ? "http://127.0.0.1:4173"
+    : "https://fixture.internal",
+  endpointHost = "model-gateway.fixture.internal",
+  gatewayUrl = null,
+} = {}) {
+  if (!temporaryRoot) throw new TypeError("temporaryRoot is required");
+  const generationProfilePayload = {
+    id: "PROFILE-000001",
+    projectId: "project-local",
+    version: 2,
+    reviewStatus: "approved",
+    targetRef: structuredClone(targetRef),
+    secretRefs,
+  };
+  const targetPolicy = {
+    id: "TARGET-BINDING-000001",
+    version: 2,
+    reviewStatus: "approved",
+    targetClass,
+    targetRef: structuredClone(targetRef),
+    baseUrlRef,
+    bindingMacKeyRef,
+    credentialRef: structuredClone(credentialRef),
+    seedBundle: structuredClone(seedBundle),
+    modelTransport: structuredClone(modelTransport),
+    browserTransport: structuredClone(browserTransport),
+    networkPolicyRef: structuredClone(networkPolicyRef),
+    modelEndpointPolicyRef: structuredClone(modelEndpointPolicyRef),
+  };
+  const generationProfile = {
+    ...generationProfilePayload,
+    digest: digest(generationProfilePayload),
+  };
+  const targetPolicyDigest = fixtureTargetPolicyDigest({
+    generationProfileDigest: generationProfile.digest,
+    targetPolicy,
+  });
+  const receiptsDirectory = path.join(temporaryRoot, "receipts");
+  await mkdir(receiptsDirectory, { recursive: true });
+  const bindingKey = "fixture binding mac key with at least 32 bytes 0001";
+  const endpointReceiptPayload = {
+    schemaVersion: "intranet-model-endpoint-receipt.v1",
+    status: "operator-reviewed-contract",
+    verificationScope: "local-structure-and-binding-only",
+    generationProfileDigest: generationProfile.digest,
+    targetPolicyDigest,
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    credentialRef: structuredClone(credentialRef),
+    policyRef: structuredClone(modelEndpointPolicyRef),
+    endpointHostMac: fixtureCapabilityValueMac(bindingKey, "modelEndpointHost", endpointHost),
+    gatewayUrlMac: gatewayUrl === null
+      ? null
+      : fixtureCapabilityValueMac(bindingKey, "modelGatewayUrl", gatewayUrl),
+  };
+  const endpointReceipt = await writeFixtureReceipt({
+    receiptsDirectory,
+    name: "model-endpoint.json",
+    payload: endpointReceiptPayload,
+  });
+  let secretIsolationReceipt = null;
+  if (secretRefs.length > 0) {
+    secretIsolationReceipt = await writeFixtureReceipt({
+      receiptsDirectory,
+      name: "secret-isolation.json",
+      payload: {
+        schemaVersion: "intranet-secret-isolation-receipt.v1",
+        status: "operator-reviewed-contract",
+        verificationScope: "local-structure-and-binding-only",
+        generationProfileDigest: generationProfile.digest,
+        targetPolicyDigest,
+        targetRef: structuredClone(targetRef),
+        secretRefs: [...secretRefs],
+        accessMode: "out-of-band/preauthenticated",
+        controls: {
+          modelPromptAccessToRawValues: false,
+          mcpAccessToRawValues: false,
+          runtimePassesRawValuesToChildren: false,
+          runtimeReadsForExfiltrationGuardOnly: true,
+        },
+      },
+    });
+  }
+  let networkReceipt = null;
+  if (targetClass === "reviewed-intranet") {
+    const networkReceiptPayload = {
+      schemaVersion: "intranet-network-policy-receipt.v1",
+      status: "operator-reviewed-contract",
+      verificationScope: "local-structure-and-binding-only",
+      generationProfileDigest: generationProfile.digest,
+      targetPolicyDigest,
+      targetClass,
+      targetRef: structuredClone(targetRef),
+      policyRef: structuredClone(networkPolicyRef),
+      baseUrlMac: fixtureCapabilityValueMac(
+        bindingKey,
+        "baseUrl",
+        baseUrl,
+      ),
+    };
+    networkReceipt = await writeFixtureReceipt({
+      receiptsDirectory,
+      name: "network-policy.json",
+      payload: networkReceiptPayload,
+    });
+  }
+  const targetBindingPayload = {
+    ...targetPolicy,
+    networkReceipt,
+    modelEndpointReceipt: endpointReceipt,
+    isolationContractAttestation: null,
+    secretIsolationReceipt,
+  };
+  return {
+    schemaVersion: "intranet-generation-profile.v3",
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    generationProfile,
+    targetBinding: {
+      ...targetBindingPayload,
+      digest: digest(targetBindingPayload),
+    },
+  };
+}
+
+async function writeFixtureReceipt({ receiptsDirectory, name, payload }) {
+  const source = `${JSON.stringify(payload, null, 2)}\n`;
+  await writeFile(path.join(receiptsDirectory, name), source, "utf8");
+  return { path: `receipts/${name}`, sha256: rawDigest(source) };
+}
+
+async function rewriteSecretIsolationReceipt(profile, temporaryRoot, mutate) {
+  const reference = profile.targetBinding.secretIsolationReceipt;
+  const receiptPath = path.join(temporaryRoot, ...reference.path.split("/"));
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  mutate(receipt);
+  const source = `${JSON.stringify(receipt, null, 2)}\n`;
+  await writeFile(receiptPath, source, "utf8");
+  profile.targetBinding.secretIsolationReceipt = {
+    path: reference.path,
+    sha256: rawDigest(source),
+  };
+}
+
+function fixtureTargetPolicyDigest({ generationProfileDigest, targetPolicy }) {
+  return digest({
+    schemaVersion: "intranet-target-capability-policy.v1",
+    generationProfileDigest,
+    targetBinding: targetPolicy,
+  });
+}
+
+function fixtureCapabilityValueMac(key, label, value) {
+  return createHmac("sha256", key).update(canonicalJson({
+    schemaVersion: "intranet-opencode-capability-value.v1",
+    label,
+    value,
+  })).digest("hex");
+}
+
+function fixtureGenerationRequest(generationProfile) {
+  const frozenInput = {
+    task: {
+      id: "AUT-000001",
+      version: 1,
+      digest: "c".repeat(64),
+      title: "Neutral behavior",
+      scenario: "Verify a generic status label.",
+      scenarioDigest: "d".repeat(64),
+    },
+    dataset: {
+      ref: { datasetId: "DATA-000001", version: 1, digest: "e".repeat(64) },
+      records: [{ name: "primary", enabled: true, data: { label: "sample" } }],
+      enabledRecordNames: ["primary"],
+    },
+    profile: structuredClone(generationProfile),
+    toolchain: {},
+    doctorReceipt: {},
+  };
+  return {
+    generationRequestId: "GEN-RUNTIME-000001",
+    inputDigest: digest(frozenInput),
+    frozenInput,
+  };
+}
+
+function outputResult(stdout) {
+  return {
+    exitCode: 0,
+    exitSignal: null,
+    stdout,
+    stderr: "",
+    stdoutBytes: Buffer.byteLength(stdout),
+    stderrBytes: 0,
+  };
+}
+
+async function fixturePlaywrightJsonReport({ generationContract, generationRequest, options }) {
+  const specFile = String(generationContract?.specFile || "tests/generated/AUT-000001.spec.ts").replaceAll("\\", "/");
+  const reportedSpecFile = specFile.startsWith("tests/")
+    ? specFile.slice("tests/".length)
+    : specFile;
+  const specSource = await readFile(path.join(options.cwd, ...specFile.split("/")), "utf8");
+  const nonExecuting = /\bfixme\b/.test(specSource);
+  const records = generationRequest?.frozenInput?.dataset?.records || [];
+  const enabledRecords = records.filter((record) => record?.enabled !== false);
+  const specs = enabledRecords.map((record, index) => ({
+    title: `frozen neutral behavior ${record.name}`,
+    ok: true,
+    tags: [],
+    tests: [{
+      timeout: 30_000,
+      annotations: nonExecuting ? [{ type: "fixme" }] : [],
+      expectedStatus: nonExecuting ? "skipped" : "passed",
+      projectId: "chromium",
+      projectName: "chromium",
+      results: [{
+        workerIndex: 0,
+        parallelIndex: 0,
+        status: nonExecuting ? "skipped" : "passed",
+        duration: 10,
+        errors: [],
+        stdout: [],
+        stderr: [],
+        retry: 0,
+        annotations: nonExecuting ? [{ type: "fixme" }] : [],
+        attachments: [],
+      }],
+      status: nonExecuting ? "skipped" : "expected",
+    }],
+    id: `fixture-${index}`,
+    file: reportedSpecFile,
+    line: 6,
+    column: 3,
+  }));
+  const report = {
+    config: {
+      rootDir: options.cwd.replaceAll("\\", "/"),
+      projects: [{
+        outputDir: `${options.cwd.replaceAll("\\", "/")}/test-results`,
+        repeatEach: 1,
+        retries: 0,
+        metadata: {},
+        id: "chromium",
+        name: "chromium",
+        testDir: `${options.cwd.replaceAll("\\", "/")}/tests`,
+        testIgnore: [],
+        testMatch: ["**/*.spec.ts"],
+        timeout: 30_000,
+      }],
+    },
+    suites: [{
+      title: path.posix.basename(specFile),
+      file: specFile,
+      column: 0,
+      line: 0,
+      specs,
+    }],
+    errors: [],
+    stats: {
+      startTime: "2026-07-30T00:00:00.000Z",
+      duration: 10,
+      expected: nonExecuting ? 0 : enabledRecords.length,
+      skipped: nonExecuting ? enabledRecords.length : 0,
+      unexpected: 0,
+      flaky: 0,
+    },
+  };
+  return report;
+}
+
+function replaceExportedTools(result, tools) {
+  const exported = JSON.parse(result.stdout);
+  const [message] = exported.messages;
+  const template = message.parts[0];
+  message.parts = tools.map(([tool, input], index) => ({
+    ...template,
+    id: `prt_mutated_${index}`,
+    callID: `call_mutated_${index}`,
+    tool,
+    state: {
+      ...template.state,
+      input,
+      title: tool,
+    },
+  }));
+  return outputResult(`${JSON.stringify(exported)}\n`);
+}
+
+function parseEvents(stdout) {
+  return String(stdout || "").split(/\r?\n/).filter(Boolean).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function expandIntoBalancedSteps(result) {
+  const events = parseEvents(result.stdout);
+  const tools = events.filter(({ type }) => type === "tool_use");
+  const textEvent = events.find(({ type }) => type === "text");
+  const sessionID = events[0]?.sessionID;
+  const expanded = [];
+  for (const event of [...tools, textEvent]) {
+    expanded.push(
+      { type: "step_start", sessionID, part: { type: "step-start" } },
+      event,
+      { type: "step_finish", sessionID, part: { type: "step-finish" } },
+    );
+  }
+  return outputResult(`${expanded.map(JSON.stringify).join("\n")}\n`);
+}
+
+function normalizeOpenCode1189Config(value) {
+  const config = structuredClone(value);
+  config.permission = {
+    ...openCodeToolPermission(config.tools),
+    ...(config.permission || {}),
+  };
+  config.agent = Object.fromEntries(Object.entries(config.agent).map(([name, agent]) => [
+    name,
+    {
+      ...agent,
+      options: { ...(agent.options || {}) },
+      permission: {
+        ...openCodeToolPermission(agent.tools),
+        ...(agent.permission || {}),
+      },
+    },
+  ]));
+  return config;
+}
+
+function openCodeToolPermission(tools) {
+  const permission = {};
+  for (const [name, enabled] of Object.entries(tools || {})) {
+    const normalized = ["write", "edit", "patch"].includes(name) ? "edit" : name;
+    permission[normalized] = enabled ? "allow" : "deny";
+  }
+  return permission;
+}
+
+function withoutDigest(value) {
+  const { digest: _ignored, ...payload } = value;
+  return payload;
+}
+
+function digest(value) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
+function rawDigest(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

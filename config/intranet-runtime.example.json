@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "intranet-runtime-config.v1",
+  "control": {
+    "port": 4318
+  },
+  "environmentReferences": {
+    "openCodeCliPath": "OPENCODE_CLI_PATH",
+    "generationProfilePath": "INTRANET_GENERATION_PROFILE_PATH",
+    "targetBaseUrl": "INTRANET_TARGET_BASE_URL",
+    "credentialRefs": [
+      "INTRANET_BINDING_MAC_KEY",
+      "INTRANET_MODEL_ENDPOINT_HOST",
+      "OPENCODE_AUTH_CONTENT"
+    ],
+    "caFileRef": null,
+    "httpsProxyRef": null,
+    "noProxyRef": null
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "intranet-script-core",
+  "version": "0.1.0-rc.4",
+  "private": true,
+  "description": "MVP1 standalone automation-script generation core for the external OpenCode 1.18.9 host.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "24.14.1"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"tests-node/intranet-*.test.mjs\"",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM --types node --skipLibCheck src/data/testData.ts",
+    "guard:repository": "node scripts/intranet-publication-repository-guard.mjs --root .",
+    "guard:positioning": "node scripts/intranet-product-positioning-guard.mjs --root .",
+    "gate": "npm run typecheck && npm test && npm run guard:positioning && npm run guard:repository",
+    "runtime:stage": "node scripts/intranet-runtime-stage-cli.mjs stage",
+    "release:plan": "node scripts/intranet-release-plan-cli.mjs create",
+    "release:build": "node scripts/intranet-release-cli.mjs build",
+    "release:verify": "node scripts/intranet-release-cli.mjs verify"
+  },
+  "dependencies": {
+    "@playwright/test": "1.61.0",
+    "playwright": "1.61.0",
+    "playwright-core": "1.61.0"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.3",
+    "typescript": "6.0.3"
+  }
+}

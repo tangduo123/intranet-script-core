@@ -1,0 +1,857 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const cliPath = fileURLToPath(
+  new URL("../scripts/intranet-release-plan-cli.mjs", import.meta.url),
+);
+const releaseCliPath = fileURLToPath(
+  new URL("../scripts/intranet-release-cli.mjs", import.meta.url),
+);
+const FIXTURE_VERSION = "1.2.3-rc.1";
+const FIXTURE_TAG_NAME = `intranet-script-core-${FIXTURE_VERSION}`;
+
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort((left, right) => left.localeCompare(right, "en"))
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function run(command, args, cwd) {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (result.status !== 0) {
+    throw new Error(`${command} failed\n${result.stdout}\n${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
+function runCli(fixture, outputManifest = fixture.outputManifest, extraEnv = {}) {
+  return spawnSync(process.execPath, [
+    cliPath,
+    "create",
+    "--source-root", fixture.sourceRoot,
+    "--runtime-root", fixture.runtimeRoot,
+    "--source-allowlist", fixture.allowlistPath,
+    "--product-version", FIXTURE_VERSION,
+    "--output-manifest", outputManifest,
+  ], {
+    cwd: fixture.fixtureRoot,
+    encoding: "utf8",
+    env: { ...process.env, ...extraEnv },
+    windowsHide: true,
+  });
+}
+
+function startCliAtPublicationBarrier(
+  fixture,
+  barrierPoint = "after-output-parent-bind",
+) {
+  const child = spawn(process.execPath, [
+    cliPath,
+    "create",
+    "--source-root", fixture.sourceRoot,
+    "--runtime-root", fixture.runtimeRoot,
+    "--source-allowlist", fixture.allowlistPath,
+    "--product-version", FIXTURE_VERSION,
+    "--output-manifest", fixture.outputManifest,
+  ], {
+    cwd: fixture.fixtureRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      INTRANET_RELEASE_PLAN_TEST_BARRIER_POINT: barrierPoint,
+    },
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const completed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (status) => resolve({ status, stdout, stderr }));
+  });
+  const barrierReached = new Promise((resolve, reject) => {
+    const onMessage = (message) => {
+      child.off("close", onClose);
+      resolve(message);
+    };
+    const onClose = (status) => {
+      child.off("message", onMessage);
+      reject(new Error(`release-plan child closed before the publication barrier (${status})`));
+    };
+    child.once("message", onMessage);
+    child.once("close", onClose);
+  });
+  return { barrierReached, child, completed };
+}
+
+async function continueCliFromPublicationBarrier(
+  child,
+  barrierPoint = "after-output-parent-bind",
+) {
+  await new Promise((resolve, reject) => {
+    child.send({
+      schemaVersion: "intranet-release-plan-test-barrier.v1",
+      action: "continue",
+      point: barrierPoint,
+    }, (error) => (error ? reject(error) : resolve()));
+  });
+}
+
+function treeDigest(entries) {
+  const sorted = [...entries].sort((left, right) => (
+    Buffer.compare(Buffer.from(left.path, "utf8"), Buffer.from(right.path, "utf8"))
+  ));
+  return sha256(canonicalJson(sorted.map((entry) => ({
+    path: entry.path,
+    sha256: sha256(entry.bytes),
+    size: entry.bytes.length,
+  }))));
+}
+
+async function createFixture(t) {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-release-plan-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const sourceRoot = path.join(fixtureRoot, "source");
+  const runtimeRoot = path.join(fixtureRoot, "runtime");
+  const releaseInputRoot = path.join(fixtureRoot, "release-input");
+  const outputManifest = path.join(releaseInputRoot, "release-plan.json");
+  const appBytes = Buffer.from("export const ready = true;\n", "utf8");
+  const nodeBytes = Buffer.from("fixed-node-runtime\n", "utf8");
+  const runtimeTreeEntries = [
+    { path: "z.txt", bytes: Buffer.from("z\n", "utf8") },
+    { path: "é.txt", bytes: Buffer.from("accent\n", "utf8") },
+  ];
+  const requiredInputs = [
+    {
+      id: "product-entry",
+      role: "product-entry",
+      root: "source",
+      kind: "file",
+      sourcePath: "app/server.mjs",
+      targetPath: "app/server.mjs",
+    },
+    {
+      id: "runtime-playwright",
+      role: "runtime-npm-package",
+      root: "runtime",
+      kind: "tree",
+      sourcePath: "node_modules/playwright",
+      targetPath: "node_modules/playwright",
+    },
+    {
+      id: "runtime-node",
+      role: "runtime-node",
+      root: "runtime",
+      kind: "file",
+      sourcePath: "node/node.exe",
+      targetPath: "runtime/node/node.exe",
+    },
+  ];
+  const policyBytes = Buffer.from(`${JSON.stringify({
+    schemaVersion: "intranet-release-policy.v1",
+    productId: "intranet-script-core",
+    allowAdditionalInputs: false,
+    requiredInputs,
+  }, null, 2)}\n`, "utf8");
+
+  await mkdir(path.join(sourceRoot, "app"), { recursive: true });
+  await mkdir(path.join(sourceRoot, "config"), { recursive: true });
+  await mkdir(path.join(runtimeRoot, "node"), { recursive: true });
+  await mkdir(path.join(runtimeRoot, "node_modules", "playwright"), { recursive: true });
+  await mkdir(releaseInputRoot, { recursive: true });
+  await writeFile(path.join(sourceRoot, "app", "server.mjs"), appBytes);
+  await writeFile(path.join(sourceRoot, "config", "intranet-release-policy.json"), policyBytes);
+  await writeFile(path.join(runtimeRoot, "node", "node.exe"), nodeBytes);
+  for (const entry of runtimeTreeEntries) {
+    await writeFile(
+      path.join(runtimeRoot, "node_modules", "playwright", entry.path),
+      entry.bytes,
+    );
+  }
+
+  run("git", ["init", "-b", "main"], sourceRoot);
+  run("git", ["config", "user.email", "release-plan@example.invalid"], sourceRoot);
+  run("git", ["config", "user.name", "Release Plan Fixture"], sourceRoot);
+  run("git", ["add", "."], sourceRoot);
+  run("git", ["commit", "-m", "fixed release source"], sourceRoot);
+  const sourceCommit = run("git", ["rev-parse", "HEAD"], sourceRoot);
+  run("git", ["tag", "-a", FIXTURE_TAG_NAME, "-m", `release ${FIXTURE_TAG_NAME}`], sourceRoot);
+  const sourceTagObjectId = run(
+    "git",
+    ["rev-parse", `refs/tags/${FIXTURE_TAG_NAME}^{tag}`],
+    sourceRoot,
+  );
+  const productionDependencyDigest = sha256(canonicalJson([{
+    path: "app/server.mjs",
+    sha256: sha256(appBytes),
+  }]));
+  const allowlistBytes = Buffer.from(`${JSON.stringify({
+    schemaVersion: 1,
+    milestone: "INTRA-4",
+    expectedBranch: "main",
+    baseCommit: sourceCommit,
+    allowedChangedPaths: [],
+    productionScanPaths: ["app/server.mjs"],
+    productionEntrypoints: ["app/server.mjs"],
+    productionModulePaths: ["app/server.mjs"],
+    productionAssetPaths: [],
+    productionDependencyDigest,
+  }, null, 2)}\n`, "utf8");
+  const allowlistPath = path.join(releaseInputRoot, "source-allowlist.json");
+  await writeFile(allowlistPath, allowlistBytes);
+
+  return {
+    fixtureRoot,
+    sourceRoot,
+    runtimeRoot,
+    releaseInputRoot,
+    outputManifest,
+    allowlistPath,
+    allowlistBytes,
+    policyBytes,
+    requiredInputs,
+    appBytes,
+    nodeBytes,
+    runtimeTreeEntries,
+    sourceCommit,
+    sourceTagObjectId,
+    productionDependencyDigest,
+  };
+}
+
+async function commitPolicyAndRebindAllowlist(fixture, policy) {
+  const policyBytes = Buffer.from(`${JSON.stringify(policy, null, 2)}\n`, "utf8");
+  await writeFile(
+    path.join(fixture.sourceRoot, "config", "intranet-release-policy.json"),
+    policyBytes,
+  );
+  run("git", ["add", "."], fixture.sourceRoot);
+  run("git", ["commit", "-m", "update release policy"], fixture.sourceRoot);
+  const sourceCommit = run("git", ["rev-parse", "HEAD"], fixture.sourceRoot);
+  run("git", ["tag", "-d", FIXTURE_TAG_NAME], fixture.sourceRoot);
+  run(
+    "git",
+    ["tag", "-a", FIXTURE_TAG_NAME, "-m", `release ${FIXTURE_TAG_NAME}`],
+    fixture.sourceRoot,
+  );
+  const sourceTagObjectId = run(
+    "git",
+    ["rev-parse", `refs/tags/${FIXTURE_TAG_NAME}^{tag}`],
+    fixture.sourceRoot,
+  );
+  const allowlist = JSON.parse(fixture.allowlistBytes.toString("utf8"));
+  allowlist.baseCommit = sourceCommit;
+  const allowlistBytes = Buffer.from(`${JSON.stringify(allowlist, null, 2)}\n`, "utf8");
+  await writeFile(fixture.allowlistPath, allowlistBytes);
+  Object.assign(fixture, {
+    policyBytes,
+    sourceCommit,
+    sourceTagObjectId,
+    allowlistBytes,
+  });
+}
+
+async function bindDependencyManifest(fixture, { includeVendorManifest = false } = {}) {
+  const runtimeTreeSize = fixture.runtimeTreeEntries
+    .reduce((total, entry) => total + entry.bytes.length, 0);
+  const dependencyManifest = {
+    schemaVersion: "intranet-release-dependency-manifest.v1",
+    product: {
+      id: "intranet-script-core",
+      version: "1.2.3-rc.1",
+      packaged: true,
+      closureIdentitySource: "release/payload-manifest.json",
+    },
+    components: [
+      {
+        id: "runtime-playwright-component",
+        name: "playwright",
+        kind: "npm-package-tree",
+        version: "1.61.0",
+        releaseInputId: "runtime-playwright",
+        packaged: true,
+        fileCount: fixture.runtimeTreeEntries.length,
+        sizeBytes: runtimeTreeSize,
+        integrity: {
+          algorithm: "SHA-256",
+          scope: "canonical-unpacked-tree-v1",
+          value: treeDigest(fixture.runtimeTreeEntries),
+        },
+      },
+      {
+        id: "runtime-node-component",
+        name: "Node.js",
+        kind: "runtime",
+        version: "24.14.1",
+        releaseInputId: "runtime-node",
+        packaged: true,
+        fileCount: 1,
+        sizeBytes: fixture.nodeBytes.length,
+        integrity: {
+          algorithm: "SHA-256",
+          scope: "file-bytes",
+          value: sha256(fixture.nodeBytes),
+        },
+      },
+      {
+        id: "opencode-external-prerequisite",
+        name: "OpenCode",
+        kind: "external-prerequisite",
+        versionSource: "config/intranet-opencode-supported-combinations.json",
+        releaseInputId: null,
+        packaged: false,
+        fileCount: null,
+        sizeBytes: null,
+        integrity: null,
+      },
+    ],
+    packagedRuntimeTotals: {
+      fileCount: fixture.runtimeTreeEntries.length + 1,
+      sizeBytes: runtimeTreeSize + fixture.nodeBytes.length,
+    },
+    legalMaterialPolicy: { failClosed: true, requiredExternalInputs: [] },
+  };
+  await mkdir(path.join(fixture.sourceRoot, "release"), { recursive: true });
+  await writeFile(
+    path.join(fixture.sourceRoot, "release", "dependency-manifest.json"),
+    `${JSON.stringify(dependencyManifest, null, 2)}\n`,
+    "utf8",
+  );
+  if (includeVendorManifest) {
+    await writeFile(
+      path.join(fixture.sourceRoot, "release", "vendor-exceptions.json"),
+      '{"schemaVersion":"fixture-vendor-exceptions.v1"}\n',
+      "utf8",
+    );
+  }
+  await commitPolicyAndRebindAllowlist(fixture, {
+    schemaVersion: "intranet-release-policy.v1",
+    productId: "intranet-script-core",
+    allowAdditionalInputs: false,
+    requiredInputs: [
+      ...fixture.requiredInputs,
+      {
+        id: "dependency-manifest",
+        role: "dependency-manifest",
+        root: "source",
+        kind: "file",
+        sourcePath: "release/dependency-manifest.json",
+        targetPath: "release/dependency-manifest.json",
+      },
+      ...(includeVendorManifest ? [{
+        id: "release-vendor-exceptions",
+        role: "dependency-manifest",
+        root: "source",
+        kind: "file",
+        sourcePath: "release/vendor-exceptions.json",
+        targetPath: "release/vendor-exceptions.json",
+      }] : []),
+    ],
+  });
+}
+
+test("create emits a canonical plan bound to clean source and exact runtime identities", async (t) => {
+  const fixture = await createFixture(t);
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=PASS$/m);
+  assert.match(result.stdout, /^MANIFEST_SHA256=[a-f0-9]{64}$/m);
+  assert.match(result.stdout, new RegExp(`^SOURCE_COMMIT=${fixture.sourceCommit}$`, "m"));
+  assert.match(result.stdout, new RegExp(`^SOURCE_TAG=${FIXTURE_TAG_NAME}$`, "m"));
+  assert.match(
+    result.stdout,
+    new RegExp(`^SOURCE_TAG_OBJECT=${fixture.sourceTagObjectId}$`, "m"),
+  );
+  assert.match(result.stdout, /^INPUT_COUNT=3$/m);
+  const manifestBytes = await readFile(fixture.outputManifest);
+  const manifest = JSON.parse(manifestBytes.toString("utf8"));
+  assert.deepEqual(manifest, {
+    schemaVersion: "intranet-release-plan.v1",
+    product: { id: "intranet-script-core", version: "1.2.3-rc.1" },
+    sourceIdentity: {
+      commit: fixture.sourceCommit,
+      closureDigest: fixture.productionDependencyDigest,
+      closureAllowlistPath: "source-allowlist.json",
+      closureAllowlistSha256: sha256(fixture.allowlistBytes),
+      releasePolicySha256: sha256(fixture.policyBytes),
+      tag: {
+        name: FIXTURE_TAG_NAME,
+        objectId: fixture.sourceTagObjectId,
+        targetCommit: fixture.sourceCommit,
+      },
+    },
+    inputs: [
+      {
+        ...fixture.requiredInputs[0],
+        sha256: sha256(fixture.appBytes),
+      },
+      {
+        ...fixture.requiredInputs[1],
+        treeDigest: treeDigest(fixture.runtimeTreeEntries),
+      },
+      {
+        ...fixture.requiredInputs[2],
+        sha256: sha256(fixture.nodeBytes),
+      },
+    ],
+  });
+  assert.equal(
+    manifestBytes.toString("utf8"),
+    `${canonicalJson(manifest)}\n`,
+  );
+  assert.match(result.stdout, new RegExp(`^MANIFEST_SHA256=${sha256(manifestBytes)}$`, "m"));
+  assert.deepEqual(
+    (await readdir(fixture.releaseInputRoot)).sort(),
+    ["release-plan.json", "source-allowlist.json"],
+  );
+});
+
+test("create rejects a missing immutable release tag", async (t) => {
+  const fixture = await createFixture(t);
+  run("git", ["tag", "-d", FIXTURE_TAG_NAME], fixture.sourceRoot);
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=FAIL$/m);
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_SOURCE_TAG_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects a lightweight release tag", async (t) => {
+  const fixture = await createFixture(t);
+  run("git", ["tag", "-d", FIXTURE_TAG_NAME], fixture.sourceRoot);
+  run("git", ["tag", FIXTURE_TAG_NAME], fixture.sourceRoot);
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_SOURCE_TAG_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects an annotated release tag that does not target HEAD", async (t) => {
+  const fixture = await createFixture(t);
+  run("git", ["commit", "--allow-empty", "-m", "advance source without moving tag"], fixture.sourceRoot);
+  const sourceCommit = run("git", ["rev-parse", "HEAD"], fixture.sourceRoot);
+  const allowlist = JSON.parse(fixture.allowlistBytes.toString("utf8"));
+  allowlist.baseCommit = sourceCommit;
+  const allowlistBytes = Buffer.from(`${JSON.stringify(allowlist, null, 2)}\n`, "utf8");
+  await writeFile(fixture.allowlistPath, allowlistBytes);
+  Object.assign(fixture, { sourceCommit, allowlistBytes });
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_SOURCE_TAG_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects every runtime file outside the exact policy closure without leaking its name", async (t) => {
+  const fixture = await createFixture(t);
+  await writeFile(
+    path.join(fixture.runtimeRoot, "ATTACKER-SENTINEL-extra.txt"),
+    "must not enter the plan\n",
+    "utf8",
+  );
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=FAIL$/m);
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_RUNTIME_EXTRA$/m);
+  assert.doesNotMatch(result.stdout, /ATTACKER-SENTINEL/u);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects absolute root spellings that contain parent traversal", async (t) => {
+  const fixture = await createFixture(t);
+  const traversingSourceRoot = [
+    fixture.sourceRoot,
+    "..",
+    path.basename(fixture.sourceRoot),
+  ].join(path.sep);
+  const result = spawnSync(process.execPath, [
+    cliPath,
+    "create",
+    "--source-root", traversingSourceRoot,
+    "--runtime-root", fixture.runtimeRoot,
+    "--source-allowlist", fixture.allowlistPath,
+    "--product-version", "1.2.3-rc.1",
+    "--output-manifest", fixture.outputManifest,
+  ], {
+    cwd: fixture.fixtureRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_SOURCE_ROOT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects Windows superscript device segments in the public plan", async (t) => {
+  const fixture = await createFixture(t);
+  await commitPolicyAndRebindAllowlist(fixture, {
+    schemaVersion: "intranet-release-policy.v1",
+    productId: "intranet-script-core",
+    allowAdditionalInputs: false,
+    requiredInputs: fixture.requiredInputs.map((input, index) => (
+      index === 0 ? { ...input, targetPath: "COM¹/payload.mjs" } : input
+    )),
+  });
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_POLICY_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("output-parent replacement is detected before manifest publication", async (t) => {
+  const fixture = await createFixture(t);
+  const displacedParent = `${fixture.releaseInputRoot}-displaced`;
+  t.after(() => rm(displacedParent, { recursive: true, force: true }));
+  const { barrierReached, child, completed } = startCliAtPublicationBarrier(fixture);
+
+  assert.deepEqual(await barrierReached, {
+    schemaVersion: "intranet-release-plan-test-barrier.v1",
+    point: "after-output-parent-bind",
+  });
+  await rename(fixture.releaseInputRoot, displacedParent);
+  await mkdir(fixture.releaseInputRoot);
+  await writeFile(fixture.allowlistPath, fixture.allowlistBytes);
+  await continueCliFromPublicationBarrier(child);
+  const result = await completed;
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_OUTPUT_RECOVERY_REQUIRED$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+  await assert.rejects(
+    readFile(path.join(displacedParent, "release-plan.json")),
+    { code: "ENOENT" },
+  );
+});
+
+test("runtime drift at the publication barrier prevents a stale manifest", async (t) => {
+  const fixture = await createFixture(t);
+  const barrierPoint = "before-final-input-validation";
+  const { barrierReached, child, completed } = startCliAtPublicationBarrier(
+    fixture,
+    barrierPoint,
+  );
+  assert.deepEqual(await barrierReached, {
+    schemaVersion: "intranet-release-plan-test-barrier.v1",
+    point: barrierPoint,
+  });
+
+  await writeFile(
+    path.join(fixture.runtimeRoot, "node", "node.exe"),
+    Buffer.from("attacker-runtime-drift\n", "utf8"),
+  );
+  await continueCliFromPublicationBarrier(child, barrierPoint);
+  const result = await completed;
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_INPUT_DRIFT$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("identical source, allowlist, policy, runtime, and version produce identical manifest bytes", async (t) => {
+  const fixture = await createFixture(t);
+  const secondManifest = path.join(fixture.releaseInputRoot, "release-plan-second.json");
+
+  const first = runCli(fixture);
+  const second = runCli(fixture, secondManifest);
+
+  assert.equal(first.status, 0, first.stdout);
+  assert.equal(second.status, 0, second.stdout);
+  assert.deepEqual(await readFile(fixture.outputManifest), await readFile(secondManifest));
+  assert.equal(
+    first.stdout.match(/^MANIFEST_SHA256=([a-f0-9]{64})$/m)?.[1],
+    second.stdout.match(/^MANIFEST_SHA256=([a-f0-9]{64})$/m)?.[1],
+  );
+});
+
+test("dirty source fails closed before publishing a manifest", async (t) => {
+  const fixture = await createFixture(t);
+  await writeFile(
+    path.join(fixture.sourceRoot, "app", "server.mjs"),
+    "export const ATTACKER_SENTINEL = true;\n",
+    "utf8",
+  );
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_SOURCE_DIRTY$/m);
+  assert.doesNotMatch(result.stdout, /ATTACKER_SENTINEL/u);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("a missing required runtime input fails closed", async (t) => {
+  const fixture = await createFixture(t);
+  await rm(path.join(fixture.runtimeRoot, "node", "node.exe"));
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_INPUT_MISSING$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("a hard-linked required runtime file fails closed", async (t) => {
+  const fixture = await createFixture(t);
+  const nodePath = path.join(fixture.runtimeRoot, "node", "node.exe");
+  const hardlinkSource = path.join(fixture.fixtureRoot, "hardlink-source.bin");
+  await rm(nodePath);
+  await writeFile(hardlinkSource, fixture.nodeBytes);
+  await link(hardlinkSource, nodePath);
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_INPUT_UNSAFE$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("a linked or reparse runtime entry fails closed", async (t) => {
+  const fixture = await createFixture(t);
+  const externalDirectory = path.join(fixture.fixtureRoot, "external-runtime");
+  const linkedDirectory = path.join(
+    fixture.runtimeRoot,
+    "node_modules",
+    "playwright",
+    "linked-runtime",
+  );
+  await mkdir(externalDirectory);
+  await writeFile(path.join(externalDirectory, "payload.txt"), "outside\n", "utf8");
+  await symlink(
+    externalDirectory,
+    linkedDirectory,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_INPUT_UNSAFE$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("an existing output manifest is never overwritten", async (t) => {
+  const fixture = await createFixture(t);
+  const existingBytes = Buffer.from("existing manifest must survive\n", "utf8");
+  await writeFile(fixture.outputManifest, existingBytes);
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_OUTPUT_EXISTS$/m);
+  assert.deepEqual(await readFile(fixture.outputManifest), existingBytes);
+});
+
+test("a publication fault leaves neither a manifest nor a temporary file", async (t) => {
+  const fixture = await createFixture(t);
+
+  const result = runCli(
+    fixture,
+    fixture.outputManifest,
+    { INTRANET_RELEASE_PLAN_FAULT_POINT: "after-temp-write" },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_FAULT_INJECTED$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+  assert.deepEqual(await readdir(fixture.releaseInputRoot), ["source-allowlist.json"]);
+});
+
+test("an unbound manifest temporary is preserved for recovery instead of prefix-based deletion", async (t) => {
+  const fixture = await createFixture(t);
+
+  const result = runCli(
+    fixture,
+    fixture.outputManifest,
+    { INTRANET_RELEASE_PLAN_FAULT_POINT: "after-temp-open-before-identity" },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_OUTPUT_RECOVERY_REQUIRED$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+  const names = await readdir(fixture.releaseInputRoot);
+  assert.equal(names.filter((name) => name.startsWith(".intranet-release-plan-")).length, 1);
+  assert.equal(names.includes("source-allowlist.json"), true);
+});
+
+test("policy inputs may not bind one physical runtime file through overlapping file and tree roots", async (t) => {
+  const fixture = await createFixture(t);
+  await commitPolicyAndRebindAllowlist(fixture, {
+    schemaVersion: "intranet-release-policy.v1",
+    productId: "intranet-script-core",
+    allowAdditionalInputs: false,
+    requiredInputs: [
+      ...fixture.requiredInputs,
+      {
+        id: "runtime-overlap",
+        role: "runtime-node",
+        root: "runtime",
+        kind: "file",
+        sourcePath: "node_modules/playwright/z.txt",
+        targetPath: "duplicates/z.txt",
+      },
+    ],
+  });
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_POLICY_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("the generated plan is accepted unchanged by the public release builder", async (t) => {
+  const fixture = await createFixture(t);
+  const generated = runCli(fixture);
+  assert.equal(generated.status, 0, generated.stdout);
+  const manifestBytes = await readFile(fixture.outputManifest);
+  const outputRoot = path.join(fixture.fixtureRoot, "release-output");
+
+  const built = spawnSync(process.execPath, [
+    releaseCliPath,
+    "build",
+    "--source-root", fixture.sourceRoot,
+    "--runtime-root", fixture.runtimeRoot,
+    "--manifest", fixture.outputManifest,
+    "--manifest-sha256", sha256(manifestBytes),
+    "--output-root", outputRoot,
+  ], {
+    cwd: fixture.fixtureRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
+  assert.equal(built.status, 0, built.stdout);
+  assert.equal(built.stderr, "");
+  assert.match(built.stdout, /^INTRANET_RELEASE_BUILD=PASS$/m);
+});
+
+test("runtime bytes that drift from the tracked dependency manifest fail closed", async (t) => {
+  const fixture = await createFixture(t);
+  await bindDependencyManifest(fixture);
+  await writeFile(
+    path.join(fixture.runtimeRoot, "node", "node.exe"),
+    "drifted runtime bytes\n",
+    "utf8",
+  );
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_RUNTIME_DRIFT$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("a matching tracked dependency manifest preserves successful plan creation", async (t) => {
+  const fixture = await createFixture(t);
+  await bindDependencyManifest(fixture);
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INPUT_COUNT=4$/m);
+  const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
+  assert.equal(manifest.inputs.at(-1).id, "dependency-manifest");
+});
+
+test("a secondary reviewed dependency-manifest payload does not replace the component inventory", async (t) => {
+  const fixture = await createFixture(t);
+  await bindDependencyManifest(fixture, { includeVendorManifest: true });
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INPUT_COUNT=5$/m);
+  const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
+  assert.deepEqual(
+    manifest.inputs.slice(-2).map(({ id }) => id),
+    ["dependency-manifest", "release-vendor-exceptions"],
+  );
+});
+
+test("attacker-controlled argument text is never reflected in failure logs", async (t) => {
+  const fixture = await createFixture(t);
+  const result = spawnSync(process.execPath, [
+    cliPath,
+    "create",
+    "--source-root", fixture.sourceRoot,
+    "--runtime-root", fixture.runtimeRoot,
+    "--source-allowlist", fixture.allowlistPath,
+    "--product-version", "ATTACKER-SENTINEL",
+    "--output-manifest", fixture.outputManifest,
+  ], {
+    cwd: fixture.fixtureRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_VERSION_INVALID$/m);
+  assert.doesNotMatch(result.stdout, /ATTACKER-SENTINEL/u);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});

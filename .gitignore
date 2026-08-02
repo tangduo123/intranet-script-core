@@ -1,0 +1,14 @@
+node_modules/
+.playwright-browsers/
+playwright-report/
+test-results/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+release/payload-manifest.json
+release/build-identity.txt
+release/purity-receipt.json
+release/runtime-config.json
+release/runtime-config.receipt.json

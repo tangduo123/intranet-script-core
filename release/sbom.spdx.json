@@ -1,0 +1,212 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "intranet-script-core-0.1.0-rc.4",
+  "documentNamespace": "urn:aiautotest:sbom:intranet-script-core:0.1.0-rc.4",
+  "creationInfo": {
+    "created": "2026-08-02T03:11:43Z",
+    "creators": [
+      "Tool: AIAutoTest deterministic release process"
+    ]
+  },
+  "packages": [
+    {
+      "name": "intranet-script-core",
+      "SPDXID": "SPDXRef-Package-Product",
+      "versionInfo": "0.1.0-rc.4",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "Product closure is bound by the release payload manifest. The product is distributed under Apache-2.0 and its exact license text is a fail-closed release input."
+    },
+    {
+      "name": "Node.js",
+      "SPDXID": "SPDXRef-Package-Node",
+      "versionInfo": "24.14.1",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "58e74bf02fc5bbacc41dcb8bef089961cd5bddd37830b87784e4fc624d145d1f"
+        }
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "releaseInputId=runtime-node; packaged single-file identity: 1 file, 91426304 bytes. Verified license material is a fail-closed release input."
+    },
+    {
+      "name": "@playwright/test",
+      "SPDXID": "SPDXRef-Package-Playwright-Test",
+      "versionInfo": "1.61.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0e5d961c8be791ec02c9413f4e7d40f212fdb7b31928ba1af1c1e6d87e1f3c20"
+        }
+      ],
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "LIBRARY",
+      "comment": "releaseInputId=runtime-playwright-test; canonical unpacked-tree identity: 11 files, 28544 bytes."
+    },
+    {
+      "name": "playwright",
+      "SPDXID": "SPDXRef-Package-Playwright",
+      "versionInfo": "1.61.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "a9a2509d8c9a3e2dd3d1ded24ac8804456794cdd748e14f0188aecc40f6b942d"
+        }
+      ],
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "LIBRARY",
+      "comment": "releaseInputId=runtime-playwright; canonical unpacked-tree identity: 62 files, 4875203 bytes."
+    },
+    {
+      "name": "playwright-core",
+      "SPDXID": "SPDXRef-Package-Playwright-Core",
+      "versionInfo": "1.61.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "fe4f45eb3ca9e5c015753d721a5d86695f23ddd44d08d53070a111f5f66d8741"
+        }
+      ],
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "LIBRARY",
+      "comment": "releaseInputId=runtime-playwright-core; canonical unpacked-tree identity: 106 files, 12701113 bytes."
+    },
+    {
+      "name": "Chromium Headless Shell",
+      "SPDXID": "SPDXRef-Package-Chromium-Headless-Shell",
+      "versionInfo": "149.0.7827.55+revision.1228",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "be1d9dee69aa7dde91feb5b3fd625898e46dd8d3a94cf30c0cfb847c58707ce0"
+        }
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "releaseInputId=runtime-browser-chromium; canonical unpacked-tree identity: 292 files, 282539741 bytes. Runtime residue is excluded. Bundled upstream legal text is retained in the component tree."
+    },
+    {
+      "name": "Playwright FFmpeg",
+      "SPDXID": "SPDXRef-Package-Playwright-FFmpeg",
+      "versionInfo": "n7.0.1-playwright-build-1011",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "5337a1b088c26acd9d5152a976e545af236509e5a9f9a8f90fabc2ae78b84226"
+        }
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "releaseInputId=runtime-browser-ffmpeg; canonical unpacked-tree identity: 4 files, 3517342 bytes. Bundled upstream legal text is retained in the component tree."
+    },
+    {
+      "name": "Playwright winldd",
+      "SPDXID": "SPDXRef-Package-Playwright-WinLDD",
+      "versionInfo": "revision.1007",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "c9d2b50cf739a15b22c46769b85b42d79b7cce4011b328cdd2804e44abc7b729"
+        }
+      ],
+      "licenseConcluded": "MIT AND Apache-2.0",
+      "licenseDeclared": "MIT AND Apache-2.0",
+      "copyrightText": "Copyright (c) 2020 Julien Waechter; Copyright Microsoft Corporation",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "releaseInputId=runtime-browser-winldd; canonical unpacked-tree identity: 3 files, 258560 bytes. Independently computed SHA-256 of the ZIP retrieved from the official Playwright CDN=0069f0d11d4ad6df068a068c003d22fe7dbec192a47bba64b2e115e9c8ce41d8; independently computed PrintDeps.exe SHA-256=020bac54c953c65a0940b314c8afadd2854de2d83125e7b1393054fafd21f330. The artifact omits legal files, so reviewed LICENSE/NOTICE payloads are bound to the pinned official source evidence."
+    },
+    {
+      "name": "OpenCode",
+      "SPDXID": "SPDXRef-Package-OpenCode-External",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "primaryPackagePurpose": "APPLICATION",
+      "comment": "releaseInputId=null; external prerequisite for candidate generation; packaged=false. The supported-combination manifest is authoritative."
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-Product"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Node"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Playwright-Test"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Playwright"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Playwright-Core"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Chromium-Headless-Shell"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Playwright-FFmpeg"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-Playwright-WinLDD"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-Product",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Package-OpenCode-External",
+      "comment": "External prerequisite for candidate generation only; it is not packaged, installed, upgraded, invoked, or required by model-off lifecycle operations."
+    }
+  ]
+}

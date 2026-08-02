@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>intranet-script-core MVP1</title>
+    <link rel="stylesheet" href="/assets/intranet-workbench.css" />
+    <script src="/assets/intranet-workbench.js" type="module"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#mainContent" data-i18n="skipToContent">跳到主要内容</a>
+    <header class="masthead">
+      <div class="brand-block">
+        <span class="brand-stamp" aria-hidden="true">AT</span>
+        <div>
+          <p class="kicker" data-i18n="localWorkbench">MVP1 · OpenCode 1.18.9</p>
+          <h1 data-i18n="appTitle">自动化脚本生成核心</h1>
+          <p data-i18n="productPositioning">核心仅限自动化脚本生成及其确定性生命周期</p>
+        </div>
+      </div>
+      <nav class="section-nav" aria-label="工作区 / Workspace">
+        <a href="#taskPanel" data-i18n="navTask">任务</a>
+        <a href="#dataPanel" data-i18n="navData">数据</a>
+        <a href="#readinessPanel" data-i18n="navGeneration">生成与批准</a>
+        <a href="#futureExecution" data-i18n="navExecution">执行</a>
+        <a href="#futureResults" data-i18n="navResults">结果</a>
+        <a href="#settingsPanel" data-i18n="navSettings">设置</a>
+      </nav>
+      <div class="locale-switch" role="group" aria-label="语言 / Language">
+        <button type="button" data-locale="zh" aria-pressed="true">中文</button>
+        <button type="button" data-locale="en" aria-pressed="false">English</button>
+      </div>
+    </header>
+
+    <main id="mainContent" class="app-shell" tabindex="-1">
+      <section class="intro" aria-labelledby="introTitle">
+        <div>
+          <p class="section-code" aria-hidden="true" data-i18n="codeCapture">MVP1 / 审批后运行</p>
+          <h2 id="introTitle" data-i18n="introTitle">审阅、冻结，再确定性运行</h2>
+          <p data-i18n="introBody">批准脚本后，按明确顺序冻结任务、配置与数据；只有核对预览并确认后才会运行。</p>
+        </div>
+        <p class="scope-note" data-i18n="scopeNote">仅限本机 project-local · 操作人 local-operator</p>
+      </section>
+
+      <section class="workflow-board" aria-labelledby="workflowTitle">
+        <div class="workflow-label">
+          <p class="section-code" data-i18n="codeWorkflow">流程 / 封存线</p>
+          <h2 id="workflowTitle" data-i18n="workflowTitle">任务通行轨道</h2>
+        </div>
+        <ol class="workflow-track">
+          <li data-workflow-stage="task">
+            <span class="track-marker" aria-hidden="true">01</span>
+            <span data-i18n="stageTask">任务</span>
+            <strong data-stage-status="task" data-i18n="statusWaiting">待选择</strong>
+          </li>
+          <li data-workflow-stage="data">
+            <span class="track-marker" aria-hidden="true">02</span>
+            <span data-i18n="stageData">数据</span>
+            <strong data-stage-status="data" data-i18n="statusWaiting">待选择</strong>
+          </li>
+          <li data-workflow-stage="generation">
+            <span class="track-marker" aria-hidden="true">03</span>
+            <span data-i18n="stageGeneration">生成</span>
+            <strong data-stage-status="generation" data-i18n="statusWaiting">待选择</strong>
+          </li>
+          <li data-workflow-stage="approval">
+            <span class="track-marker" aria-hidden="true">04</span>
+            <span data-i18n="stageApproval">批准</span>
+            <strong data-stage-status="approval" data-i18n="statusWaiting">待候选</strong>
+          </li>
+          <li data-workflow-stage="execution">
+            <span class="track-marker" aria-hidden="true">05</span>
+            <span data-i18n="stageExecution">执行</span>
+            <strong data-stage-status="execution" data-i18n="statusSealed">封存</strong>
+          </li>
+          <li data-workflow-stage="results">
+            <span class="track-marker" aria-hidden="true">06</span>
+            <span data-i18n="stageResults">结果</span>
+            <strong data-stage-status="results" data-i18n="statusSealed">封存</strong>
+          </li>
+        </ol>
+      </section>
+
+      <section id="taskPanel" class="panel task-ledger" aria-labelledby="taskLedgerTitle">
+        <div class="panel-heading">
+          <div>
+            <p class="section-code" data-i18n="codeTask">01 / 任务</p>
+            <h2 id="taskLedgerTitle" data-i18n="taskLedgerTitle">任务</h2>
+          </div>
+          <span id="taskCount" class="count-chip" aria-live="polite">—</span>
+        </div>
+        <div id="recoveryBanner" class="system-banner" role="status" hidden></div>
+        <form id="taskForm" class="task-form">
+          <div class="field-group compact-field">
+            <label for="taskTitle" data-i18n="taskTitleLabel">任务标题</label>
+            <input id="taskTitle" name="title" type="text" autocomplete="off" required maxlength="160" />
+          </div>
+          <div class="field-group scenario-field">
+            <label for="taskScenario" data-i18n="scenarioLabel">独立场景</label>
+            <textarea id="taskScenario" name="scenario" rows="4" required aria-describedby="scenarioHint"></textarea>
+            <span id="scenarioHint" class="field-hint" data-i18n="scenarioHint">一次只粘贴一个完整、可独立验证的场景。</span>
+          </div>
+          <div class="form-actions">
+            <p id="taskFormError" class="inline-error" role="alert" hidden></p>
+            <button class="primary-button" type="submit" data-mutation-control data-i18n="createTask">记录任务</button>
+          </div>
+        </form>
+        <div id="taskList" class="task-list" aria-live="polite" aria-busy="true">
+          <p class="empty-copy" data-i18n="loadingTasks">正在读取任务…</p>
+        </div>
+      </section>
+
+      <section id="dataPanel" class="panel data-ledger" aria-labelledby="dataLedgerTitle">
+        <div class="panel-heading">
+          <div>
+            <p class="section-code" data-i18n="codeData">02 / 数据</p>
+            <h2 id="dataLedgerTitle" data-i18n="dataLedgerTitle">JSON 数据</h2>
+          </div>
+          <span id="datasetCount" class="count-chip" aria-live="polite">—</span>
+        </div>
+        <div class="data-grid">
+          <form id="datasetForm" class="dataset-form">
+            <div class="field-group">
+              <label for="datasetName" data-i18n="datasetNameLabel">数据集名称</label>
+              <input id="datasetName" name="name" type="text" autocomplete="off" required maxlength="80" />
+            </div>
+            <div class="field-group">
+              <label for="datasetJson" data-i18n="datasetJsonLabel">JSON 数据</label>
+              <textarea id="datasetJson" name="jsonText" rows="14" required spellcheck="false" aria-describedby="datasetJsonHint"></textarea>
+              <span id="datasetJsonHint" class="field-hint" data-i18n="datasetJsonHint">records 中每条记录可用 enabled: false 暂停；嵌套字段和原始类型会被保留。</span>
+            </div>
+            <p id="datasetFormError" class="inline-error" role="alert" hidden></p>
+            <button class="primary-button" type="submit" data-mutation-control data-i18n="saveJson">保存 JSON</button>
+          </form>
+          <div id="datasetList" class="dataset-list" aria-live="polite" aria-busy="true">
+            <p class="empty-copy" data-i18n="loadingDatasets">正在读取 JSON 数据…</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="readinessPanel" class="panel readiness-desk" aria-labelledby="readinessTitle">
+        <div class="panel-heading">
+          <div>
+            <p class="section-code" data-i18n="codePreflight">03 / 预检</p>
+            <h2 id="readinessTitle" data-i18n="readinessTitle">绑定与预检</h2>
+          </div>
+          <span class="seal-chip" data-i18n="localRulesOnly">仅本地规则</span>
+        </div>
+        <div class="binding-grid">
+          <div class="binding-selection">
+            <div>
+              <span class="selection-label" data-i18n="selectedTask">所选任务</span>
+              <strong id="selectedTaskSummary" data-i18n="nothingSelected">尚未选择</strong>
+            </div>
+            <span aria-hidden="true">×</span>
+            <div>
+              <span class="selection-label" data-i18n="selectedDataset">所选数据版本</span>
+              <strong id="selectedDatasetSummary" data-i18n="nothingSelected">尚未选择</strong>
+            </div>
+            <button id="bindDataset" class="primary-button" type="button" data-mutation-control disabled data-i18n="bindSelected">绑定所选版本</button>
+          </div>
+          <div id="preflightStatus" class="preflight-status" role="status" aria-live="polite">
+            <p class="empty-copy" data-i18n="selectTaskForPreflight">选择任务后显示预检。</p>
+          </div>
+        </div>
+
+        <section id="generationDesk" class="generation-desk" aria-labelledby="generationDeskTitle">
+          <div class="generation-heading">
+            <div>
+              <p class="section-code" data-i18n="codeGeneration">03–04 / 生成与人工审阅</p>
+              <h2 id="generationDeskTitle" data-i18n="generationDeskTitle">候选脚本工作台</h2>
+            </div>
+            <p class="candidate-note" data-i18n="candidateOnly">生成只创建候选；不会执行脚本。</p>
+          </div>
+
+          <div class="generation-controls">
+            <div id="generationDoctor" class="doctor-status" role="status" aria-live="polite" aria-busy="true">
+              <p class="loading-copy" data-i18n="loadingDoctor">正在检查 OpenCode 工具链…</p>
+            </div>
+            <div class="generation-preflight-action">
+              <button id="generationPreflight" class="secondary-button" type="button" data-i18n="runGenerationPreflight">运行 Generation 预检</button>
+              <p class="candidate-note" data-i18n="generationPreflightWarning">此操作将调用已配置的 OpenCode 与 model endpoint；页面启动和状态刷新不会调用。</p>
+            </div>
+            <fieldset class="profile-fieldset">
+              <legend data-i18n="profileLegend">选择受审执行配置</legend>
+              <div id="profilePicker" class="profile-picker" aria-live="polite">
+                <p class="empty-copy" data-i18n="selectTaskForProfiles">选择任务后显示可用配置。</p>
+              </div>
+            </fieldset>
+            <div class="generation-action-bar">
+              <button id="generateScript" class="primary-button" type="button" data-mutation-control disabled data-i18n="generateCandidate">生成候选脚本</button>
+              <button id="cancelGeneration" class="secondary-button" type="button" hidden data-i18n="cancelGeneration">取消生成</button>
+              <p id="generationError" class="inline-error" role="alert" tabindex="-1" hidden></p>
+            </div>
+          </div>
+
+          <div class="review-grid">
+            <aside class="candidate-ledger" aria-labelledby="candidateLedgerTitle">
+              <div class="candidate-ledger-heading">
+                <h3 id="candidateLedgerTitle" data-i18n="candidateLedgerTitle">脚本版本</h3>
+                <span id="scriptVersionCount" class="count-chip" aria-live="polite">—</span>
+              </div>
+              <div id="scriptVersionList" class="script-version-list" aria-live="polite" aria-busy="false">
+                <p class="empty-copy" data-i18n="selectTaskForScripts">选择任务后显示候选版本。</p>
+              </div>
+            </aside>
+
+            <article id="scriptReview" class="script-review" tabindex="-1" aria-labelledby="scriptReviewTitle" aria-busy="false">
+              <p id="scriptReviewEmpty" class="empty-copy" data-i18n="selectCandidateForReview">选择候选版本后核对计划、脚本、差异与来源。</p>
+              <div id="scriptReviewContent" hidden>
+                <header class="review-heading">
+                  <div>
+                    <p id="scriptReviewIdentity" class="task-id">—</p>
+                    <h3 id="scriptReviewTitle" data-i18n="scriptReviewTitle">候选脚本审阅</h3>
+                  </div>
+                  <span id="scriptReviewStatus" class="status-tag">—</span>
+                </header>
+                <dl id="scriptDigestFacts" class="digest-facts"></dl>
+                <p id="reviewDecisionSummary" class="review-decision"></p>
+
+                <details open>
+                  <summary data-i18n="diffTitle">与当前批准版本的差异</summary>
+                  <pre id="scriptDiff" class="code-surface diff-surface"></pre>
+                </details>
+                <details open>
+                  <summary data-i18n="planTitle">Planner 计划</summary>
+                  <p id="scriptPlanPath" class="artifact-path"></p>
+                  <pre id="scriptPlan" class="code-surface"></pre>
+                </details>
+                <details open>
+                  <summary data-i18n="specTitle">候选 Playwright spec</summary>
+                  <p id="scriptSpecPath" class="artifact-path"></p>
+                  <pre id="scriptSpec" class="code-surface"></pre>
+                </details>
+                <details>
+                  <summary data-i18n="filesTitle">文件清单与内容</summary>
+                  <div id="scriptFiles" class="artifact-files"></div>
+                </details>
+                <details>
+                  <summary data-i18n="provenanceTitle">来源与冻结版本</summary>
+                  <pre id="scriptProvenance" class="code-surface"></pre>
+                </details>
+                <details>
+                  <summary data-i18n="validationTitle">校验与角色日志</summary>
+                  <div id="scriptValidation" class="validation-summary"></div>
+                  <ul id="scriptLogSummary" class="role-log"></ul>
+                </details>
+
+                <div class="review-actions">
+                  <form id="approveForm" class="approval-form">
+                    <label class="confirmation-row" for="approveConfirmation">
+                      <input id="approveConfirmation" name="confirm" type="checkbox" />
+                      <span data-i18n="approveConfirmation">我已核对差异与冻结摘要，明确批准此版本。</span>
+                    </label>
+                    <button id="approveScript" class="primary-button" type="submit" data-mutation-control disabled data-i18n="approveCandidate">批准为当前脚本</button>
+                  </form>
+                  <form id="rejectForm" class="reject-form">
+                    <label for="rejectReason" data-i18n="rejectReasonLabel">拒绝原因</label>
+                    <textarea id="rejectReason" name="reason" rows="3" maxlength="1000" aria-describedby="rejectReasonHint"></textarea>
+                    <span id="rejectReasonHint" class="field-hint" data-i18n="rejectReasonHint">必须写明需要修订的原因；原候选保持不可变。</span>
+                    <button id="rejectScript" class="secondary-button" type="submit" data-mutation-control disabled data-i18n="rejectCandidate">拒绝候选</button>
+                  </form>
+                  <p id="reviewDirty" class="dirty-note" role="status" hidden data-i18n="reviewDraftSaved">审阅草稿已在本页保留。</p>
+                  <p id="reviewError" class="inline-error" role="alert" tabindex="-1" hidden></p>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <div class="run-studio" aria-label="运行与结果 / Run and results">
+          <article id="futureExecution" class="run-card run-builder" aria-labelledby="executionActionTitle">
+            <div class="run-card-heading">
+              <div>
+                <span class="run-section-code" aria-hidden="true" data-i18n="runCode">05 / 运行清单</span>
+                <h3 id="executionActionTitle" data-i18n="executionActionTitle">确定性执行</h3>
+              </div>
+              <button id="refreshRunCatalog" class="select-button" type="button" data-i18n="refreshRunCatalog">刷新批准脚本</button>
+            </div>
+            <p class="run-guidance" data-i18n="runGuidance">选择各任务的当前批准版本，调整顺序，再预览冻结输入。</p>
+
+            <div id="runCatalogStatus" class="run-state" role="status" aria-live="polite" aria-busy="true">
+              <p class="loading-copy" data-i18n="loadingRunCatalog">正在读取当前批准脚本…</p>
+            </div>
+            <ol id="runSelectionList" class="run-selection-list" aria-label="批准脚本运行顺序" data-i18n-aria-label="runSelectionListLabel"></ol>
+
+            <div class="run-builder-actions">
+              <p id="runSelectionCount" class="run-selection-count" aria-live="polite">0</p>
+              <button id="previewRun" class="secondary-button" type="button" disabled data-i18n="previewRun">预览冻结清单</button>
+            </div>
+
+            <section id="runPreviewPanel" class="run-preview" aria-labelledby="runPreviewTitle" hidden>
+              <div class="run-preview-heading">
+                <div>
+                  <span class="run-section-code" aria-hidden="true" data-i18n="frozenPreviewCode">冻结预览摘要</span>
+                  <h4 id="runPreviewTitle" data-i18n="runPreviewTitle">运行前核对</h4>
+                </div>
+                <code id="runPreviewDigest" class="run-digest"></code>
+              </div>
+              <p id="runEligibility" class="run-eligibility" role="status"></p>
+              <ul id="runPreviewBlockers" class="run-blockers"></ul>
+              <ol id="runPreviewSelections" class="run-preview-selections"></ol>
+              <form id="runConfirmForm" class="run-confirm-form">
+                <label class="confirmation-row" for="runConfirmation">
+                  <input id="runConfirmation" name="confirm" type="checkbox" />
+                  <span data-i18n="runConfirmation">我已核对顺序、冻结版本、摘要与阻断项。</span>
+                </label>
+                <div class="run-confirm-actions">
+                  <button id="createRun" class="primary-button" type="submit" disabled data-mutation-control data-i18n="confirmAndRun">确认并运行</button>
+                  <button id="cancelRun" class="secondary-button" type="button" hidden data-i18n="stopWaiting">停止等待</button>
+                </div>
+              </form>
+            </section>
+            <p id="runDirty" class="dirty-note" role="status" hidden data-i18n="runPreviewDirty">选择或顺序已改变；请重新预览冻结清单。</p>
+            <p id="runError" class="inline-error run-inline-error" role="alert" tabindex="-1" hidden></p>
+          </article>
+
+          <article id="futureResults" class="run-card run-results" aria-labelledby="resultsActionTitle">
+            <div class="run-card-heading">
+              <div>
+                <span class="run-section-code" aria-hidden="true" data-i18n="resultsCode">06 / 事实记录</span>
+                <h3 id="resultsActionTitle" data-i18n="resultsActionTitle">运行结果</h3>
+              </div>
+              <button id="refreshRunHistory" class="select-button" type="button" data-i18n="refreshRunHistory">刷新历史</button>
+            </div>
+            <p class="run-guidance" data-i18n="resultsGuidance">原始状态词保持不变；本页不会把 blocked 或 quarantined 计为通过。</p>
+            <div class="run-results-grid">
+              <section class="run-history" aria-labelledby="runHistoryTitle">
+                <h4 id="runHistoryTitle" data-i18n="runHistoryTitle">运行历史</h4>
+                <div id="runHistoryStatus" class="run-state" role="status" aria-live="polite" aria-busy="true">
+                  <p class="loading-copy" data-i18n="loadingRunHistory">正在读取运行历史…</p>
+                </div>
+                <ol id="runHistoryList" class="run-history-list"></ol>
+              </section>
+              <section id="runDetail" class="run-detail" aria-labelledby="runDetailTitle">
+                <h4 id="runDetailTitle" data-i18n="runDetailTitle">结果详情</h4>
+                <p id="runDetailEmpty" class="empty-copy" data-i18n="selectRunDetail">选择一条运行记录查看详情。</p>
+                <div id="runDetailContent" hidden>
+                  <div class="run-result-identity">
+                    <div>
+                      <span id="runResultId" class="run-id"></span>
+                      <strong id="runResultStatus" class="raw-status"></strong>
+                    </div>
+                    <button id="reloadRunDetail" class="select-button" type="button" data-i18n="reloadRunDetail">刷新详情</button>
+                  </div>
+                  <dl id="runResultSummary" class="run-summary"></dl>
+                  <ol id="runExecutions" class="run-executions"></ol>
+                  <section class="run-artifacts-section" aria-labelledby="runArtifactsTitle">
+                    <h5 id="runArtifactsTitle" data-i18n="runArtifactsTitle">Artifacts</h5>
+                    <ul id="runArtifacts" class="run-artifacts"></ul>
+                  </section>
+                </div>
+              </section>
+            </div>
+            <p id="runHistoryError" class="inline-error run-inline-error" role="alert" tabindex="-1" hidden></p>
+          </article>
+        </div>
+      </section>
+
+      <section id="settingsPanel" class="local-settings" aria-labelledby="settingsTitle">
+        <div>
+          <p class="section-code" data-i18n="codeBoundary">本机边界</p>
+          <h2 id="settingsTitle" data-i18n="settingsTitle">本机边界</h2>
+        </div>
+        <dl>
+          <div><dt data-i18n="projectLabel">项目</dt><dd>project-local</dd></div>
+          <div><dt data-i18n="operatorLabel">操作人</dt><dd>local-operator</dd></div>
+          <div><dt data-i18n="networkLabel">网络</dt><dd data-i18n="loopbackOnly">仅 Windows loopback</dd></div>
+        </dl>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

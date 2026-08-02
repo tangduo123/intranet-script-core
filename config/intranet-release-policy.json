@@ -1,0 +1,415 @@
+{
+  "schemaVersion": "intranet-release-policy.v1",
+  "productId": "intranet-script-core",
+  "allowAdditionalInputs": false,
+  "requiredInputs": [
+    {
+      "id": "product-entry",
+      "role": "product-entry",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/intranet-control-center.mjs",
+      "targetPath": "scripts/intranet-control-center.mjs"
+    },
+    {
+      "id": "module-managed-process",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-managed-process.mjs",
+      "targetPath": "scripts/lib/intranet-managed-process.mjs"
+    },
+    {
+      "id": "module-opencode-generation",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-opencode-generation.mjs",
+      "targetPath": "scripts/lib/intranet-opencode-generation.mjs"
+    },
+    {
+      "id": "module-generation-onboarding",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-generation-onboarding.mjs",
+      "targetPath": "scripts/lib/intranet-generation-onboarding.mjs"
+    },
+    {
+      "id": "module-opencode-runtime",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-opencode-runtime.mjs",
+      "targetPath": "scripts/lib/intranet-opencode-runtime.mjs"
+    },
+    {
+      "id": "module-playwright-runner",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-playwright-runner.mjs",
+      "targetPath": "scripts/lib/intranet-playwright-runner.mjs"
+    },
+    {
+      "id": "module-production-workbench",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-production-workbench.mjs",
+      "targetPath": "scripts/lib/intranet-production-workbench.mjs"
+    },
+    {
+      "id": "module-workbench-http",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-workbench-http.mjs",
+      "targetPath": "scripts/lib/intranet-workbench-http.mjs"
+    },
+    {
+      "id": "module-workbench",
+      "role": "product-module",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/lib/intranet-workbench.mjs",
+      "targetPath": "scripts/lib/intranet-workbench.mjs"
+    },
+    {
+      "id": "asset-generation-profile-template",
+      "role": "configuration-template",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-generation-profile.example.json",
+      "targetPath": "config/intranet-generation-profile.example.json"
+    },
+    {
+      "id": "asset-generation-onboarding-template",
+      "role": "configuration-template",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-generation-onboarding.example.json",
+      "targetPath": "config/intranet-generation-onboarding.example.json"
+    },
+    {
+      "id": "asset-supported-combinations",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode-supported-combinations.json",
+      "targetPath": "config/intranet-opencode-supported-combinations.json"
+    },
+    {
+      "id": "asset-playwright-mcp-launcher",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+      "targetPath": "config/intranet-opencode/bin/playwright-mcp-launcher.mjs"
+    },
+    {
+      "id": "asset-opencode-template",
+      "role": "configuration-template",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/opencode.json.template",
+      "targetPath": "config/intranet-opencode/opencode.json.template"
+    },
+    {
+      "id": "asset-generator-prompt",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/prompts/playwright-test-generator.md",
+      "targetPath": "config/intranet-opencode/prompts/playwright-test-generator.md"
+    },
+    {
+      "id": "asset-healer-prompt",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/prompts/playwright-test-healer.md",
+      "targetPath": "config/intranet-opencode/prompts/playwright-test-healer.md"
+    },
+    {
+      "id": "asset-planner-prompt",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/prompts/playwright-test-planner.md",
+      "targetPath": "config/intranet-opencode/prompts/playwright-test-planner.md"
+    },
+    {
+      "id": "asset-seed-manifest",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/seed/manifest.json",
+      "targetPath": "config/intranet-opencode/seed/manifest.json"
+    },
+    {
+      "id": "asset-seed-spec",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/seed/tests/seed.spec.ts",
+      "targetPath": "config/intranet-opencode/seed/tests/seed.spec.ts"
+    },
+    {
+      "id": "asset-test-data-loader",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "src/data/testData.ts",
+      "targetPath": "src/data/testData.ts"
+    },
+    {
+      "id": "asset-workbench-css",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "web/assets/intranet-workbench.css",
+      "targetPath": "web/assets/intranet-workbench.css"
+    },
+    {
+      "id": "asset-workbench-js",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "web/assets/intranet-workbench.js",
+      "targetPath": "web/assets/intranet-workbench.js"
+    },
+    {
+      "id": "asset-workbench-html",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "web/intranet-workbench.html",
+      "targetPath": "web/intranet-workbench.html"
+    },
+    {
+      "id": "lifecycle-powershell",
+      "role": "lifecycle-bootstrap",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/AIAutoTest.ps1",
+      "targetPath": "release/AIAutoTest.ps1"
+    },
+    {
+      "id": "lifecycle-cli",
+      "role": "lifecycle-bootstrap",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/intranet-lifecycle-cli.mjs",
+      "targetPath": "scripts/intranet-lifecycle-cli.mjs"
+    },
+    {
+      "id": "release-purity-verifier",
+      "role": "lifecycle-bootstrap",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "scripts/intranet-release-purity.mjs",
+      "targetPath": "scripts/intranet-release-purity.mjs"
+    },
+    {
+      "id": "doc-agents",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/AGENTS.md",
+      "targetPath": "AGENTS.md"
+    },
+    {
+      "id": "doc-readme",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/README.md",
+      "targetPath": "README.md"
+    },
+    {
+      "id": "doc-installation",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/INSTALLATION.zh-CN.md",
+      "targetPath": "docs/INSTALLATION.zh-CN.md"
+    },
+    {
+      "id": "doc-user-guide",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/USER-GUIDE.zh-CN.md",
+      "targetPath": "docs/USER-GUIDE.zh-CN.md"
+    },
+    {
+      "id": "doc-configuration",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/CONFIGURATION.zh-CN.md",
+      "targetPath": "docs/CONFIGURATION.zh-CN.md"
+    },
+    {
+      "id": "doc-operations",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/OPERATIONS.zh-CN.md",
+      "targetPath": "docs/OPERATIONS.zh-CN.md"
+    },
+    {
+      "id": "doc-recovery",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/RECOVERY.zh-CN.md",
+      "targetPath": "docs/RECOVERY.zh-CN.md"
+    },
+    {
+      "id": "doc-security-offline",
+      "role": "operator-doc",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/docs/SECURITY-AND-OFFLINE.zh-CN.md",
+      "targetPath": "docs/SECURITY-AND-OFFLINE.zh-CN.md"
+    },
+    {
+      "id": "runtime-config-template",
+      "role": "configuration-template",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-runtime.example.json",
+      "targetPath": "config/intranet-runtime.example.json"
+    },
+    {
+      "id": "runtime-package-manifest",
+      "role": "runtime-package-manifest",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/package.json",
+      "targetPath": "package.json"
+    },
+    {
+      "id": "dependency-manifest",
+      "role": "dependency-manifest",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/dependency-manifest.json",
+      "targetPath": "release/dependency-manifest.json"
+    },
+    {
+      "id": "release-vendor-exceptions",
+      "role": "dependency-manifest",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/vendor-exceptions.json",
+      "targetPath": "release/vendor-exceptions.json"
+    },
+    {
+      "id": "sbom",
+      "role": "sbom",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/sbom.spdx.json",
+      "targetPath": "release/sbom.spdx.json"
+    },
+    {
+      "id": "product-license",
+      "role": "product-license",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/legal/product-LICENSE",
+      "targetPath": "LICENSE"
+    },
+    {
+      "id": "aggregate-notice",
+      "role": "aggregate-notice",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/NOTICE",
+      "targetPath": "NOTICE"
+    },
+    {
+      "id": "node-license",
+      "role": "third-party-license-supplement",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/legal/nodejs-24.14.1-LICENSE",
+      "targetPath": "LICENSES/nodejs-24.14.1/LICENSE"
+    },
+    {
+      "id": "winldd-license",
+      "role": "third-party-license-supplement",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/legal/winldd-1007-LICENSE",
+      "targetPath": "LICENSES/winldd-1007/LICENSE"
+    },
+    {
+      "id": "winldd-notice",
+      "role": "third-party-license-supplement",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "release/legal/winldd-1007-NOTICE",
+      "targetPath": "LICENSES/winldd-1007/NOTICE"
+    },
+    {
+      "id": "runtime-node",
+      "role": "runtime-node",
+      "root": "runtime",
+      "kind": "file",
+      "sourcePath": "node/node.exe",
+      "targetPath": "runtime/node/node.exe"
+    },
+    {
+      "id": "runtime-playwright-test",
+      "role": "runtime-npm-package",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "node_modules/@playwright/test",
+      "targetPath": "node_modules/@playwright/test"
+    },
+    {
+      "id": "runtime-playwright",
+      "role": "runtime-npm-package",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "node_modules/playwright",
+      "targetPath": "node_modules/playwright"
+    },
+    {
+      "id": "runtime-playwright-core",
+      "role": "runtime-npm-package",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "node_modules/playwright-core",
+      "targetPath": "node_modules/playwright-core"
+    },
+    {
+      "id": "runtime-browser-chromium",
+      "role": "runtime-browser",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "playwright-browsers/chromium_headless_shell-1228",
+      "targetPath": "runtime/playwright-browsers/chromium_headless_shell-1228"
+    },
+    {
+      "id": "runtime-browser-ffmpeg",
+      "role": "runtime-browser",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "playwright-browsers/ffmpeg-1011",
+      "targetPath": "runtime/playwright-browsers/ffmpeg-1011"
+    },
+    {
+      "id": "runtime-browser-winldd",
+      "role": "runtime-browser",
+      "root": "runtime",
+      "kind": "tree",
+      "sourcePath": "playwright-browsers/winldd-1007",
+      "targetPath": "runtime/playwright-browsers/winldd-1007"
+    }
+  ]
+}
