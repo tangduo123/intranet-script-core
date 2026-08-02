@@ -14,12 +14,16 @@ reach an external service, or validate a separate environment.
   bundled Node executable directly.
 - OpenCode is an external prerequisite for candidate generation. It is
   `packaged=false`: this release must not install, upgrade, uninstall, copy,
-  inspect, or copy OpenCode's global authentication material. Generation may
-  consume only the explicitly supplied `OPENCODE_AUTH_CONTENT` value from its
-  controlled process environment, and must never persist, log, or echo it.
+  search for, or automatically read OpenCode's global authentication material.
+  Only the human operator may explicitly choose the auth.json path shown by
+  `opencode auth list` and place the selected provider entry (not a blind copy
+  of a multi-provider file) in `OPENCODE_AUTH_CONTENT`. Generation may consume
+  only that controlled process-environment value and must never persist, log,
+  or echo it.
 - `install`, `configure`, `doctor -Scope Platform`, `verify`, `start`, `stop`,
   `backup`, `restore`, `rollback`, `generation-plan`, `generation-seal`, and
-  `generation-verify` are model-off operations. They must not invoke OpenCode,
+  `generation-verify`, plus `generation-init`, are model-off operations. They
+  must not invoke OpenCode,
   a model, a network service, or an OS canary. The Generation commands author
   and verify a local, operator-reviewed contract attestation; it is not OS proof.
 - Configuration stores reviewed provider/model identifiers plus symbolic
@@ -38,6 +42,9 @@ exact identifier returned by an earlier lifecycle receipt. Do not infer them.
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -PayloadRoot "<PAYLOAD_ROOT>" -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-init -InstallRoot "<INSTALL_ROOT>" -OutputRoot "<OUTPUT_ROOT>" -Provider "<PROVIDER>" -Model "<PROVIDER/MODEL>" -ProjectId "<PROJECT_NAME>" -TargetClass "<TARGET_CLASS>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-seal -InstallRoot "<INSTALL_ROOT>" -PlanFile "<GENERATION_PLAN_PATH>" -ConfirmReviewDigest "<REVIEW_DIGEST>" -OutputRoot "<GENERATION_PROFILE_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-verify -InstallRoot "<INSTALL_ROOT>" -ProfileFile "<GENERATION_PROFILE_PATH>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" configure -InstallRoot "<INSTALL_ROOT>" -ConfigFile "<RUNTIME_CONFIG_FILE>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" doctor -InstallRoot "<INSTALL_ROOT>" -Scope Platform
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" verify -InstallRoot "<INSTALL_ROOT>"
@@ -47,8 +54,6 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" restore -InstallRoot "<INSTALL_ROOT>" -BackupPath "<BACKUP_PATH>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" rollback -InstallRoot "<INSTALL_ROOT>" -ReleaseId "<RELEASE_ID>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-plan -InstallRoot "<INSTALL_ROOT>" -InputFile "<ONBOARDING_INPUT_FILE>" -OutputRoot "<ONBOARDING_PLAN_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-seal -InstallRoot "<INSTALL_ROOT>" -PlanFile "<GENERATION_PLAN_PATH>" -ConfirmReviewDigest "<REVIEW_DIGEST>" -OutputRoot "<GENERATION_PROFILE_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-verify -InstallRoot "<INSTALL_ROOT>" -ProfileFile "<GENERATION_PROFILE_PATH>"
 ```
 
 Run `stop` before `backup`, `restore`, or `rollback`. Although the operator
@@ -93,6 +98,32 @@ compatibility. External interoperability proof remains a separate project gate;
 a local operator action must not be promoted into that proof.
 
 `generation-plan` emits a `REVIEW_DIGEST`; a human must review the frozen plan.
+The ordinary customer path uses `generation-init` to derive the onboarding
+input, runtime config, endpoint policy, plan, internal identifiers, and policy
+digest from the human's explicit provider/model/project/target choices. Do not
+ask the operator to invent those internal values or copy the deliberately
+unusable schema example. `generation-init` must report
+`OS_VERIFICATION_EXECUTED=false` and must not discover credentials or invoke a
+model. It stages and verifies the complete initialization tree before one
+atomic publication; after a pre-publication failure, fix the reported cause and
+repeat the same command instead of hand-editing an output tree.
+The human chooses `neutral-loopback` for a loopback SUT URL or
+`reviewed-intranet` for an organization-approved intranet SUT. In the reviewed
+case, require `NETWORK_POLICY_PATH` and `NETWORK_POLICY_SHA256`, verify the
+digest of the generated canonical policy, and include it in the plan review.
+The policy must declare `hostnameApproval.reference` as
+`INTRANET_TARGET_HOST_APPROVAL`, accept only `exact:<hostname>` or
+`suffix:<dns-suffix>`, compare suffixes on a complete DNS-label boundary, and
+declare `dnsResolution=not-performed`. The operator must inject one matching
+rule before sealing. Missing, malformed, mismatched, or changed approval fails
+closed; an IP address may use only the exact form. The neutral case has no
+target-network-policy or hostname-approval prerequisite. Never place the
+resolved SUT URL, approved hostname, or approved suffix in an artifact: inject
+the URL through `INTRANET_TARGET_BASE_URL` and the reviewed rule through
+`INTRANET_TARGET_HOST_APPROVAL`. Seal receipts contain only the approval mode
+and its HMAC. The control service remains bound to loopback in both cases; that
+service boundary is separate from the SUT target. These checks perform no DNS
+lookup, reverse lookup, or network probe.
 After the exact digest is confirmed and every declared environment reference is
 bound, `generation-seal` authors
 `intranet-execution-isolation-contract-attestation.v1` with assurance class

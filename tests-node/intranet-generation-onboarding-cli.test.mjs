@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   rm,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -16,6 +18,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  initializeGenerationOnboarding,
   planGenerationOnboarding,
   sealGenerationOnboarding,
   verifyGenerationOnboarding,
@@ -154,6 +157,218 @@ test("generation-verify returns only local binding and anti-drift evidence", asy
     "attestationPayloadDigest", "command", "osVerificationExecuted", "profileSha256",
     "releaseDigest", "reviewDigest", "sealDigest", "status", "verificationMode",
   ].sort());
+});
+
+test("reviewed hostname approval is canonical, HMAC-bound, and reverified without DNS probes", async (t) => {
+  const root = await temporaryFixtureRoot(t);
+  const initializationRoot = path.join(root, "initialized");
+  const initialized = await initializeGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    outputRoot: initializationRoot,
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    projectId: "project-local",
+    targetClass: "reviewed-intranet",
+  });
+  const policyBytes = await readFile(initialized.networkPolicyPath);
+  const policy = JSON.parse(policyBytes.toString("utf8"));
+  const plan = JSON.parse(await readFile(initialized.planPath, "utf8"));
+
+  assert.deepEqual(policy.hostnameApproval, {
+    reference: "INTRANET_TARGET_HOST_APPROVAL",
+    acceptedForms: ["exact:<hostname>", "suffix:<dns-suffix>"],
+    comparison: "lowercase-ascii-exact-or-label-boundary-suffix",
+    dnsResolution: "not-performed",
+    valueBinding: "hmac-sha256-at-seal",
+  });
+  assert.equal(
+    policy.urlConstraints.hostValidation,
+    "operator-approved-host-rule-at-seal-and-runtime",
+  );
+  assert.deepEqual(policyBytes, Buffer.from(`${canonicalJson(policy)}\n`, "utf8"));
+  assert.equal(initialized.networkPolicySha256, sha256(policyBytes));
+  assert.equal(plan.targetBinding.hostnameApprovalRef, "INTRANET_TARGET_HOST_APPROVAL");
+  assert.equal(plan.targetBinding.networkPolicyRef.digest, sha256(policyBytes));
+  assert.equal(plan.reviewDigest, digest(withoutKey(plan, "reviewDigest")));
+  assert.equal(initialized.requiredEnvironmentReferences.includes("INTRANET_TARGET_HOST_APPROVAL"), true);
+
+  const exactEnv = {
+    ...baseEnv,
+    INTRANET_TARGET_BASE_URL: "https://test.qa.company.com",
+    INTRANET_TARGET_HOST_APPROVAL: "exact:test.qa.company.com",
+  };
+  const exact = await sealGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    planFile: initialized.planPath,
+    confirmReviewDigest: initialized.reviewDigest,
+    outputRoot: path.join(root, "exact-seal"),
+    env: exactEnv,
+  });
+  const exactVerified = await verifyGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    profileFile: exact.profilePath,
+    env: exactEnv,
+  });
+  assert.equal(exactVerified.status, "PASS");
+  const exactProfile = JSON.parse(await readFile(exact.profilePath, "utf8"));
+  const exactReceipt = JSON.parse(await readFile(
+    path.join(path.dirname(exact.profilePath), ...exactProfile.targetBinding.networkReceipt.path.split("/")),
+    "utf8",
+  ));
+  assert.equal(exactReceipt.schemaVersion, "intranet-network-policy-receipt.v2");
+  assert.equal(exactReceipt.hostnameApprovalMode, "exact-hostname");
+  assert.match(exactReceipt.hostnameApprovalMac, /^[a-f0-9]{64}$/u);
+
+  const suffixEnv = {
+    ...exactEnv,
+    INTRANET_TARGET_HOST_APPROVAL: "suffix:qa.company.com",
+  };
+  await assert.rejects(
+    verifyGenerationOnboarding({
+      releaseRoot,
+      releaseDigest,
+      profileFile: exact.profilePath,
+      env: suffixEnv,
+    }),
+    (error) => error?.code === "LIFECYCLE_GENERATION_ISOLATION_ATTESTATION_INVALID",
+  );
+  const suffix = await sealGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    planFile: initialized.planPath,
+    confirmReviewDigest: initialized.reviewDigest,
+    outputRoot: path.join(root, "suffix-seal"),
+    env: suffixEnv,
+  });
+  assert.equal((await verifyGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    profileFile: suffix.profilePath,
+    env: suffixEnv,
+  })).status, "PASS");
+  await assert.rejects(
+    sealGenerationOnboarding({
+      releaseRoot,
+      releaseDigest,
+      planFile: initialized.planPath,
+      confirmReviewDigest: initialized.reviewDigest,
+      outputRoot: path.join(root, "mismatch-seal"),
+      env: { ...exactEnv, INTRANET_TARGET_HOST_APPROVAL: "suffix:other.company.com" },
+    }),
+    (error) => error?.code === "LIFECYCLE_GENERATION_HOST_APPROVAL_MISMATCH",
+  );
+
+  const serialized = (await readBundleFiles(path.dirname(exact.profilePath))).join("\n");
+  assert.equal(serialized.includes(exactEnv.INTRANET_TARGET_BASE_URL), false);
+  assert.equal(serialized.includes(exactEnv.INTRANET_TARGET_HOST_APPROVAL), false);
+  assert.equal(serialized.includes("test.qa.company.com"), false);
+});
+
+test("generation-init publishes no partial inventory on an injected pre-publish fault and retries cleanly", async (t) => {
+  const root = await temporaryFixtureRoot(t);
+  const outputRoot = path.join(root, "initialized");
+  const options = {
+    releaseRoot,
+    releaseDigest,
+    outputRoot,
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    projectId: "project-local",
+    targetClass: "neutral-loopback",
+  };
+  const previousFaultPoint = process.env.INTRANET_LIFECYCLE_FAULT_POINT;
+  process.env.INTRANET_LIFECYCLE_FAULT_POINT = "generation-init-before-publish";
+  try {
+    await assert.rejects(
+      initializeGenerationOnboarding(options),
+      (error) => error?.exitCode === 15 && error?.code === "LIFECYCLE_FAULT_INJECTED",
+    );
+  } finally {
+    if (previousFaultPoint === undefined) delete process.env.INTRANET_LIFECYCLE_FAULT_POINT;
+    else process.env.INTRANET_LIFECYCLE_FAULT_POINT = previousFaultPoint;
+  }
+
+  await assert.rejects(readdir(outputRoot), { code: "ENOENT" });
+  assert.deepEqual(
+    (await readdir(root)).filter((entry) => entry.startsWith(".generation-init-stage-")),
+    [],
+  );
+
+  const published = await initializeGenerationOnboarding(options);
+  assert.equal(published.status, "PASS");
+  const before = await snapshotInitializationTree(outputRoot);
+  const repeated = await initializeGenerationOnboarding(options);
+  assert.equal(repeated.status, "NOOP");
+  assert.deepEqual(await snapshotInitializationTree(outputRoot), before);
+});
+
+test("generation-init rejects conflicting, hard-linked, and redirected output inventories", async (t) => {
+  const optionsFor = (outputRoot) => ({
+    releaseRoot,
+    releaseDigest,
+    outputRoot,
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    projectId: "project-local",
+    targetClass: "neutral-loopback",
+  });
+
+  await t.test("conflict", async (subtest) => {
+    const root = await temporaryFixtureRoot(subtest);
+    const outputRoot = path.join(root, "initialized");
+    await mkdir(outputRoot);
+    const sentinel = path.join(outputRoot, "operator-owned.txt");
+    await writeFile(sentinel, "operator-owned", "utf8");
+    await assert.rejects(
+      initializeGenerationOnboarding(optionsFor(outputRoot)),
+      (error) => error?.code === "LIFECYCLE_GENERATION_INIT_CONFLICT",
+    );
+    assert.equal(await readFile(sentinel, "utf8"), "operator-owned");
+    assert.deepEqual(
+      (await readdir(root)).filter((entry) => entry.startsWith(".generation-init-stage-")),
+      [],
+    );
+  });
+
+  await t.test("hardlink", async (subtest) => {
+    const root = await temporaryFixtureRoot(subtest);
+    const outputRoot = path.join(root, "initialized");
+    const options = optionsFor(outputRoot);
+    const initialized = await initializeGenerationOnboarding(options);
+    const original = await readFile(initialized.runtimeConfigPath);
+    const linkedSource = path.join(root, "runtime-config-source.json");
+    await writeFile(linkedSource, original);
+    await unlink(initialized.runtimeConfigPath);
+    await link(linkedSource, initialized.runtimeConfigPath);
+    await assert.rejects(
+      initializeGenerationOnboarding(options),
+      (error) => error?.code === "LIFECYCLE_GENERATION_INIT_CONFLICT",
+    );
+  });
+
+  await t.test("junction", { skip: process.platform !== "win32" }, async (subtest) => {
+    const root = await temporaryFixtureRoot(subtest);
+    const redirectedRoot = path.join(root, "redirected-target");
+    const outputRoot = path.join(root, "initialized");
+    await mkdir(redirectedRoot);
+    try {
+      await symlink(redirectedRoot, outputRoot, "junction");
+    } catch (error) {
+      if (error?.code === "EPERM") {
+        subtest.skip("junction creation is unavailable in this Windows policy");
+        return;
+      }
+      throw error;
+    }
+    await assert.rejects(
+      initializeGenerationOnboarding(optionsFor(outputRoot)),
+      (error) => error?.code === "LIFECYCLE_GENERATION_INIT_CONFLICT",
+    );
+    assert.deepEqual(await readdir(redirectedRoot), []);
+  });
 });
 
 test("generation-seal requires the exact reviewed digest and publishes nothing on mismatch", async (t) => {
@@ -436,6 +651,7 @@ function fixtureInput() {
       targetClass: "neutral-loopback",
       targetRef: structuredClone(targetRef),
       baseUrlRef: "INTRANET_TARGET_BASE_URL",
+      hostnameApprovalRef: null,
       bindingMacKeyRef: "INTRANET_BINDING_MAC_KEY",
       credentialRef: { kind: "opencode-auth", id: "fixture-credential" },
       modelTransport: {
@@ -468,6 +684,36 @@ async function readBundleFiles(root, relativeRoot = "") {
     else output.push(await readFile(path.join(directory, entry.name), "utf8"));
   }
   return output;
+}
+
+async function snapshotInitializationTree(root, relativeRoot = "") {
+  const directory = relativeRoot ? path.join(root, ...relativeRoot.split("/")) : root;
+  const snapshot = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const relativePath = relativeRoot ? `${relativeRoot}/${entry.name}` : entry.name;
+    const absolutePath = path.join(directory, entry.name);
+    const stats = await lstat(absolutePath, { bigint: true });
+    if (entry.isDirectory()) {
+      snapshot.push({
+        path: `${relativePath}/`,
+        ino: String(stats.ino),
+        mtimeNs: String(stats.mtimeNs),
+        ctimeNs: String(stats.ctimeNs),
+      });
+      snapshot.push(...await snapshotInitializationTree(root, relativePath));
+    } else {
+      const bytes = await readFile(absolutePath);
+      snapshot.push({
+        path: relativePath,
+        size: String(stats.size),
+        ino: String(stats.ino),
+        mtimeNs: String(stats.mtimeNs),
+        ctimeNs: String(stats.ctimeNs),
+        sha256: sha256(bytes),
+      });
+    }
+  }
+  return snapshot.sort((left, right) => left.path.localeCompare(right.path, "en"));
 }
 
 function jsonBytes(value) {

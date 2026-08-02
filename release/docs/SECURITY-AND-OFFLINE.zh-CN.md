@@ -31,15 +31,22 @@ object ID 失败关闭。离线 verify 与 lifecycle 不访问源码 Git 仓库�
 
 `install`、`configure`、`doctor -Scope Platform`、`verify`、`start`、`stop`、
 `backup`、`restore`、`rollback`、`generation-plan`、`generation-seal`、
-`generation-verify`。
+`generation-verify`、`generation-init`。
 
 固定 Node、Playwright 和 browser 闭包已随 payload 提供；生命周期禁止下载和包管理器。
 如需断公网验收，应由环境所有者在独立授权下采用 OS 级网络策略，并保存策略与进程树
 证据。普通“没有主动发请求”或应用层替代物不能冒充 OS-enforced 证明。本 Release
 文档本身不声明该外部门已经通过。
 
-后三个 Generation onboarding 命令只生成/校验计划、profile、本地 reviewed contract
-attestation、摘要与 HMAC。确认精确审核摘要并解析全部声明引用后，`generation-seal`
+四个 Generation onboarding 命令只生成/校验输入、计划、profile、本地 reviewed contract
+attestation、摘要与 HMAC。`generation-init` 用客户明确提供的 provider、model、project 和
+target class 派生内部 ID 与 policy digest；`reviewed-intranet` 还生成 canonical target
+network policy，并输出绑定该文件实际 bytes 的 `NETWORK_POLICY_SHA256`，而
+`neutral-loopback` 不生成此 policy。init 不读取认证文件、真实 URL 或其它环境实际值。
+完整 initialization inventory（含内容寻址 plan）先在同卷私有 staging 中验证，再通过一次
+目录 rename 发布；发布前故障不会在最终输出根留下 partial。私有 stage 的路径、目录身份、
+单链接文件和 allowlist bytes 任一漂移时停止清理并要求人工恢复，不跟随重定向或删除未知项。
+确认精确审核摘要并解析全部声明引用后，`generation-seal`
 生成 `intranet-execution-isolation-contract-attestation.v1`，assurance class 为
 `operator-reviewed-contract`。它以完整 payload digest/HMAC 绑定 capability、policy、
 review 和 toolchain，并声明四项非强制 reviewed control：
@@ -55,7 +62,10 @@ bundle 中，不是普通 Generation prerequisite，也不会被 onboarding 命�
 ## OpenCode 与 Generation
 
 OpenCode `packaged=false`，由使用环境在 Release 之外预装和治理。本包不安装、升级、
-卸载、复制或读取其全局认证。受支持版本与协议只认
+卸载、复制、搜索或自动读取其全局认证。客户可以先运行 `opencode auth list`，再明确选择
+其显示的 auth.json，并在自己的 PowerShell 会话里只提取已选 provider entry 到
+`OPENCODE_AUTH_CONTENT`；产品只消费这个显式环境值，不接收整个多-provider 文件路径。
+受支持版本与协议只认
 `config/intranet-opencode-supported-combinations.json`。
 
 Generation interoperability 是独立 gate：必须精确绑定受支持组合、受审 profile、
@@ -72,20 +82,33 @@ Generation 预检，以及随后触发的候选生成，才可按受审 profile 
 - `OPENCODE_CLI_PATH`；
 - `INTRANET_GENERATION_PROFILE_PATH`；
 - `INTRANET_TARGET_BASE_URL`；
+- `INTRANET_TARGET_HOST_APPROVAL`（只用于 `reviewed-intranet`）；
 - `OPENCODE_AUTH_CONTENT`；
 - `credentialRefs`、`caFileRef`、`httpsProxyRef`、`noProxyRef` 中声明的其它符号名。
 
 本文只列引用名，不给出其值。实际路径、endpoint、provider/model、credential、CA、
 proxy 和 secret 不得进入 payload、配置内容、argv、stdout/stderr、receipt、backup 清单
 或候选脚本。企业 CA/代理必须通过受控引用解析，禁止以关闭 TLS 校验替代。
+真实 SUT URL 只通过进程环境中的 `INTRANET_TARGET_BASE_URL` 注入，不进入 onboarding
+artifact、target network policy、plan、profile 或 receipt。`reviewed-intranet` 不再根据普通
+DNS label 语法推断“内网”；操作者必须另行注入 `INTRANET_TARGET_HOST_APPROVAL`，值为
+`exact:<hostname>` 或 `suffix:<dns-suffix>`。exact 只匹配一个规范化 hostname；suffix 只按
+完整 DNS label 边界匹配该 suffix 本身及其子域，IP 只能使用 exact。产品不做 DNS、反向解析
+或网络探测。canonical network policy 只保存引用名和上述比较语义；实际 hostname、suffix
+和 URL 始终只在环境中。seal 用 binding key 分别 HMAC 绑定 URL 与批准规则，
+`intranet-network-policy-receipt.v2` 只保存批准模式和 MAC，不保存原值。
 `INTRANET_TARGET_BASE_URL` 只在服务启动时由受控生命周期桥接到内部
 `AIAUTOTEST_TARGET_BASE_URL`；内部变量名与解析后的 URL 都不得写回配置或 profile。
 
 ## 服务暴露与权限
 
-本切片只允许固定 loopback host 的本机单用户运行。host 不可通过配置改为共享地址。
-它不是多人/共享部署合同；在没有独立身份、授权、租户隔离、审计、队列、配额和报告
-访问控制之前，不得暴露给其它用户或网络接口。
+控制服务固定绑定 loopback；SUT target 则可按实际 URL 选择 `neutral-loopback` 或受审的
+`reviewed-intranet`。前者只接受本机 loopback URL 且无需 target network policy；后者接受
+与组织显式 exact/suffix 规则匹配的 hostname/private address，并要求自动生成、摘要绑定和
+人工审核的 policy。批准变量缺失、格式非法、与 URL 不匹配，或 seal 后发生任何规则/URL
+漂移时，`generation-seal`、`generation-verify` 和 runtime 均失败关闭。
+服务 host 不可通过配置改为共享地址；它不是多人/共享部署合同。在没有独立身份、授权、
+租户隔离、审计、队列、配额和报告访问控制之前，不得把控制服务暴露给其它用户或网络接口。
 
 ## 供应链与 legal gate
 

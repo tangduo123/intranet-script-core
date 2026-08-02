@@ -341,6 +341,353 @@ test("the Generation onboarding example exposes the exact safe schema but remain
   assert.doesNotMatch(source, /(?:password|apiKey|token)\s*:/iu);
 });
 
+test("public collateral provides one link-to-first-Generation self-service journey without hidden prompt knowledge", async () => {
+  const [rootReadme, packagedReadme, guide, configuration, installation, security] = await Promise.all([
+    fs.readFile(path.join(root, "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "CONFIGURATION.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "INSTALLATION.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "SECURITY-AND-OFFLINE.zh-CN.md"), "utf8"),
+  ]);
+
+  assert.match(
+    rootReadme,
+    /\[[^\]]*(?:客户|首次|用户)[^\]]*\]\(release\/docs\/USER-GUIDE\.zh-CN\.md\)/u,
+    "the repository landing page must send customers to the complete journey",
+  );
+  assert.match(
+    packagedReadme,
+    /\[[^\]]*(?:客户|首次|用户)[^\]]*\]\(docs\/USER-GUIDE\.zh-CN\.md\)/u,
+    "the extracted package landing page must send customers to the complete journey",
+  );
+  assert.ok(
+    rootReadme.indexOf("release/docs/USER-GUIDE.zh-CN.md")
+      < rootReadme.indexOf("release/docs/INSTALLATION.zh-CN.md"),
+    "the complete journey must precede the installation reference in the repository landing page",
+  );
+  assert.ok(
+    packagedReadme.indexOf("docs/USER-GUIDE.zh-CN.md")
+      < packagedReadme.indexOf("docs/INSTALLATION.zh-CN.md"),
+    "the complete journey must precede the installation reference in the package landing page",
+  );
+
+  const orderedCustomerJourney = [
+    /\.zip[\s\S]*\.zip\.sha256[\s\S]*\.build-receipt\.json/u,
+    /checksum|SHA-256|摘要/iu,
+    /receipt/iu,
+    /解包/u,
+    /\binstall\b/u,
+    /opencode --version/u,
+    /1\.18\.9/u,
+    /opencode auth list/u,
+    /\$Provider\s*=/u,
+    /opencode models (?:<provider>|\$Provider)/u,
+    /\$Model\s*=/u,
+    /\$ProjectId\s*=/u,
+    /\$TargetClass\s*=/u,
+    /\bgeneration-init\b/u,
+    /-InstallRoot/u,
+    /-OutputRoot/u,
+    /-Provider/u,
+    /-Model/u,
+    /-ProjectId/u,
+    /-TargetClass/u,
+    /ONBOARDING_INPUT_PATH/u,
+    /RUNTIME_CONFIG_PATH/u,
+    /MODEL_ENDPOINT_POLICY_PATH/u,
+    /MODEL_ENDPOINT_POLICY_SHA256/u,
+    /GENERATION_PLAN_PATH/u,
+    /REVIEW_DIGEST/u,
+    /REQUIRED_ENVIRONMENT_REFERENCES/u,
+    /OS_VERIFICATION_EXECUTED=false/u,
+    /RandomNumberGenerator/u,
+    /32/u,
+    /不(?:打印|回显)/u,
+    /\$OpenCodeAuthFile\s*=/u,
+    /OPENCODE_AUTH_CONTENT/u,
+    /INTRANET_TARGET_BASE_URL/u,
+    /INTRANET_MODEL_ENDPOINT_HOST/u,
+    /OPENCODE_CLI_PATH/u,
+    /opencode\.exe/u,
+    /INTRANET_GENERATION_PROFILE_PATH/u,
+    /MODEL_ENDPOINT_POLICY_PATH[\s\S]*?(?:审阅|检查)/u,
+    /GENERATION_PLAN_PATH[\s\S]*?(?:审阅|检查)/u,
+    /ConfirmReviewDigest[\s\S]*?REVIEW_DIGEST/u,
+    /\bgeneration-seal\b/u,
+    /\bgeneration-verify\b/u,
+    /\bconfigure\b/u,
+    /doctor[\s\S]*-Scope Platform/u,
+    /\bverify\b/u,
+    /\bstart\b/u,
+    /Generation 预检/u,
+    /第一次[\s\S]*?(?:调用|访问)[\s\S]*?(?:OpenCode|模型)/u,
+    /用户接力/u,
+  ];
+  let cursor = 0;
+  for (const expected of orderedCustomerJourney) {
+    const match = expected.exec(guide.slice(cursor));
+    assert.ok(match, `missing or out-of-order customer journey step: ${expected}`);
+    cursor += match.index + match[0].length;
+  }
+
+  assert.doesNotMatch(
+    guide,
+    /复制[^\n]*intranet-generation-onboarding\.example|(?:手工|自行)[^\n]*(?:发明|填写|构造)[^\n]*(?:ID|digest|摘要)/iu,
+    "the ordinary customer journey must not require internal identifiers or the unusable template",
+  );
+  assert.match(
+    guide,
+    /\$GenerationSealRoot\s*=\s*Join-Path\s+\$CustomerConfigRoot\s+["'](?:sealed-profile|generation-seal)["']/u,
+    "the sealed profile must have a dedicated output root beside the initialization root",
+  );
+  assert.match(
+    guide,
+    /\bgeneration-seal\b[^\r\n]*-OutputRoot\s+\$GenerationSealRoot/u,
+    "generation-seal must use its dedicated output root",
+  );
+  assert.doesNotMatch(
+    guide,
+    /\bgeneration-seal\b[^\r\n]*-OutputRoot\s+\$GenerationRoot/u,
+    "generation-seal must not overlap the generation-init output root",
+  );
+  assert.match(
+    guide,
+    /\$TargetBaseUrl\s*=\s*Read-Host/u,
+    "the customer must see the SUT URL before choosing a target class",
+  );
+  assert.match(
+    guide,
+    /\$AllowedTargetClasses\s*=\s*@\(\s*["']neutral-loopback["']\s*,\s*["']reviewed-intranet["']\s*\)/u,
+    "the customer must explicitly choose one of the two supported target classes",
+  );
+  assert.match(
+    guide,
+    /\$AllowedTargetClasses\s+-notcontains\s+\$TargetClass/u,
+    "the copyable PowerShell path must reject every other target class",
+  );
+  assert.ok(
+    guide.indexOf("$TargetBaseUrl = Read-Host") < guide.indexOf("$TargetClass = Read-Host"),
+    "the target-class decision must be based on the SUT URL",
+  );
+  assert.match(
+    guide,
+    /\$TargetClass\s+-eq\s+["']reviewed-intranet["'][\s\S]*?["']NETWORK_POLICY_PATH["'][\s\S]*?["']NETWORK_POLICY_SHA256["']/u,
+    "reviewed-intranet initialization must require the generated network-policy evidence",
+  );
+  assert.match(
+    guide,
+    /\$NetworkPolicyPath\s*=\s*\$Init\[["']NETWORK_POLICY_PATH["']\][\s\S]*?Get-FileHash[\s\S]*?NETWORK_POLICY_SHA256[\s\S]*?Get-Content/u,
+    "the customer must hash-check and review the generated network policy",
+  );
+  assert.match(
+    guide,
+    /neutral-loopback[^。\r\n]*(?:不生成|无需)[^。\r\n]*network policy/iu,
+    "neutral-loopback must remain free of a network-policy prerequisite",
+  );
+  assert.match(
+    guide,
+    /真实[^。\r\n]*URL[^。\r\n]*(?:只|仅)[^。\r\n]*INTRANET_TARGET_BASE_URL[^。\r\n]*(?:不|不得)[^。\r\n]*(?:artifact|制品|policy|plan)/iu,
+    "the real SUT URL must stay environment-only",
+  );
+  assert.match(
+    `${guide}\n${security}`,
+    /控制服务[^。\r\n]*loopback[^。\r\n]*；[^。\r\n]*(?:target|SUT)[^。\r\n]*reviewed-intranet/iu,
+    "loopback service binding must not be confused with the reviewed target boundary",
+  );
+  assert.doesNotMatch(
+    `${guide}\n${configuration}\n${installation}\n${security}`,
+    /(?:target|SUT)[^。\r\n]*(?:只能|仅限|只接受)[^。\r\n]*loopback|(?:普通客户|客户自助)[^。\r\n]*(?:只能|仅限|只接受)[^。\r\n]*neutral-loopback/iu,
+    "public collateral must not claim that the SUT is limited to loopback",
+  );
+});
+
+test("the customer guide extracts the verified archive into a fresh payload root before install", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+
+  assert.match(
+    guide,
+    /if\s*\(Test-Path\s+-LiteralPath\s+\$PayloadRoot\)[\s\S]*?throw[\s\S]*?New-Item\s+-ItemType\s+Directory\s+-Path\s+\$PayloadRoot/u,
+    "the copyable PowerShell flow must reject a pre-existing payload root before creating it",
+  );
+  assert.doesNotMatch(guide, /\bExpand-Archive\b/u);
+
+  const tarCommand = guide.search(/\btar\.exe\s+-xf\s+\$ZipPath\s+-C\s+\$PayloadRoot\b/u);
+  assert.notEqual(tarCommand, -1, "the guide must use Windows tar.exe to extract the verified ZIP");
+  const tarExitCheck = guide.indexOf("$LASTEXITCODE", tarCommand);
+  assert.ok(tarExitCheck > tarCommand, "the guide must check the tar.exe exit code");
+  const dispatcherCheck = guide.search(
+    /Test-Path\s+-LiteralPath\s+["']\$PayloadRoot\\release\\AIAutoTest\.ps1["']\s+-PathType\s+Leaf/u,
+  );
+  assert.ok(dispatcherCheck > tarExitCheck, "the guide must verify the extracted dispatcher after tar.exe succeeds");
+  const installCommand = guide.indexOf(" install -PayloadRoot", dispatcherCheck);
+  assert.ok(installCommand > dispatcherCheck, "the dispatcher file check must precede install");
+});
+
+test("the customer guide obtains the model endpoint hostname from an authoritative source", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+  const endpointSection = guide.match(/### 5\.3[^\r\n]*[\s\S]*?(?=\r?\n## 6\.)/u)?.[0];
+  assert.ok(endpointSection, "the endpoint configuration section must exist");
+
+  assert.match(
+    endpointSection,
+    /(?:不能|不得)[^。\r\n]*(?:model ID|\$Model)[^。\r\n]*(?:猜|推断)/iu,
+    "the endpoint hostname must not be guessed from the selected model ID",
+  );
+  assert.match(
+    endpointSection,
+    /gatewayUrlRef[^。\r\n]*null[\s\S]*?(?:私有|private)[^。\r\n]*OPENCODE_CONFIG[\s\S]*?(?:project config|项目配置)[^。\r\n]*(?:禁用|禁止|不读取)/iu,
+    "the guide must expose the fixed guided-runtime boundary",
+  );
+  assert.match(
+    endpointSection,
+    /(?:custom baseURL|custom gateway)[^。\r\n]*(?:依赖|需要)[^。\r\n]*(?:必须停止|停止)[^。\r\n]*(?:READY|ready)/iu,
+    "a provider that depends on a custom endpoint must fail closed instead of claiming readiness",
+  );
+  assert.match(
+    endpointSection,
+    /(?:provider 官方 API base URL|组织[^。\r\n]*默认 endpoint[^。\r\n]*egress 登记)/u,
+    "the supported default endpoint must use an authoritative API or egress record",
+  );
+  assert.match(endpointSection, /\$AuthoritativeEndpointBaseUrl\s*=\s*Read-Host/u);
+  assert.doesNotMatch(
+    endpointSection,
+    /\$UsesCustomBaseUrl|\$OpenCodeConfigFile|provider\.<id>\.options\.baseURL|Get-Content[^\r\n]*OpenCodeConfig/u,
+    "the rc.5 guided path must not read or infer a customer OpenCode config",
+  );
+  assert.match(endpointSection, /\$ModelEndpointHost\s*=\s*\$EndpointUri\.Host/u);
+  assert.match(
+    endpointSection,
+    /\$ModelEndpointHost\s+-match\s+["'][^"']*[\\\/:?#@\[\]][^"']*["'][\s\S]*?throw/u,
+    "the final environment value must reject scheme, path, port, and URI punctuation",
+  );
+  assert.match(
+    endpointSection,
+    /\$env:INTRANET_MODEL_ENDPOINT_HOST\s*=\s*\$ModelEndpointHost/u,
+  );
+  assert.match(
+    endpointSection,
+    /无法[^。\r\n]*(?:权威来源|确认)[^。\r\n]*(?:停止|throw)/iu,
+    "the guide must fail closed when the authoritative source is unavailable",
+  );
+  assert.doesNotMatch(guide, /opencode\s+debug\s+config/iu);
+  assert.doesNotMatch(
+    endpointSection,
+    /OPENCODE_AUTH_CONTENT|OpenCodeAuthFile|auth\.json|Write-(?:Output|Host)[^\r\n]*(?:Config|baseURL|Endpoint)/iu,
+    "endpoint discovery must neither read nor print authentication or resolved configuration",
+  );
+});
+
+test("the customer guide binds reviewed-intranet to an explicit target hostname approval", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+
+  assert.match(
+    guide,
+    /\$RequiredEnvironmentReferences[\s\S]*?\$TargetClass\s+-eq\s+["']reviewed-intranet["'][\s\S]*?INTRANET_TARGET_HOST_APPROVAL/u,
+    "reviewed-intranet must require the target-host approval environment reference",
+  );
+  assert.match(
+    guide,
+    /\$TargetHostApproval\s*=\s*["']exact:\$\(\$TargetUri\.Host\.ToLowerInvariant\(\)\)["']/u,
+    "ordinary reviewed-intranet onboarding must default to the exact SUT hostname",
+  );
+  assert.match(
+    guide,
+    /(?:组织|管理员)[^。\r\n]*(?:明确批准|批准)[^。\r\n]*(?:整个命名域|整个 DNS|dns suffix)[^。\r\n]*suffix:/iu,
+    "suffix approval must require an explicit organization-wide naming-domain decision",
+  );
+  assert.match(
+    guide,
+    /@\(\s*["']exact["']\s*,\s*["']suffix["']\s*\)\s+-notcontains\s+\$ApprovalMode/u,
+    "the copyable PowerShell path must reject every other approval form",
+  );
+  assert.match(
+    guide,
+    /\$env:INTRANET_TARGET_HOST_APPROVAL\s*=\s*\$TargetHostApproval/u,
+  );
+  assert.match(
+    guide,
+    /\$TargetClass\s+-eq\s+["']neutral-loopback["'][\s\S]*?Remove-Item\s+Env:INTRANET_TARGET_HOST_APPROVAL/u,
+    "neutral-loopback must not carry a target-host approval value",
+  );
+  assert.match(guide, /hostnameApproval/u);
+  assert.match(guide, /operator-approved-host-rule-at-seal-and-runtime/u);
+  assert.match(
+    guide,
+    /INTRANET_TARGET_HOST_APPROVAL[^。\r\n]*(?:只|仅)[^。\r\n]*(?:环境|env)[^。\r\n]*(?:不|不得)[^。\r\n]*(?:policy|plan|profile|receipt)/iu,
+    "the approval rule value must remain environment-only",
+  );
+  assert.match(
+    guide,
+    /receipt[^。\r\n]*(?:只|仅)[^。\r\n]*(?:mode|模式)[^。\r\n]*(?:HMAC|MAC)/iu,
+    "the receipt must disclose only the approval mode and HMAC binding",
+  );
+  assert.match(
+    guide,
+    /(?:不|不会|不得)[^。\r\n]*(?:DNS|dns)[^。\r\n]*(?:解析|探测)|(?:不|不会|不得)[^。\r\n]*(?:network|网络)[^。\r\n]*(?:探测|访问)/u,
+    "hostname approval must not perform DNS or network probing",
+  );
+  assert.match(
+    guide,
+    /公网[^。\r\n]*(?:不能|不得)[^。\r\n]*(?:格式合法|语法合法)[^。\r\n]*(?:批准|获批)/u,
+    "a syntactically valid public hostname must never authorize itself",
+  );
+});
+
+test("the customer guide keeps endpoint and network review outside the UI", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+  const uiSection = guide.match(/## 8\.[^\r\n]*[\s\S]*?(?=\r?\n## 9\.)/u)?.[0];
+  assert.ok(uiSection, "the first Generation UI section must exist");
+
+  assert.doesNotMatch(
+    uiSection,
+    /页面[^。\r\n]*(?:显示|展示|核对)[^。\r\n]*(?:endpoint|网络|network)/iu,
+    "the guide must not claim that sensitive endpoint or network details appear in the UI",
+  );
+  assert.match(
+    uiSection,
+    /当前受控 PowerShell 会话/u,
+    "endpoint and network review must remain in the operator-controlled session",
+  );
+  for (const requiredEvidence of [
+    "INTRANET_MODEL_ENDPOINT_HOST",
+    "INTRANET_TARGET_HOST_APPROVAL",
+    "MODEL_ENDPOINT_POLICY_SHA256",
+    "NETWORK_POLICY_SHA256",
+    "REVIEW_DIGEST",
+  ]) assert.match(uiSection, new RegExp(requiredEvidence, "u"), requiredEvidence);
+  assert.match(
+    uiSection,
+    /\$env:INTRANET_MODEL_ENDPOINT_HOST\s+-cne\s+\$ExpectedModelEndpointHost/u,
+    "the preflight handoff must detect endpoint-host drift without printing it",
+  );
+  assert.match(
+    uiSection,
+    /\$env:INTRANET_TARGET_HOST_APPROVAL\s+-cne\s+\$ExpectedTargetHostApproval/u,
+    "reviewed-intranet must detect target-approval drift without printing it",
+  );
+  assert.match(
+    uiSection,
+    /页面[^。\r\n]*(?:只|仅)[^。\r\n]*(?:provider|model)[^。\r\n]*toolchain/iu,
+    "the UI review promise must be limited to fields the page actually displays",
+  );
+  const controlledReview = uiSection.indexOf("当前受控 PowerShell 会话");
+  const generationPreflight = uiSection.indexOf("运行 Generation 预检");
+  assert.ok(controlledReview !== -1 && controlledReview < generationPreflight);
+});
+
 test("the ordinary Generation collateral documents local reviewed contract attestation without an OS-canary prerequisite", async () => {
   const documentPaths = [
     "release/AGENTS.md",

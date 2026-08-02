@@ -995,6 +995,7 @@ function createOfflineGenerationOnboardingInput() {
       targetClass: "neutral-loopback",
       targetRef: structuredClone(targetRef),
       baseUrlRef: "FIXTURE_BASE_URL",
+      hostnameApprovalRef: null,
       bindingMacKeyRef: "INTRANET_BINDING_MAC_KEY",
       credentialRef: structuredClone(credentialRef),
       modelTransport: {

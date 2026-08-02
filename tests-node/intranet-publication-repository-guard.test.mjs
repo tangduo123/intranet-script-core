@@ -4,20 +4,18 @@ import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cli = path.join(repositoryRoot, "scripts", "intranet-publication-repository-guard.mjs");
-const expectedTag = "intranet-script-core-0.1.0-rc.4";
+import {
+  guardRepository,
+  PRODUCTION_FROZEN_RC4,
+} from "../scripts/intranet-publication-repository-guard.mjs";
 
-function runGuard(root) {
-  return spawnSync(process.execPath, [cli, "--root", root], {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-    env: { ...process.env, NO_COLOR: "1" },
-    windowsHide: true,
-  });
-}
+const expectedRc4Tag = "intranet-script-core-0.1.0-rc.4";
+const expectedRc5Tag = "intranet-script-core-0.1.0-rc.5";
+const gitIdentity = [
+  "-c", "user.name=AIAutoTest Guard",
+  "-c", "user.email=guard@example.invalid",
+];
 
 function runGit(root, args) {
   const execution = spawnSync("git", ["-C", root, ...args], {
@@ -26,249 +24,162 @@ function runGit(root, args) {
   });
   assert.equal(execution.error, undefined);
   assert.equal(execution.status, 0, `${execution.stdout}\n${execution.stderr}`);
+  return execution.stdout.trim();
 }
 
-test("the repository guard rejects inherited multi-commit development history", async () => {
-  const inheritedRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-inherited-history-"));
-  assert.equal(path.dirname(inheritedRoot), os.tmpdir());
-  try {
-    runGit(inheritedRoot, ["init", "--initial-branch=main"]);
-    await fs.writeFile(path.join(inheritedRoot, "README.md"), "# Product root\n", "utf8");
-    runGit(inheritedRoot, ["add", "README.md"]);
-    runGit(inheritedRoot, [
-      "-c", "user.name=AIAutoTest Guard", "-c", "user.email=guard@example.invalid",
-      "commit", "-m", "development root",
-    ]);
-    await fs.writeFile(path.join(inheritedRoot, "README.md"), "# Product branch\n", "utf8");
-    runGit(inheritedRoot, ["add", "README.md"]);
-    runGit(inheritedRoot, [
-      "-c", "user.name=AIAutoTest Guard", "-c", "user.email=guard@example.invalid",
-      "commit", "-m", "copied product branch",
-    ]);
+async function writeEntry(root, relativePath, content) {
+  const target = path.join(root, relativePath);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, content, "utf8");
+}
 
-    const execution = runGuard(inheritedRoot);
-    assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
-    assert.equal(execution.stderr, "", execution.stderr);
-    const report = JSON.parse(execution.stdout);
-    assert.equal(report.schemaVersion, 1);
-    assert.equal(report.guard, "intranet-publication-repository");
-    assert.equal(report.ok, false);
-    assert.equal(report.repository.root, inheritedRoot);
-    assert.equal(report.repository.commitCount, 2);
-    assert.equal(report.repository.headHasParent, true);
-    assert.deepEqual(report.repository.forbiddenAncestors, []);
-    assert.deepEqual(
-      report.violations.map(({ code }) => code),
-      ["HISTORY_COMMIT_COUNT_NOT_ONE", "HEAD_HAS_PARENT"],
-    );
-  } finally {
-    await fs.rm(inheritedRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+async function createValidHistory(rc5Entries = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-rc5-history-"));
+  assert.equal(path.dirname(root), os.tmpdir());
+  runGit(root, ["init", "--initial-branch=main"]);
+  await writeEntry(root, "README.md", "# Intranet Script Core\n");
+  runGit(root, ["add", "."]);
+  runGit(root, [...gitIdentity, "commit", "-m", "product-only rc.4 root"]);
+
+  const commit = runGit(root, ["rev-parse", "HEAD"]);
+  const tree = runGit(root, ["rev-parse", "HEAD^{tree}"]);
+  runGit(root, [...gitIdentity, "tag", "-a", expectedRc4Tag, "-m", "rc.4 prerelease"]);
+  const tagObject = runGit(root, ["rev-parse", `refs/tags/${expectedRc4Tag}`]);
+
+  await writeEntry(
+    root,
+    "README.md",
+    "# Intranet Script Core\n\nrc.5 customer self-service remediation.\n",
+  );
+  for (const [relativePath, content] of Object.entries(rc5Entries)) {
+    await writeEntry(root, relativePath, content);
   }
+  runGit(root, ["add", "."]);
+  runGit(root, [...gitIdentity, "commit", "-m", "rc.5 customer self-service remediation"]);
+  runGit(root, [...gitIdentity, "tag", "-a", expectedRc5Tag, "-m", "rc.5 prerelease"]);
+
+  return { root, frozenRc4: { commit, tagObject, tree } };
+}
+
+async function withFixture(rc5Entries, action) {
+  const fixture = await createValidHistory(rc5Entries);
+  try {
+    await action(fixture);
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function violationCodes(report) {
+  return report.violations.map(({ code }) => code);
+}
+
+test("the production policy freezes the published rc.4 commit, tag object, and tree", () => {
+  assert.deepEqual(PRODUCTION_FROZEN_RC4, {
+    commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
+    tagObject: "d26e41a66313ccaba65b011a650597fb1fcb9e38",
+    tree: "e63a7c39e68c4fa42c1f7358873b0097c5eb299d",
+  });
 });
 
-test("the repository guard accepts an independent product repository with one root commit", async () => {
-  const independentRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-product-root-"));
-  assert.equal(path.dirname(independentRoot), os.tmpdir());
-  try {
-    runGit(independentRoot, ["init", "--initial-branch=main"]);
-    await fs.writeFile(path.join(independentRoot, "README.md"), "# Intranet Script Core\n", "utf8");
-    runGit(independentRoot, ["add", "README.md"]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "commit",
-      "-m",
-      "product root",
-    ]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "tag",
-      "-a",
-      expectedTag,
-      "-m",
-      "rc.4 prerelease",
-    ]);
-
-    const execution = runGuard(independentRoot);
-    assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 0, `${execution.stdout}\n${execution.stderr}`);
-    assert.equal(execution.stderr, "", execution.stderr);
-
-    const report = JSON.parse(execution.stdout);
+test("the repository guard accepts the frozen rc.4 root plus one rc.5 remediation commit", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    const report = guardRepository(root, { frozenRc4 });
     assert.equal(report.ok, true);
-    assert.equal(report.repository.root, independentRoot);
-    assert.equal(report.repository.commitCount, 1);
-    assert.equal(report.repository.headHasParent, false);
-    assert.deepEqual(report.repository.forbiddenAncestors, []);
+    assert.equal(report.repository.root, root);
+    assert.equal(report.repository.commitCount, 2);
+    assert.equal(report.repository.rootCommit, frozenRc4.commit);
+    assert.equal(report.repository.rootTree, frozenRc4.tree);
+    assert.deepEqual(report.repository.headParents, [frozenRc4.commit]);
+    assert.deepEqual(report.repository.tags.map(({ name }) => name), [expectedRc4Tag, expectedRc5Tag]);
     assert.deepEqual(report.violations, []);
-  } finally {
-    await fs.rm(independentRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  });
 });
 
-test("the repository guard rejects a clean root commit without the exact annotated rc.4 tag", async () => {
-  const independentRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-missing-tag-"));
-  assert.equal(path.dirname(independentRoot), os.tmpdir());
-  try {
-    runGit(independentRoot, ["init", "--initial-branch=main"]);
-    await fs.writeFile(path.join(independentRoot, "README.md"), "# Intranet Script Core\n", "utf8");
-    runGit(independentRoot, ["add", "README.md"]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "commit",
-      "-m",
-      "product root",
-    ]);
+test("the repository guard rejects a missing rc.4 tag", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    runGit(root, ["tag", "-d", expectedRc4Tag]);
+    const report = guardRepository(root, { frozenRc4 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "TAG_SET_MISMATCH",
+      expected: [expectedRc4Tag, expectedRc5Tag],
+      actual: [expectedRc5Tag],
+    }]);
+  });
+});
 
-    const execution = runGuard(independentRoot);
-    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
-    const report = JSON.parse(execution.stdout);
-    assert.deepEqual(report.repository.tags, []);
-    assert.deepEqual(report.violations, [{ code: "TAG_SET_MISMATCH", expected: expectedTag }]);
-  } finally {
-    await fs.rm(independentRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+test("the repository guard rejects a moved or recreated rc.4 annotated tag", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    runGit(root, [...gitIdentity, "tag", "-f", "-a", expectedRc4Tag, "-m", "moved rc.4"]);
+    const report = guardRepository(root, { frozenRc4 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(violationCodes(report), ["RC4_TAG_OBJECT_MISMATCH", "TAG_COMMIT_MISMATCH"]);
+  });
+});
+
+test("the repository guard rejects a lightweight rc.5 tag", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    runGit(root, ["tag", "-d", expectedRc5Tag]);
+    runGit(root, ["tag", expectedRc5Tag, "HEAD"]);
+    const report = guardRepository(root, { frozenRc4 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{ code: "TAG_NOT_ANNOTATED", tag: expectedRc5Tag }]);
+  });
+});
+
+test("the repository guard rejects a third commit", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized third commit.\n");
+    runGit(root, ["add", "README.md"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized third commit"]);
+    const report = guardRepository(root, { frozenRc4 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "HISTORY_COMMIT_COUNT_MISMATCH",
+      expected: 2,
+      actual: 3,
+    }]);
+  });
+});
+
+test("the repository guard rejects any tag in addition to rc.4 and rc.5", async () => {
+  await withFixture({}, async ({ root, frozenRc4 }) => {
+    runGit(root, [...gitIdentity, "tag", "-a", "unexpected-tag", "-m", "unexpected"]);
+    const report = guardRepository(root, { frozenRc4 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "TAG_SET_MISMATCH",
+      expected: [expectedRc4Tag, expectedRc5Tag],
+      actual: [expectedRc4Tag, expectedRc5Tag, "unexpected-tag"],
+    }]);
+  });
 });
 
 test("the repository guard rejects an explicitly forbidden root entry", async () => {
-  const independentRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-forbidden-root-"));
-  assert.equal(path.dirname(independentRoot), os.tmpdir());
-  try {
-    runGit(independentRoot, ["init", "--initial-branch=main"]);
-    await fs.mkdir(path.join(independentRoot, ".codex", "agents"), { recursive: true });
-    await Promise.all([
-      fs.writeFile(path.join(independentRoot, "README.md"), "# Intranet Script Core\n", "utf8"),
-      fs.writeFile(path.join(independentRoot, ".codex", "agents", "host.md"), "host-only\n", "utf8"),
-    ]);
-    runGit(independentRoot, ["add", "."]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "commit",
-      "-m",
-      "product root with forbidden host metadata",
-    ]);
-
-    const execution = runGuard(independentRoot);
-    assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
-    assert.equal(execution.stderr, "", execution.stderr);
-
-    const report = JSON.parse(execution.stdout);
+  await withFixture({ ".codex/agents/host.md": "host-only\n" }, async ({ root, frozenRc4 }) => {
+    const report = guardRepository(root, { frozenRc4 });
     assert.equal(report.ok, false);
-    assert.deepEqual(report.repository.rootEntries, [".codex", "README.md"]);
-    assert.ok(report.policy.forbiddenRootEntries.includes(".codex"));
     assert.deepEqual(report.violations, [{ code: "FORBIDDEN_ROOT_ENTRY", path: ".codex" }]);
-  } finally {
-    await fs.rm(independentRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  });
 });
 
-test("the repository guard rejects a forbidden host or mother-repository name below an allowed root", async () => {
-  const independentRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-forbidden-name-"));
-  assert.equal(path.dirname(independentRoot), os.tmpdir());
-  try {
-    runGit(independentRoot, ["init", "--initial-branch=main"]);
-    await fs.mkdir(path.join(independentRoot, "release"), { recursive: true });
-    await Promise.all([
-      fs.writeFile(path.join(independentRoot, "README.md"), "# Intranet Script Core\n", "utf8"),
-      fs.writeFile(path.join(independentRoot, "release", "JIRA-MOCK.md"), "forbidden simulator\n", "utf8"),
-    ]);
-    runGit(independentRoot, ["add", "."]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "commit",
-      "-m",
-      "product root with forbidden named path",
-    ]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "tag",
-      "-a",
-      expectedTag,
-      "-m",
-      "rc.4 prerelease",
-    ]);
-
-    const execution = runGuard(independentRoot);
-    assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
-    assert.equal(execution.stderr, "", execution.stderr);
-
-    const report = JSON.parse(execution.stdout);
+test("the repository guard rejects a forbidden host or withdrawn-repository name", async () => {
+  await withFixture({ "release/JIRA-MOCK.md": "forbidden simulator\n" }, async ({ root, frozenRc4 }) => {
+    const report = guardRepository(root, { frozenRc4 });
     assert.equal(report.ok, false);
-    assert.deepEqual(report.violations, [
-      {
-        code: "FORBIDDEN_NAMED_PATH",
-        path: "release/JIRA-MOCK.md",
-        rule: "host-or-mother-repository-name",
-      },
-    ]);
-  } finally {
-    await fs.rm(independentRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+    assert.deepEqual(report.violations, [{
+      code: "FORBIDDEN_NAMED_PATH",
+      path: "release/JIRA-MOCK.md",
+      rule: "host-or-mother-repository-name",
+    }]);
+  });
 });
 
-test("the repository guard rejects tracked tree roots not declared by the product allowlist", async () => {
-  const independentRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-undeclared-root-"));
-  assert.equal(path.dirname(independentRoot), os.tmpdir());
-  try {
-    runGit(independentRoot, ["init", "--initial-branch=main"]);
-    await fs.mkdir(path.join(independentRoot, "platform"), { recursive: true });
-    await Promise.all([
-      fs.writeFile(path.join(independentRoot, "README.md"), "# Intranet Script Core\n", "utf8"),
-      fs.writeFile(path.join(independentRoot, "platform", "extra.mjs"), "export const extra = true;\n", "utf8"),
-    ]);
-    runGit(independentRoot, ["add", "."]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "commit",
-      "-m",
-      "product root with undeclared tree",
-    ]);
-    runGit(independentRoot, [
-      "-c",
-      "user.name=AIAutoTest Guard",
-      "-c",
-      "user.email=guard@example.invalid",
-      "tag",
-      "-a",
-      expectedTag,
-      "-m",
-      "rc.4 prerelease",
-    ]);
-
-    const execution = runGuard(independentRoot);
-    assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
-    assert.equal(execution.stderr, "", execution.stderr);
-
-    const report = JSON.parse(execution.stdout);
+test("the repository guard rejects tree roots outside the product allowlist", async () => {
+  await withFixture({ "platform/extra.mjs": "export const extra = true;\n" }, async ({ root, frozenRc4 }) => {
+    const report = guardRepository(root, { frozenRc4 });
     assert.equal(report.ok, false);
-    assert.ok(report.policy.allowedRootEntries.includes("README.md"));
-    assert.equal(report.policy.allowedRootEntries.includes("platform"), false);
     assert.deepEqual(report.violations, [{ code: "UNDECLARED_ROOT_ENTRY", path: "platform" }]);
-  } finally {
-    await fs.rm(independentRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  });
 });

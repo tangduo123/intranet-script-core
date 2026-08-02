@@ -8,17 +8,26 @@ product keeps provider credentials and model selection outside the repository
 and outside the install payload. The generated scripts remain reviewable,
 versioned product artifacts; running an already generated script is model-off.
 
+## Customer start here
+
+[客户自助：从 Release 链接到首次 Generation](release/docs/USER-GUIDE.zh-CN.md)
+is the single ordered customer journey. It covers asset verification, install,
+OpenCode 1.18.9 provider/model discovery without a model call, guided
+Generation onboarding, local sealing, start, and the exact point where the
+customer may choose to hand off to the first real Generation preflight.
+
 ## Install the prerelease
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.4.zip`
-- `intranet-script-core-0.1.0-rc.4.zip.sha256`
-- `intranet-script-core-0.1.0-rc.4.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.5.zip`
+- `intranet-script-core-0.1.0-rc.5.zip.sha256`
+- `intranet-script-core-0.1.0-rc.5.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
-receipt, extract the ZIP to a fresh directory, then follow
-`release/docs/INSTALLATION.zh-CN.md`. The dispatcher supports deterministic
+receipt, extract the ZIP to a fresh directory, then follow the ordered customer
+guide above. [Installation reference](release/docs/INSTALLATION.zh-CN.md)
+documents the narrower install contract. The dispatcher supports deterministic
 install, configure, doctor, verify, start, stop, backup, restore, and rollback
 operations without invoking a model.
 
@@ -29,8 +38,10 @@ operations without invoking a model.
   prompts and tool contract.
 - Browser/runtime: the reviewed Node.js 24.14.1 and Playwright 1.61.0 offline
   closure bundled in the install ZIP.
-- Network boundary: the control service binds to loopback; target and model
-  endpoints are operator-supplied references, never repository literals.
+- Network boundary: the control service binds to loopback. A SUT target may be
+  `neutral-loopback` or an operator-reviewed `reviewed-intranet`; the latter
+  receives a generated, digest-bound network policy. Resolved target and model
+  endpoint values remain environment-only, never repository literals.
 
 The local deployment proof uses
 `intranet-execution-isolation-contract-attestation.v1` with the
@@ -46,8 +57,9 @@ configuration uses `INTRANET_TARGET_BASE_URL`, with
 ## Repository verification
 
 This repository contains the complete product source, tests, release builder,
-legal notices, SBOM, and offline lifecycle tooling. It intentionally has a
-single product-only root commit for rc.4.
+legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
+history is the frozen product-only rc.4 root plus one product-only rc.5
+remediation commit.
 
 ```powershell
 npm test

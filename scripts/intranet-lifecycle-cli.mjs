@@ -12,9 +12,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  initializeGenerationOnboarding,
   planGenerationOnboarding,
   sealGenerationOnboarding,
   verifyGenerationOnboarding,
@@ -48,6 +50,7 @@ const RESERVED_RUNTIME_ENVIRONMENT_REFERENCES = new Set([
   "INTRANET_CONTROL_PORT",
   "INTRANET_INSTANCE_ID",
   "INTRANET_INSTANCE_ROOT",
+  "INTRANET_LIFECYCLE_START_RESULT_PATH",
   "INTRANET_OPENCODE_STAGING_ROOT",
   "INTRANET_RELEASE_DIGEST",
   "INTRANET_RELEASE_ID",
@@ -216,6 +219,32 @@ export async function verifyInstallation({ installRoot }) {
 export async function configureInstallation(input) {
   const root = await inspectInstalledRoot(input.installRoot);
   return withLifecycleLock(root, "configure", () => configureInstallationUnlocked(input));
+}
+
+export async function initializeGenerationInstallation({
+  installRoot,
+  outputRoot,
+  provider,
+  model,
+  projectId,
+  targetClass,
+}) {
+  const verified = await verifyInstallation({ installRoot });
+  assertGenerationOutputDisjoint({
+    verified,
+    outputRoot,
+    sourceFiles: [],
+  });
+  const result = await initializeGenerationOnboarding({
+    releaseRoot: verified.releaseRoot,
+    releaseDigest: verified.pointer.releaseDigest,
+    outputRoot,
+    provider,
+    model,
+    projectId,
+    targetClass,
+  });
+  return Object.freeze({ ...result, pointer: verified.pointer });
 }
 
 export async function planGenerationInstallation({ installRoot, inputFile, outputRoot }) {
@@ -2900,6 +2929,7 @@ function parseArguments(argv) {
     "backup",
     "restore",
     "rollback",
+    "generation-init",
     "generation-plan",
     "generation-seal",
     "generation-verify",
@@ -2928,6 +2958,10 @@ function parseArguments(argv) {
       "plan-file",
       "confirm-review-digest",
       "profile-file",
+      "provider",
+      "model",
+      "project-id",
+      "target-class",
     ]).has(key) || Object.hasOwn(values, key)) {
       throw lifecycleError(2, "LIFECYCLE_ARGUMENT_INVALID", "A lifecycle option is unsupported or duplicated.");
     }
@@ -2943,6 +2977,9 @@ function parseArguments(argv) {
     backup: new Set(["install-root", "backup-root"]),
     restore: new Set(["install-root", "backup-path"]),
     rollback: new Set(["install-root", "release-id"]),
+    "generation-init": new Set([
+      "install-root", "output-root", "provider", "model", "project-id", "target-class",
+    ]),
     "generation-plan": new Set(["install-root", "input-file", "output-root"]),
     "generation-seal": new Set([
       "install-root", "plan-file", "confirm-review-digest", "output-root",
@@ -2964,6 +3001,8 @@ function parseArguments(argv) {
             ? ["install-root", "backup-path"]
             : command === "rollback"
               ? ["install-root", "release-id"]
+              : command === "generation-init"
+                ? ["install-root", "output-root", "provider", "model", "project-id", "target-class"]
               : command === "generation-plan"
                 ? ["install-root", "input-file", "output-root"]
                 : command === "generation-seal"
@@ -2986,6 +3025,13 @@ function parseArguments(argv) {
     ...(command === "backup" ? { backupRoot: values["backup-root"] } : {}),
     ...(command === "restore" ? { backupPath: values["backup-path"] } : {}),
     ...(command === "rollback" ? { releaseId: values["release-id"] } : {}),
+    ...(command === "generation-init" ? {
+      outputRoot: values["output-root"],
+      provider: values.provider,
+      model: values.model,
+      projectId: values["project-id"],
+      targetClass: values["target-class"],
+    } : {}),
     ...(command === "generation-plan" ? {
       inputFile: values["input-file"],
       outputRoot: values["output-root"],
@@ -3003,9 +3049,12 @@ function parseArguments(argv) {
 
 async function main() {
   let command = process.argv[2] || "unknown";
+  let input = null;
+  let resultChannel = null;
   try {
-    const input = parseArguments(process.argv.slice(2));
+    input = parseArguments(process.argv.slice(2));
     command = input.command;
+    resultChannel = await openStartResultChannel(command);
     const result = input.command === "install"
       ? await installRelease(input)
       : input.command === "configure"
@@ -3023,13 +3072,15 @@ async function main() {
                   : input.command === "restore"
                     ? await restoreInstallation(input)
                     : input.command === "rollback"
-                      ? await rollbackInstallation(input)
-                      : input.command === "generation-plan"
-                        ? await planGenerationInstallation(input)
-                        : input.command === "generation-seal"
-                          ? await sealGenerationInstallation(input)
-                          : await verifyGenerationInstallation(input);
-    process.stdout.write([
+                    ? await rollbackInstallation(input)
+                      : input.command === "generation-init"
+                        ? await initializeGenerationInstallation(input)
+                        : input.command === "generation-plan"
+                          ? await planGenerationInstallation(input)
+                          : input.command === "generation-seal"
+                            ? await sealGenerationInstallation(input)
+                            : await verifyGenerationInstallation(input);
+    const output = [
       `INTRANET_LIFECYCLE=${result.status}`,
       `COMMAND=${result.command}`,
       `RELEASE_DIGEST=${result.pointer.releaseDigest}`,
@@ -3042,6 +3093,19 @@ async function main() {
       ...(result.releasePath ? [`RELEASE_PATH=${result.releasePath}`] : []),
       ...(result.rollbackReceiptPath ? [`ROLLBACK_RECEIPT_PATH=${result.rollbackReceiptPath}`] : []),
       ...(result.reviewDigest ? [`REVIEW_DIGEST=${result.reviewDigest}`] : []),
+      ...(result.onboardingInputPath ? [`ONBOARDING_INPUT_PATH=${result.onboardingInputPath}`] : []),
+      ...(result.runtimeConfigPath ? [`RUNTIME_CONFIG_PATH=${result.runtimeConfigPath}`] : []),
+      ...(result.modelEndpointPolicyPath
+        ? [`MODEL_ENDPOINT_POLICY_PATH=${result.modelEndpointPolicyPath}`]
+        : []),
+      ...(result.modelEndpointPolicySha256
+        ? [`MODEL_ENDPOINT_POLICY_SHA256=${result.modelEndpointPolicySha256}`]
+        : []),
+      ...(result.networkPolicyPath ? [`NETWORK_POLICY_PATH=${result.networkPolicyPath}`] : []),
+      ...(result.networkPolicySha256 ? [`NETWORK_POLICY_SHA256=${result.networkPolicySha256}`] : []),
+      ...(result.requiredEnvironmentReferences
+        ? [`REQUIRED_ENVIRONMENT_REFERENCES=${result.requiredEnvironmentReferences.join(",")}`]
+        : []),
       ...(result.planPath ? [`GENERATION_PLAN_PATH=${result.planPath}`] : []),
       ...(result.sealDigest ? [`GENERATION_SEAL_DIGEST=${result.sealDigest}`] : []),
       ...(result.profilePath ? [`GENERATION_PROFILE_PATH=${result.profilePath}`] : []),
@@ -3055,25 +3119,121 @@ async function main() {
       ...(result.lifecycleStatus ? [`LIFECYCLE_STATE=${result.lifecycleStatus}`] : []),
       ...(result.state ? [`PID=${result.state.pid}`, `PORT=${result.state.port}`] : []),
       "",
-    ].join("\n"));
+    ].join("\n");
+    try {
+      await writeLifecycleOutput(output, resultChannel);
+    } catch (error) {
+      if (command === "start") {
+        error = await stopAfterResultChannelFailure(input, error);
+      }
+      throw error;
+    }
+    return Boolean(resultChannel?.published);
   } catch (error) {
-    const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : 15;
-    const code = typeof error?.code === "string" && error.code.startsWith("LIFECYCLE_")
-      ? error.code
-      : "LIFECYCLE_INTERNAL_ERROR";
-    process.stdout.write([
+    let reportedError = error;
+    const failureOutput = () => [
       "INTRANET_LIFECYCLE=FAIL",
       `COMMAND=${command}`,
-      ...(error?.scope ? [`SCOPE=${error.scope}`] : []),
-      ...(typeof error?.ready === "boolean" ? [`READY=${String(error.ready)}`] : []),
-      `CODE=${code}`,
+      ...(reportedError?.scope ? [`SCOPE=${reportedError.scope}`] : []),
+      ...(typeof reportedError?.ready === "boolean"
+        ? [`READY=${String(reportedError.ready)}`]
+        : []),
+      `CODE=${typeof reportedError?.code === "string" && reportedError.code.startsWith("LIFECYCLE_")
+        ? reportedError.code
+        : "LIFECYCLE_INTERNAL_ERROR"}`,
       "",
-    ].join("\n"));
+    ].join("\n");
+    try {
+      await writeLifecycleOutput(failureOutput(), resultChannel);
+    } catch (writeError) {
+      if (command === "start" && input) {
+        reportedError = await stopAfterResultChannelFailure(input, writeError);
+      } else {
+        reportedError = writeError;
+      }
+      await discardStartResultChannel(resultChannel);
+      resultChannel = null;
+      process.stdout.write(failureOutput());
+    }
+    const exitCode = Number.isInteger(reportedError?.exitCode) ? reportedError.exitCode : 15;
     process.exitCode = exitCode;
+    return Boolean(resultChannel?.published);
+  }
+}
+
+async function openStartResultChannel(command) {
+  const resultPathValue = process.env.INTRANET_LIFECYCLE_START_RESULT_PATH;
+  if (command !== "start" || !resultPathValue) return null;
+  const resultPath = path.resolve(resultPathValue);
+  const tempRoot = path.resolve(os.tmpdir());
+  const expectedName = /^AIAutoTest-start-[a-f0-9]{32}\.out$/u;
+  if (
+    !path.isAbsolute(resultPathValue)
+    || resultPathValue.startsWith("\\\\")
+    || !pathsEqual(path.dirname(resultPath), tempRoot)
+    || !expectedName.test(path.basename(resultPath))
+    || !pathsEqual(await realpath(tempRoot), tempRoot)
+  ) {
+    throw lifecycleError(15, "LIFECYCLE_START_RESULT_CHANNEL_INVALID", "The start result channel is invalid.");
+  }
+  let handle = null;
+  try {
+    handle = await open(resultPath, "wx", 0o600);
+    const stats = await handle.stat();
+    if (!stats.isFile() || stats.nlink !== 1 || !pathsEqual(await realpath(resultPath), resultPath)) {
+      throw new Error("unsafe result channel identity");
+    }
+    return { path: resultPath, handle, published: false, discarded: false };
+  } catch (cause) {
+    if (handle) await handle.close().catch(() => {});
+    if (handle) await rm(resultPath, { force: true }).catch(() => {});
+    throw lifecycleError(15, "LIFECYCLE_START_RESULT_CHANNEL_INVALID", "The start result channel is unavailable or unsafe.", cause);
+  }
+}
+
+async function writeLifecycleOutput(source, resultChannel) {
+  if (!resultChannel || resultChannel.discarded) {
+    process.stdout.write(source);
+    return;
+  }
+  try {
+    await resultChannel.handle.writeFile(source, { encoding: "utf8" });
+    await resultChannel.handle.sync();
+    await resultChannel.handle.close();
+    resultChannel.handle = null;
+    resultChannel.published = true;
+  } catch (cause) {
+    await discardStartResultChannel(resultChannel);
+    throw lifecycleError(15, "LIFECYCLE_START_RESULT_CHANNEL_WRITE_FAILED", "The start result channel could not be published.", cause);
+  }
+}
+
+async function discardStartResultChannel(resultChannel) {
+  if (!resultChannel || resultChannel.discarded || resultChannel.published) return;
+  resultChannel.discarded = true;
+  if (resultChannel.handle) {
+    await resultChannel.handle.close().catch(() => {});
+    resultChannel.handle = null;
+  }
+  await rm(resultChannel.path, { force: true }).catch(() => {});
+}
+
+async function stopAfterResultChannelFailure(input, error) {
+  try {
+    await stopInstallation({ installRoot: input.installRoot });
+    return error;
+  } catch (cause) {
+    return lifecycleError(
+      14,
+      "LIFECYCLE_START_RESULT_CHANNEL_RECOVERY_REQUIRED",
+      "The service started but the result channel requires recovery.",
+      cause,
+    );
   }
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath && pathsEqual(invokedPath, fileURLToPath(import.meta.url))) {
-  await main();
+  const internalResultPublished = await main();
+  if (internalResultPublished) process.exit(process.exitCode ?? 0);
 }

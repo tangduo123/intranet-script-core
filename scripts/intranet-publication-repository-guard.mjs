@@ -2,15 +2,25 @@
 
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const withdrawnHostName = ["co", "dex"].join("");
 const withdrawnTrackerName = ["ji", "ra"].join("");
 const withdrawnQueryName = ["j", "ql"].join("");
 const withdrawnVendorName = ["at", "lassian"].join("");
 
-const POLICY = Object.freeze({
-  expectedCommitCount: 1,
-  expectedTag: "intranet-script-core-0.1.0-rc.4",
+export const PRODUCTION_FROZEN_RC4 = Object.freeze({
+  commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
+  tagObject: "d26e41a66313ccaba65b011a650597fb1fcb9e38",
+  tree: "e63a7c39e68c4fa42c1f7358873b0097c5eb299d",
+});
+
+const BASE_POLICY = Object.freeze({
+  expectedCommitCount: 2,
+  expectedTags: Object.freeze([
+    "intranet-script-core-0.1.0-rc.4",
+    "intranet-script-core-0.1.0-rc.5",
+  ]),
   forbiddenAncestors: Object.freeze(["83dd080d70fec5dc66fb12921a5c1ee40ba252ec"]),
   allowedRootEntries: Object.freeze([
     ".gitattributes",
@@ -71,114 +81,226 @@ function git(root, args, allowedStatuses = [0]) {
   return execution;
 }
 
-const root = path.resolve(optionValue("--root") || process.cwd());
-const head = git(root, ["rev-parse", "--verify", "HEAD"]).stdout.trim();
-const commitCount = Number(git(root, ["rev-list", "--count", "HEAD"]).stdout.trim());
-const headAndParents = git(root, ["rev-list", "--parents", "--max-count=1", "HEAD"])
-  .stdout.trim()
-  .split(/\s+/u);
-const headHasParent = headAndParents.length > 1;
-const forbiddenAncestors = POLICY.forbiddenAncestors.filter((ancestor) => {
-  const object = git(root, ["cat-file", "-e", `${ancestor}^{commit}`], [0, 128]);
-  return object.status === 0 && git(root, ["merge-base", "--is-ancestor", ancestor, "HEAD"], [0, 1]).status === 0;
-});
-const rootEntries = git(root, ["ls-tree", "--name-only", "-z", "HEAD"])
-  .stdout.split("\0")
-  .filter(Boolean)
-  .sort();
-const trackedPaths = git(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"])
-  .stdout.split("\0")
-  .filter(Boolean)
-  .sort();
-const tags = git(root, [
-  "for-each-ref",
-  "--format=%(refname:short)%00%(objecttype)%00%(objectname)",
-  "refs/tags",
-]).stdout
-  .split(/\r?\n/u)
-  .filter(Boolean)
-  .map((record) => {
-    const [name, objectType, objectId] = record.split("\0");
-    return { name, objectType, objectId };
-  })
-  .sort((left, right) => left.name.localeCompare(right.name, "en"));
-
-const violations = [];
-if (commitCount !== POLICY.expectedCommitCount) {
-  violations.push({
-    code: "HISTORY_COMMIT_COUNT_NOT_ONE",
-    expected: POLICY.expectedCommitCount,
-    actual: commitCount,
+function inspectRepository(root, policy) {
+  const head = git(root, ["rev-parse", "--verify", "HEAD"]).stdout.trim();
+  const commitCount = Number(git(root, ["rev-list", "--count", "HEAD"]).stdout.trim());
+  const headAndParents = git(root, ["rev-list", "--parents", "--max-count=1", "HEAD"])
+    .stdout.trim()
+    .split(/\s+/u);
+  const headParents = headAndParents.slice(1);
+  const rootCommits = git(root, ["rev-list", "--max-parents=0", "HEAD"])
+    .stdout.split(/\r?\n/u)
+    .filter(Boolean)
+    .sort();
+  const rootCommit = rootCommits.length === 1 ? rootCommits[0] : "";
+  const rootTree = rootCommit
+    ? git(root, ["rev-parse", `${rootCommit}^{tree}`]).stdout.trim()
+    : "";
+  const forbiddenAncestors = policy.forbiddenAncestors.filter((ancestor) => {
+    const object = git(root, ["cat-file", "-e", `${ancestor}^{commit}`], [0, 128]);
+    return object.status === 0
+      && git(root, ["merge-base", "--is-ancestor", ancestor, "HEAD"], [0, 1]).status === 0;
   });
-}
-if (headHasParent) {
-  violations.push({ code: "HEAD_HAS_PARENT", head, parentCount: headAndParents.length - 1 });
-}
-for (const ancestor of forbiddenAncestors) {
-  violations.push({ code: "FORBIDDEN_ANCESTOR", ancestor });
-}
-if (violations.length === 0) {
-  for (const entry of rootEntries.filter((item) => POLICY.forbiddenRootEntries.includes(item))) {
-    violations.push({ code: "FORBIDDEN_ROOT_ENTRY", path: entry });
-  }
-}
-if (violations.length === 0) {
-  if (tags.length !== 1 || tags[0]?.name !== POLICY.expectedTag) {
-    violations.push({ code: "TAG_SET_MISMATCH", expected: POLICY.expectedTag });
-  } else if (tags[0].objectType !== "tag") {
-    violations.push({ code: "TAG_NOT_ANNOTATED", tag: POLICY.expectedTag });
-  } else {
-    const tagCommit = git(root, ["rev-parse", `${POLICY.expectedTag}^{commit}`]).stdout.trim();
-    if (tagCommit !== head) {
-      violations.push({
-        code: "TAG_COMMIT_MISMATCH",
-        tag: POLICY.expectedTag,
-        expected: head,
-        actual: tagCommit,
-      });
-    }
-  }
-}
-if (violations.length === 0) {
-  for (const entry of rootEntries.filter((item) => !POLICY.allowedRootEntries.includes(item))) {
-    violations.push({ code: "UNDECLARED_ROOT_ENTRY", path: entry });
-  }
-}
-if (violations.length === 0) {
-  for (const trackedPath of trackedPaths) {
-    const normalizedPath = trackedPath.normalize("NFKC").toLowerCase();
-    if (POLICY.forbiddenNamedPathRule.fragments.some((fragment) => normalizedPath.includes(fragment))) {
-      violations.push({
-        code: "FORBIDDEN_NAMED_PATH",
-        path: trackedPath,
-        rule: POLICY.forbiddenNamedPathRule.id,
-      });
-    }
-  }
-}
+  const rootEntries = git(root, ["ls-tree", "--name-only", "-z", "HEAD"])
+    .stdout.split("\0")
+    .filter(Boolean)
+    .sort();
+  const trackedPaths = git(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+    .stdout.split("\0")
+    .filter(Boolean)
+    .sort();
+  const tags = git(root, [
+    "for-each-ref",
+    "--format=%(refname:short)%00%(objecttype)%00%(objectname)",
+    "refs/tags",
+  ]).stdout
+    .split(/\r?\n/u)
+    .filter(Boolean)
+    .map((record) => {
+      const [name, objectType, objectId] = record.split("\0");
+      return { name, objectType, objectId };
+    })
+    .sort((left, right) => left.name.localeCompare(right.name, "en"));
 
-const report = {
-  schemaVersion: 1,
-  guard: "intranet-publication-repository",
-  ok: violations.length === 0,
-  repository: {
+  return {
     root,
     head,
     commitCount,
-    headHasParent,
+    headHasParent: headParents.length > 0,
+    headParents,
+    rootCommits,
+    rootCommit,
+    rootTree,
     forbiddenAncestors,
     rootEntries,
-    trackedPathCount: trackedPaths.length,
+    trackedPaths,
     tags,
-  },
-  policy: {
-    expectedTag: POLICY.expectedTag,
-    allowedRootEntries: POLICY.allowedRootEntries,
-    forbiddenRootEntries: POLICY.forbiddenRootEntries,
-    forbiddenNamedPathRule: POLICY.forbiddenNamedPathRule,
-  },
-  violations,
-};
+  };
+}
 
-process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-process.exitCode = report.ok ? 0 : 1;
+function validateRepository(repository, policy) {
+  const violations = [];
+  if (repository.commitCount !== policy.expectedCommitCount) {
+    violations.push({
+      code: "HISTORY_COMMIT_COUNT_MISMATCH",
+      expected: policy.expectedCommitCount,
+      actual: repository.commitCount,
+    });
+  }
+  if (repository.rootCommits.length !== 1) {
+    violations.push({
+      code: "ROOT_COMMIT_COUNT_MISMATCH",
+      expected: 1,
+      actual: repository.rootCommits.length,
+    });
+  }
+  if (repository.headParents.length !== 1) {
+    violations.push({
+      code: "HEAD_PARENT_COUNT_MISMATCH",
+      expected: 1,
+      actual: repository.headParents.length,
+    });
+  }
+  for (const ancestor of repository.forbiddenAncestors) {
+    violations.push({ code: "FORBIDDEN_ANCESTOR", ancestor });
+  }
+
+  if (violations.length === 0) {
+    if (repository.rootCommit !== policy.frozenRc4.commit) {
+      violations.push({
+        code: "RC4_COMMIT_MISMATCH",
+        expected: policy.frozenRc4.commit,
+        actual: repository.rootCommit,
+      });
+    }
+    if (repository.rootTree !== policy.frozenRc4.tree) {
+      violations.push({
+        code: "RC4_TREE_MISMATCH",
+        expected: policy.frozenRc4.tree,
+        actual: repository.rootTree,
+      });
+    }
+    if (repository.headParents[0] !== policy.frozenRc4.commit) {
+      violations.push({
+        code: "RC5_PARENT_COMMIT_MISMATCH",
+        expected: policy.frozenRc4.commit,
+        actual: repository.headParents[0],
+      });
+    }
+  }
+
+  if (violations.length === 0) {
+    const actualTagNames = repository.tags.map(({ name }) => name);
+    if (
+      actualTagNames.length !== policy.expectedTags.length
+      || actualTagNames.some((name, index) => name !== policy.expectedTags[index])
+    ) {
+      violations.push({
+        code: "TAG_SET_MISMATCH",
+        expected: policy.expectedTags,
+        actual: actualTagNames,
+      });
+    } else {
+      for (const tag of repository.tags) {
+        if (tag.objectType !== "tag") {
+          violations.push({ code: "TAG_NOT_ANNOTATED", tag: tag.name });
+        }
+      }
+      const rc4Tag = repository.tags.find(({ name }) => name === policy.expectedTags[0]);
+      const rc5Tag = repository.tags.find(({ name }) => name === policy.expectedTags[1]);
+      if (rc4Tag.objectType === "tag" && rc4Tag.objectId !== policy.frozenRc4.tagObject) {
+        violations.push({
+          code: "RC4_TAG_OBJECT_MISMATCH",
+          tag: rc4Tag.name,
+          expected: policy.frozenRc4.tagObject,
+          actual: rc4Tag.objectId,
+        });
+      }
+      const rc4Target = git(repository.root, ["rev-parse", `${rc4Tag.name}^{commit}`]).stdout.trim();
+      if (rc4Target !== policy.frozenRc4.commit) {
+        violations.push({
+          code: "TAG_COMMIT_MISMATCH",
+          tag: rc4Tag.name,
+          expected: policy.frozenRc4.commit,
+          actual: rc4Target,
+        });
+      }
+      const rc5Target = git(repository.root, ["rev-parse", `${rc5Tag.name}^{commit}`]).stdout.trim();
+      if (rc5Target !== repository.head) {
+        violations.push({
+          code: "TAG_COMMIT_MISMATCH",
+          tag: rc5Tag.name,
+          expected: repository.head,
+          actual: rc5Target,
+        });
+      }
+    }
+  }
+
+  if (violations.length === 0) {
+    for (const entry of repository.rootEntries.filter((item) => policy.forbiddenRootEntries.includes(item))) {
+      violations.push({ code: "FORBIDDEN_ROOT_ENTRY", path: entry });
+    }
+  }
+  if (violations.length === 0) {
+    for (const entry of repository.rootEntries.filter((item) => !policy.allowedRootEntries.includes(item))) {
+      violations.push({ code: "UNDECLARED_ROOT_ENTRY", path: entry });
+    }
+  }
+  if (violations.length === 0) {
+    for (const trackedPath of repository.trackedPaths) {
+      const normalizedPath = trackedPath.normalize("NFKC").toLowerCase();
+      if (policy.forbiddenNamedPathRule.fragments.some((fragment) => normalizedPath.includes(fragment))) {
+        violations.push({
+          code: "FORBIDDEN_NAMED_PATH",
+          path: trackedPath,
+          rule: policy.forbiddenNamedPathRule.id,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
+export function guardRepository(repositoryRoot, { frozenRc4 = PRODUCTION_FROZEN_RC4 } = {}) {
+  const root = path.resolve(repositoryRoot);
+  const policy = { ...BASE_POLICY, frozenRc4 };
+  const repository = inspectRepository(root, policy);
+  const violations = validateRepository(repository, policy);
+  return {
+    schemaVersion: 1,
+    guard: "intranet-publication-repository",
+    ok: violations.length === 0,
+    repository: {
+      root: repository.root,
+      head: repository.head,
+      commitCount: repository.commitCount,
+      headHasParent: repository.headHasParent,
+      headParents: repository.headParents,
+      rootCommits: repository.rootCommits,
+      rootCommit: repository.rootCommit,
+      rootTree: repository.rootTree,
+      forbiddenAncestors: repository.forbiddenAncestors,
+      rootEntries: repository.rootEntries,
+      trackedPathCount: repository.trackedPaths.length,
+      tags: repository.tags,
+    },
+    policy: {
+      expectedCommitCount: policy.expectedCommitCount,
+      expectedTags: policy.expectedTags,
+      frozenRc4: policy.frozenRc4,
+      allowedRootEntries: policy.allowedRootEntries,
+      forbiddenRootEntries: policy.forbiddenRootEntries,
+      forbiddenNamedPathRule: policy.forbiddenNamedPathRule,
+    },
+    violations,
+  };
+}
+
+const isDirectExecution = process.argv[1]
+  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectExecution) {
+  const report = guardRepository(optionValue("--root") || process.cwd());
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.exitCode = report.ok ? 0 : 1;
+}

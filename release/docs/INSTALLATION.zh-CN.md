@@ -53,11 +53,21 @@ current pointer；中途失败不得留下可被误认成当前版本的半安�
 
 ## 安装后顺序
 
-1. 运行 `verify`，复核 current pointer 与完整 payload；
-2. 从 `config/intranet-runtime.example.json` 生成独立配置文件；
-3. 运行 `configure`；
-4. 运行 model-off 的 `doctor -Scope Platform`；
-5. 再运行 `start`。
+普通客户不要先复制 runtime 示例并猜测 Generation 引用。按
+[用户操作指南](USER-GUIDE.zh-CN.md) 的唯一完整顺序继续：
+
+1. 校验 OpenCode 1.18.9，并用 `opencode auth list`、`opencode models <provider>` 发现候选；
+2. 根据 SUT URL 明确选择 `neutral-loopback` 或 `reviewed-intranet`，运行 model-off 的
+   `generation-init`，让产品生成 runtime config、endpoint policy 和审核计划；reviewed 模式
+   还会生成绑定实际 bytes 摘要的 canonical target network policy；
+3. 由客户明确注入真实 URL 等环境引用，人工审核 policy/plan 后执行本地
+   `generation-seal`、`generation-verify`；真实 URL 不写入 artifact；
+4. 使用返回的 runtime config 执行 `configure`；
+5. 运行 model-off 的 `doctor -Scope Platform`、`verify` 与 `start`；
+6. 只有客户在 UI 明确触发 Generation 预检时，才可能第一次调用 OpenCode/模型。
+
+控制服务始终只绑定 loopback；SUT target 同时支持 `neutral-loopback` 与组织批准的
+`reviewed-intranet`。前者不要求 target network policy，后者使用自动生成并受审的 policy。
 
 完整命令见 [配置](CONFIGURATION.zh-CN.md) 与 [日常运维](OPERATIONS.zh-CN.md)。
 

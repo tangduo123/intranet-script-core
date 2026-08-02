@@ -27,7 +27,15 @@ param(
 
     [string]$ConfirmReviewDigest,
 
-    [string]$ProfileFile
+    [string]$ProfileFile,
+
+    [string]$Provider,
+
+    [string]$Model,
+
+    [string]$ProjectId,
+
+    [string]$TargetClass
 )
 
 Set-StrictMode -Version 2.0
@@ -231,13 +239,130 @@ function Close-BundleLeases {
     }
 }
 
+function ConvertTo-NativeArgument {
+    param([AllowEmptyString()][string]$Value)
+
+    if ($null -eq $Value -or $Value.Length -eq 0) {
+        return '""'
+    }
+    if ($Value -notmatch '[\s"]') {
+        return $Value
+    }
+    $builder = New-Object Text.StringBuilder
+    $null = $builder.Append([char]34)
+    $backslashes = 0
+    for ($index = 0; $index -lt $Value.Length; $index++) {
+        $character = $Value[$index]
+        if ($character -eq [char]92) {
+            $backslashes++
+            continue
+        }
+        if ($character -eq [char]34) {
+            if ($backslashes -gt 0) {
+                $null = $builder.Append([char]92, 2 * $backslashes)
+            }
+            $null = $builder.Append([char]92)
+            $null = $builder.Append([char]34)
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) {
+            $null = $builder.Append([char]92, $backslashes)
+            $backslashes = 0
+        }
+        $null = $builder.Append($character)
+    }
+    if ($backslashes -gt 0) {
+        $null = $builder.Append([char]92, 2 * $backslashes)
+    }
+    $null = $builder.Append([char]34)
+    return $builder.ToString()
+}
+
+function Invoke-StartResultRecovery {
+    param(
+        [string]$RuntimeNode,
+        [string]$LifecycleCli,
+        [string]$InstallationRoot
+    )
+
+    try {
+        $recoveryArguments = @(
+            $LifecycleCli,
+            "stop",
+            "--install-root",
+            $InstallationRoot
+        )
+        $recoveryOutput = @(& $RuntimeNode @recoveryArguments 2>&1)
+        $recoveryExitCode = $LASTEXITCODE
+        $recoveryText = [string]::Join("`n", @($recoveryOutput | ForEach-Object {
+            [string]$_
+        }))
+        $statePath = [IO.Path]::GetFullPath((Join-Path -Path $InstallationRoot -ChildPath "lifecycle-state.json"))
+        return $recoveryExitCode -eq 0 -and
+            $recoveryText -match '(?m)^INTRANET_LIFECYCLE=(PASS|NOOP)$' -and
+            $recoveryText -match '(?m)^COMMAND=stop$' -and
+            $recoveryText -notmatch '(?m)^CODE=' -and
+            -not (Test-Path -LiteralPath $statePath)
+    } catch {
+        return $false
+    }
+}
+
+function Test-StartLifecycleResultProtocol {
+    param(
+        [AllowEmptyString()][string]$Text,
+        [int]$ChildExitCode
+    )
+
+    if ([string]::IsNullOrEmpty($Text) -or
+        -not $Text.EndsWith("`n", [StringComparison]::Ordinal) -or
+        $Text.Contains("`r")) {
+        return $false
+    }
+    $body = $Text.Substring(0, $Text.Length - 1)
+    if ([string]::IsNullOrEmpty($body)) {
+        return $false
+    }
+    $lines = @($body.Split([char]10))
+    if (@($lines | Where-Object { [string]::IsNullOrEmpty($_) }).Count -ne 0) {
+        return $false
+    }
+
+    if ($lines[0] -ceq "INTRANET_LIFECYCLE=PASS" -or
+        $lines[0] -ceq "INTRANET_LIFECYCLE=NOOP") {
+        if ($ChildExitCode -ne 0 -or
+            $lines.Count -ne 5 -or
+            $lines[1] -cne "COMMAND=start" -or
+            $lines[2] -cnotmatch '^RELEASE_DIGEST=[a-fA-F0-9]{64}$' -or
+            $lines[3] -cnotmatch '^PID=[1-9][0-9]*$' -or
+            $lines[4] -cnotmatch '^PORT=[1-9][0-9]*$') {
+            return $false
+        }
+        [long]$startPid = 0
+        [int]$startPort = 0
+        return [long]::TryParse($lines[3].Substring(4), [ref]$startPid) -and
+            $startPid -gt 0 -and
+            [int]::TryParse($lines[4].Substring(5), [ref]$startPort) -and
+            $startPort -ge 1 -and
+            $startPort -le 65535
+    }
+
+    $supportedFailureExitCodes = @(2, 10, 11, 12, 13, 14, 15)
+    return $lines.Count -eq 3 -and
+        $lines[0] -ceq "INTRANET_LIFECYCLE=FAIL" -and
+        $lines[1] -ceq "COMMAND=start" -and
+        $lines[2] -cmatch '^CODE=LIFECYCLE_[A-Z0-9]+(?:_[A-Z0-9]+)*$' -and
+        $supportedFailureExitCodes -contains $ChildExitCode
+}
+
 $selectedCommand = if ([string]::IsNullOrWhiteSpace($Command)) {
     "unknown"
 } else {
     $Command.ToLowerInvariant()
 }
 
-if (@("install", "configure", "doctor", "verify", "start", "stop", "backup", "restore", "rollback", "generation-plan", "generation-seal", "generation-verify") -notcontains $selectedCommand) {
+if (@("install", "configure", "doctor", "verify", "start", "stop", "backup", "restore", "rollback", "generation-init", "generation-plan", "generation-seal", "generation-verify") -notcontains $selectedCommand) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_COMMAND_INVALID"
 }
 
@@ -301,11 +426,11 @@ if ($selectedCommand -eq "generation-plan" -and [string]::IsNullOrWhiteSpace($In
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
-if (@("generation-plan", "generation-seal") -notcontains $selectedCommand -and -not [string]::IsNullOrWhiteSpace($OutputRoot)) {
+if (@("generation-init", "generation-plan", "generation-seal") -notcontains $selectedCommand -and -not [string]::IsNullOrWhiteSpace($OutputRoot)) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
-if (@("generation-plan", "generation-seal") -contains $selectedCommand -and [string]::IsNullOrWhiteSpace($OutputRoot)) {
+if (@("generation-init", "generation-plan", "generation-seal") -contains $selectedCommand -and [string]::IsNullOrWhiteSpace($OutputRoot)) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
@@ -324,6 +449,22 @@ if ($selectedCommand -ne "generation-verify" -and -not [string]::IsNullOrWhiteSp
 }
 
 if ($selectedCommand -eq "generation-verify" -and [string]::IsNullOrWhiteSpace($ProfileFile)) {
+    Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
+}
+
+if ($selectedCommand -ne "generation-init" -and (
+    -not [string]::IsNullOrWhiteSpace($Provider) -or
+    -not [string]::IsNullOrWhiteSpace($Model) -or
+    -not [string]::IsNullOrWhiteSpace($ProjectId) -or
+    -not [string]::IsNullOrWhiteSpace($TargetClass))) {
+    Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
+}
+
+if ($selectedCommand -eq "generation-init" -and (
+    [string]::IsNullOrWhiteSpace($Provider) -or
+    [string]::IsNullOrWhiteSpace($Model) -or
+    [string]::IsNullOrWhiteSpace($ProjectId) -or
+    [string]::IsNullOrWhiteSpace($TargetClass))) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
@@ -428,6 +569,15 @@ if ($selectedCommand -eq "rollback") {
 if ($selectedCommand -eq "generation-plan") {
     $cliArguments += @("--input-file", $InputFile, "--output-root", $OutputRoot)
 }
+if ($selectedCommand -eq "generation-init") {
+    $cliArguments += @(
+        "--output-root", $OutputRoot,
+        "--provider", $Provider,
+        "--model", $Model,
+        "--project-id", $ProjectId,
+        "--target-class", $TargetClass
+    )
+}
 if ($selectedCommand -eq "generation-seal") {
     $cliArguments += @(
         "--plan-file", $PlanFile,
@@ -439,10 +589,95 @@ if ($selectedCommand -eq "generation-verify") {
     $cliArguments += @("--profile-file", $ProfileFile)
 }
 
+$startChildCreated = $false
 try {
-    & $runtimeNode @cliArguments
-    $childExitCode = $LASTEXITCODE
+    if ($selectedCommand -eq "start") {
+        $processArguments = (($cliArguments | ForEach-Object {
+            ConvertTo-NativeArgument ([string]$_)
+        }) -join " ")
+        $resultPath = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath (
+            "AIAutoTest-start-{0}.out" -f ([Guid]::NewGuid().ToString("N"))
+        )
+        $previousResultPath = [Environment]::GetEnvironmentVariable(
+            "INTRANET_LIFECYCLE_START_RESULT_PATH",
+            [EnvironmentVariableTarget]::Process
+        )
+        $nativeProcess = $null
+        $resultStream = $null
+        try {
+            [Environment]::SetEnvironmentVariable(
+                "INTRANET_LIFECYCLE_START_RESULT_PATH",
+                $resultPath,
+                [EnvironmentVariableTarget]::Process
+            )
+            $nativeProcess = Start-Process `
+                -FilePath $runtimeNode `
+                -ArgumentList $processArguments `
+                -WindowStyle Hidden `
+                -PassThru
+            $startChildCreated = $true
+            $nativeProcess.WaitForExit()
+            $childExitCode = [int]$nativeProcess.ExitCode
+            if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf) -or
+                ([IO.File]::GetAttributes($resultPath) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "lifecycle result channel is unavailable"
+            }
+            $resultStream = [IO.File]::Open(
+                $resultPath,
+                [IO.FileMode]::Open,
+                [IO.FileAccess]::Read,
+                [IO.FileShare]::Read
+            )
+            $identityBefore = [AIAutoTestBootstrapNative]::GetStableIdentity($resultStream.SafeFileHandle)
+            if ([AIAutoTestBootstrapNative]::GetLinkCount($resultStream.SafeFileHandle) -ne 1 -or
+                $resultStream.Length -lt 1 -or
+                $resultStream.Length -gt (64 * 1024)) {
+                throw "lifecycle result channel is unsafe"
+            }
+            $bytes = New-Object byte[] $resultStream.Length
+            $offset = 0
+            while ($offset -lt $bytes.Length) {
+                $count = $resultStream.Read($bytes, $offset, $bytes.Length - $offset)
+                if ($count -lt 1) {
+                    throw "short lifecycle result read"
+                }
+                $offset += $count
+            }
+            $identityAfter = [AIAutoTestBootstrapNative]::GetStableIdentity($resultStream.SafeFileHandle)
+            if ($identityBefore -cne $identityAfter) {
+                throw "unstable lifecycle result channel"
+            }
+            $encoding = New-Object Text.UTF8Encoding($false, $true)
+            $stdoutText = $encoding.GetString($bytes)
+            if (-not (Test-StartLifecycleResultProtocol $stdoutText $childExitCode)) {
+                throw "lifecycle result channel protocol is invalid"
+            }
+            [Console]::Out.Write($stdoutText)
+        } finally {
+            [Environment]::SetEnvironmentVariable(
+                "INTRANET_LIFECYCLE_START_RESULT_PATH",
+                $previousResultPath,
+                [EnvironmentVariableTarget]::Process
+            )
+            if ($null -ne $resultStream) {
+                $resultStream.Dispose()
+            }
+            if ($null -ne $nativeProcess) {
+                $nativeProcess.Dispose()
+            }
+            Remove-Item -LiteralPath $resultPath -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        & $runtimeNode @cliArguments
+        $childExitCode = $LASTEXITCODE
+    }
 } catch {
+    if ($selectedCommand -eq "start" -and $startChildCreated) {
+        $recoverySucceeded = Invoke-StartResultRecovery $runtimeNode $lifecycleCli $InstallRoot
+        if (-not $recoverySucceeded) {
+            Exit-LifecycleFailure 14 $selectedCommand "LIFECYCLE_START_RESULT_CHANNEL_RECOVERY_REQUIRED"
+        }
+    }
     Exit-LifecycleFailure 15 $selectedCommand "LIFECYCLE_INTERNAL_ERROR"
 } finally {
     Close-BundleLeases $bundleLeases

@@ -1,5 +1,10 @@
 # 配置
 
+普通客户请先完整执行[用户操作指南](USER-GUIDE.zh-CN.md)。该指南先用
+`generation-init` 形成 runtime config、endpoint policy 和审核计划，再注入环境引用、
+审核、seal，最后才运行 `configure`。本页是 schema 与失败关闭边界的参考，不是另一条
+需要客户自行补齐知识的安装路径。
+
 ## 配置模型
 
 运行配置 schema 固定为 `intranet-runtime-config.v1`。Release 中的
@@ -38,7 +43,8 @@
 `credentialRefs` 是当前 schema 中承载其它受审环境引用名的排序集合；除真正的 credential
 引用外，也必须列出 Generation seal/runtime 使用且没有独立固定字段的 binding key、
 endpoint host、OpenCode auth content 等引用名。示例已列出随示例 sealed profile 必需的
-三个名称。更换 profile 时必须重新核对，
+三个名称；`generation-init -TargetClass reviewed-intranet` 返回的实际 runtime config 还会列出
+`INTRANET_TARGET_HOST_APPROVAL`。更换 profile 时必须重新核对，
 否则 start 虽可运行，Generation doctor 仍会失败关闭。
 
 `INTRANET_TARGET_BASE_URL` 是操作者面对的外部引用名；启动服务时生命周期桥接只把它的
@@ -50,8 +56,9 @@ release digest，不记录或回显解析后的值。
 
 ## 非交互配置
 
-先复制模板为一个由操作者管理、位于 payload 与安装状态之外的
-`<RUNTIME_CONFIG_FILE>`，只调整允许的符号引用名。服务必须处于 stopped 状态，然后运行：
+普通首次流程使用 `generation-init` 返回的 `RUNTIME_CONFIG_PATH`，不复制示例后猜测 profile
+或引用。服务必须处于 stopped 状态，并已完成审核、`generation-seal` 与
+`generation-verify`，然后运行：
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" configure -InstallRoot "<INSTALL_ROOT>" -ConfigFile "<RUNTIME_CONFIG_FILE>"
@@ -81,32 +88,71 @@ OpenCode 兼容版本只以
 只以 `INTRANET_GENERATION_PROFILE_PATH` 指向的受审文件为准。Release 不替操作者选择
 provider/model，不创建认证，不安装或升级 OpenCode。
 
-Windows 上优先让 `OPENCODE_CLI_PATH` 指向原生 `opencode.exe`。受支持 npm 安装产生的
-标准 `opencode.cmd` 可在身份校验后解析到同包原生 executable；自定义、漂移或重定向的
-shim 会在启动 Generation 前失败关闭，不能改用 `shell=true` 绕过。
+Windows 上必须让 `OPENCODE_CLI_PATH` 指向 Node 可直接 spawn 的原生 `opencode.exe`。
+客户先运行 `opencode auth list` 和 `opencode models <provider>` 选择候选；两者不调用模型。
+受支持 npm 安装产生的标准 `opencode.cmd` 只用于定位同目录下
+`node_modules\opencode-ai\bin\opencode.exe`，并必须用 `Test-Path` 验证。不要把 `.ps1` 或
+`.cmd` shim 写入该引用，也不能改用 `shell=true` 绕过。
 
-`config/intranet-generation-profile.example.json` 只展示最终
-`intranet-generation-profile.v3` 结构，包含示例 ID、
-占位字段、全零 digest 和 receipt 引用，不能直接用于生产，也不得手工填写摘要。
-终端用户必须通过下面的确定性 onboarding 命令形成成品。
-
-先把 `intranet-generation-onboarding-input.v2` 模板
-`config/intranet-generation-onboarding.example.json` 复制到 payload、安装根和输出根
-之外的受控 `<ONBOARDING_INPUT_FILE>`，完成 provider/model、ID、target、credential、
-policy 和环境引用名的受审替换。普通 onboarding input 和 plan 不含 canary authority、
-canary runner 或公钥字段。尖括号或全零摘要占位会被拒绝。然后生成内容寻址审核计划：
+`config/intranet-generation-profile.example.json` 与
+`config/intranet-generation-onboarding.example.json` 都是故意不可直接使用的 schema
+说明材料；它们含占位 ID 或全零 digest。普通客户不得复制后自行补写。使用小而完整的
+公开接口，由产品派生这些内部字段：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-plan -InstallRoot "<INSTALL_ROOT>" -InputFile "<ONBOARDING_INPUT_FILE>" -OutputRoot "<ONBOARDING_PLAN_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-init -InstallRoot "<INSTALL_ROOT>" -OutputRoot "<OUTPUT_ROOT>" -Provider "<PROVIDER>" -Model "<PROVIDER/MODEL>" -ProjectId "<PROJECT_NAME>" -TargetClass "<neutral-loopback|reviewed-intranet>"
 ```
 
-成功时保留 `REVIEW_DIGEST` 与 `GENERATION_PLAN_PATH`。该命令只冻结当前已验证 release
-的 support manifest、seed bundle 和安全引用，不读取实际 endpoint/secret，不调用
-OpenCode、模型、网络或 OS canary。
+SUT URL 是 `localhost`、`127.0.0.1` 或 `::1` 时选 `neutral-loopback`；由组织批准的非
+loopback 内网 DNS 名或私有地址选 `reviewed-intranet`。控制服务在两种情况下都只绑定
+loopback；被测 target 则支持上述两种受控类别。公网 SUT 不在当前自助边界。
 
-部署审核人逐字段检查计划后，把 target base URL、binding MAC key、model endpoint host、
-OpenCode auth content，以及按计划需要的 gateway、proxy、CA 路径放入受控进程环境；
-禁止通过 argv 传值。随后显式确认审核摘要并 seal：
+成功必须返回 `ONBOARDING_INPUT_PATH`、`RUNTIME_CONFIG_PATH`、
+`MODEL_ENDPOINT_POLICY_PATH`、`MODEL_ENDPOINT_POLICY_SHA256`、`GENERATION_PLAN_PATH`、
+`REVIEW_DIGEST`、`REQUIRED_ENVIRONMENT_REFERENCES` 和
+`OS_VERIFICATION_EXECUTED=false`。该命令只冻结当前已验证 release 的 support manifest、
+seed bundle、安全引用与本地 policy；不读取认证文件或实际 endpoint/secret，不调用
+OpenCode、模型、网络或 OS canary。
+选择 `reviewed-intranet` 时还必须返回 `NETWORK_POLICY_PATH` 与
+`NETWORK_POLICY_SHA256`；产品生成 canonical policy、内部 ID 和绑定实际 bytes 的 digest。
+选择 `neutral-loopback` 时这两项不存在，也不构成前置条件。
+`generation-init` 先在同卷私有 staging 中形成并验证完整 inventory，最后一次原子发布；
+发布前失败不会在最终 `OUTPUT_ROOT` 留半套文档，移除故障原因后可用同一命令安全重试。
+
+客户必须先明确选择 provider 和由 `opencode auth list` 显示的 auth.json 路径，再只提取该
+provider 的 entry 到当前进程 `OPENCODE_AUTH_CONTENT`；产品不会自动查找或读取全局认证，
+也不得盲目传入整个多-provider 文件。另用 PowerShell 5.1 CSPRNG 生成不少于 32 字节的
+`INTRANET_BINDING_MAC_KEY`，不打印；新会话必须由组织 secret manager 重新注入同一个值，
+不能重新生成。真实 target URL 只通过 `INTRANET_TARGET_BASE_URL` 放入受控进程环境，
+不得写入 onboarding artifact、network policy、plan 或 argv。model endpoint hostname 及按
+计划需要的 gateway、proxy、CA 路径同样只放入受控进程环境。
+
+`reviewed-intranet` 还必须由部署审核人显式设置
+`INTRANET_TARGET_HOST_APPROVAL`，不能再用“DNS 名语法合法”冒充内网归属。只能二选一：
+
+```powershell
+# 只批准这一个精确 hostname
+$env:INTRANET_TARGET_HOST_APPROVAL = "exact:app.qa.corp.internal"
+
+# 或批准该 DNS suffix 本身及其点边界下的子域
+$env:INTRANET_TARGET_HOST_APPROVAL = "suffix:qa.corp.internal"
+```
+
+若 `INTRANET_TARGET_BASE_URL=https://app.qa.corp.internal`，上面两种规则都可匹配；
+`suffix:qa.corp.internal` 不会匹配 `evilqa.corp.internal`。suffix 必须是至少两段的 DNS 名，
+IP 地址只能用 `exact:<ip>`。比较时按小写 ASCII hostname 进行，不接受尾随点；产品不执行
+DNS 查询、反向解析或网络探测。该变量缺失、格式非法或与 URL hostname 不匹配都会在
+seal 前失败关闭。实际 hostname/suffix 与 URL 一样只存在于受控环境，不进入 policy、plan、
+profile、receipt 或 stdout。
+
+部署审核人核对 `MODEL_ENDPOINT_POLICY_SHA256`，逐字段检查 policy 与 plan，随后才把精确
+`REVIEW_DIGEST` 作为确认摘要运行 seal。`reviewed-intranet` 还必须核对
+`NETWORK_POLICY_PATH` 的实际文件摘要等于 `NETWORK_POLICY_SHA256`，并审阅其中的
+`baseUrlRef=INTRANET_TARGET_BASE_URL`、
+`hostnameApproval.reference=INTRANET_TARGET_HOST_APPROVAL`、两种 `acceptedForms`、
+`dnsResolution=not-performed`、
+`hostValidation=operator-approved-host-rule-at-seal-and-runtime` 与
+`hmac-sha256-at-seal`；`neutral-loopback` 无需 network policy 或 hostname approval：
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-seal -InstallRoot "<INSTALL_ROOT>" -PlanFile "<GENERATION_PLAN_PATH>" -ConfirmReviewDigest "<REVIEW_DIGEST>" -OutputRoot "<GENERATION_PROFILE_ROOT>"
@@ -125,8 +171,11 @@ declaration：
 - `childEnvironment=allowlist-contract-reviewed`；
 - `targetSecrets=out-of-band-contract-reviewed`。
 
-这些 declaration 是受审配置合同，不是 OS 强制事实。输出不含解析后的原值。最后在同一
-受控环境中执行纯本地复验：
+这些 declaration 是受审配置合同，不是 OS 强制事实。`reviewed-intranet` seal 会把 URL
+hostname 与显式 exact/suffix 规则比较，并在 `intranet-network-policy-receipt.v2` 中只记录
+`hostnameApprovalMode` 与 `hostnameApprovalMac`；URL、hostname 和 suffix 原值均不输出。
+完整 seal HMAC 同时绑定该 receipt 和 capability binding。最后在同一受控环境中执行纯本地
+复验：
 
 成品 `intranet-generation-profile.v3` 的
 `targetBinding.isolationContractAttestation` 与 `intranet-generation-onboarding-seal.v2`
@@ -140,9 +189,11 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 只有 `GENERATION_VERIFICATION_MODE=local-schema-digest-hmac-binding-anti-drift` 且
 `OS_VERIFICATION_EXECUTED=false` 的成功结果才是该命令的合同：它复验精确 seal inventory、
 schema、payload digest/HMAC、环境 capability binding、policy ref 与 anti-drift，并没有执行
-或替代 OS canary。把 `INTRANET_GENERATION_PROFILE_PATH` 指向上述成品 profile，并把其中
-每个必要环境引用及 auth content 引用纳入 runtime config。runtime 在 doctor 和每次生成前
-都重新验证邻接 seal、profile 与全部 receipt；松散手写 profile 不受支持。
+或替代 OS canary。把 `INTRANET_GENERATION_PROFILE_PATH` 指向上述成品 profile；
+`generation-init` 返回的 runtime config 已声明普通流程所需的固定环境引用。runtime 在
+doctor 和每次生成前都重新验证邻接 seal、profile、全部 receipt 以及当前 exact/suffix 规则；
+批准变量缺失或改变、URL hostname 漂移、receipt HMAC 漂移都会失败关闭。松散手写 profile
+不受支持。
 
 OS-enforced canary 保持独立外部门 `NOT_REQUESTED`：它不在普通 bundle 中，也不是普通
 Generation 的 prerequisite。普通 seal/verify 不调用它，普通 attestation 也不能支持任何

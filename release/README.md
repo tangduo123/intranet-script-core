@@ -1,9 +1,13 @@
-# intranet-script-core 0.1.0-rc.4（Windows prerelease）
+# intranet-script-core 0.1.0-rc.5（Windows prerelease）
 
 这是一个面向外部 OpenCode 1.18.9 宿主的 MVP1。核心仅限自动化脚本生成及其确定性生命周期。
 它是领域中立、Windows 原生、loopback 单用户的 Release candidate。
 它包含固定 Node.js、Playwright 与无头浏览器运行闭包，以及非交互生命周期脚本；
 它不包含 OpenCode 本体、认证材料、用户数据或环境实际值。
+
+这里的 loopback 指控制服务绑定：SUT target 另按实际 URL 选择 `neutral-loopback` 或
+`reviewed-intranet`。后者由 `generation-init` 自动生成受审 target network policy，实际
+URL 仍只在 seal 前通过环境注入，不进入发布或 onboarding 制品。
 
 OpenCode 仅是“操作者显式运行 Generation 预检”和“生成候选脚本”的外部前置依赖，
 `packaged=false`。安装、配置、平台诊断、校验、启动、停止、备份、恢复、程序回滚，
@@ -19,6 +23,14 @@ profile/receipt。操作者确认审核摘要并绑定声明的环境引用后�
 
 OS-enforced canary 是状态为 `NOT_REQUESTED` 的独立外部门，不在普通 Release bundle 中，
 也不是普通 Generation 的前置条件。
+
+## 客户第一入口
+
+[从公开 Release 链接到首次 Generation 的完整客户自助路径](docs/USER-GUIDE.zh-CN.md)
+是普通客户唯一需要从头到尾阅读的入口。它不会假设客户拥有额外提示词；下载、核验、
+安装、OpenCode 候选发现、`generation-init`、环境引用、人工审核、seal、configure、启动，
+以及第一次可能调用模型的 UI Generation 预检均按实际顺序给出。下面其它文档是专项参考，
+不能替代这条完整路径。
 
 ## 包内固定运行闭包
 
@@ -50,30 +62,23 @@ review status、payload 摘要和来源身份由 `release/dependency-manifest.js
 任何生命周期命令都不下载依赖。不要运行 `npm install` 或修改解包内容补缺件；
 缺失、额外、漂移、链接/reparse、路径逃逸或 legal material 不完整都必须失败关闭。
 
-## 最短 model-off 流程
+## Model-off 边界
 
-角括号内容是操作者提供的符号路径，不是包内默认值。
+完整客户顺序必须先完成 install 和 `generation-init`，再由客户显式注入环境引用、审核并
+本地 seal，之后才执行 configure、Platform doctor、verify 和 start。不要先拿示例 runtime
+config 猜测 Generation profile，也不要自行构造内部 ID 或 digest。上述步骤以及 stop、
+backup、restore、rollback 都是 model-off；只有 UI 中带警告的显式 Generation 预检和随后
+的候选生成可能调用 OpenCode/模型。
 
-```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -PayloadRoot "<PAYLOAD_ROOT>" -InstallRoot "<INSTALL_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" configure -InstallRoot "<INSTALL_ROOT>" -ConfigFile "<RUNTIME_CONFIG_FILE>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" doctor -InstallRoot "<INSTALL_ROOT>" -Scope Platform
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" verify -InstallRoot "<INSTALL_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
-```
+`neutral-loopback` 不要求 target network policy；`reviewed-intranet` 必须核对
+`NETWORK_POLICY_PATH` 的实际摘要与 `NETWORK_POLICY_SHA256`，再审阅 policy 和 plan。
 
-停止服务：
-
-```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
-```
-
-标准输出是 UTF-8 `KEY=VALUE` 记录；退出码 `0` 才是已校验成功或已校验 no-op。
+生命周期标准输出是 UTF-8 `KEY=VALUE` 记录；退出码 `0` 才是已校验成功或已校验 no-op。
 不要把 `READY=false`、`INTRANET_LIFECYCLE=FAIL` 或非零退出码包装成成功。
 
 ## 文档导航
 
-- [从下载到首次运行](docs/USER-GUIDE.zh-CN.md)
+- [从公开链接到首次 Generation](docs/USER-GUIDE.zh-CN.md)
 - [安装](docs/INSTALLATION.zh-CN.md)
 - [配置](docs/CONFIGURATION.zh-CN.md)
 - [日常运维](docs/OPERATIONS.zh-CN.md)

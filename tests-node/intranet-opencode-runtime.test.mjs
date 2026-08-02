@@ -415,6 +415,8 @@ test("reviewed intranet profile binds explicit model and browser transport witho
   assert.equal(Object.keys(prepared.runtime).includes("resolveExecutionTarget"), false);
   assert.deepEqual(new Set(prepared.runtime.resolvedSensitiveValues), new Set([
     "https://fixture.internal",
+    "exact:fixture.internal",
+    "fixture.internal",
     "model-gateway.fixture.internal",
     "https://model-gateway.fixture.internal/v1",
     "http://model-proxy.fixture.internal:8080",
@@ -482,8 +484,12 @@ test("reviewed network evidence accepts a canonical split-horizon enterprise FQD
       targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
       networkPolicyRef,
       baseUrl: "https://test.qa.company.com",
+      hostnameApproval: "suffix:qa.company.com",
     }),
-    envOverrides: { FIXTURE_BASE_URL: "https://test.qa.company.com" },
+    envOverrides: {
+      FIXTURE_BASE_URL: "https://test.qa.company.com",
+      FIXTURE_TARGET_HOST_APPROVAL: "suffix:qa.company.com",
+    },
   });
   assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
   assert.deepEqual(prepared.runtime.diagnosis.doctorReceipt.capabilityBinding.networkPolicy.ref, networkPolicyRef);
@@ -503,9 +509,37 @@ test("a public URL without reviewed network evidence is rejected", async (t) => 
       value.targetBinding.digest = digest(withoutDigest(value.targetBinding));
       return value;
     },
-    envOverrides: { FIXTURE_BASE_URL: "https://example.com" },
+    envOverrides: {
+      FIXTURE_BASE_URL: "https://example.com",
+      FIXTURE_TARGET_HOST_APPROVAL: "exact:example.com",
+    },
   });
   assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
+});
+
+test("a reviewed public FQDN with valid signed evidence still requires explicit operator hostname approval", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
+      temporaryRoot,
+      targetClass: "reviewed-intranet",
+      targetRef: { kind: "reviewed-target", id: "TARGET-000002" },
+      networkPolicyRef: { id: "NETWORK-POLICY-000001", digest: "8".repeat(64) },
+      baseUrl: "https://example.com",
+    }),
+    envOverrides: {
+      FIXTURE_BASE_URL: "https://example.com",
+      FIXTURE_TARGET_HOST_APPROVAL: "exact:example.com",
+    },
+    beforeRuntime({ env }) {
+      delete env.FIXTURE_TARGET_HOST_APPROVAL;
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_TARGET_HOST_APPROVAL_MISSING",
+  ]);
+  assert.deepEqual(prepared.harness.calls, []);
 });
 
 test("generation rehashes the reviewed enterprise CA before starting OpenCode", async (t) => {
@@ -2679,6 +2713,7 @@ async function prepareRuntime(t, {
     AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
     FIXTURE_BASE_URL: "http://127.0.0.1:4173",
     FIXTURE_MODEL_ENDPOINT_HOST: "model-gateway.fixture.internal",
+    FIXTURE_TARGET_HOST_APPROVAL: "exact:fixture.internal",
     INTRANET_BINDING_MAC_KEY: "fixture binding mac key with at least 32 bytes 0001",
     INTRANET_RELEASE_DIGEST: "a".repeat(64),
     OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret"}}',
@@ -2805,6 +2840,13 @@ async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot })
   const valueMac = (label, value) => value === null
     ? null
     : fixtureCapabilityValueMac(bindingKey, label, value);
+  const hostnameApproval = profile.targetBinding.targetClass === "reviewed-intranet"
+    ? fixtureHostnameApprovalBinding(
+      bindingKey,
+      referencedValue(profile.targetBinding.hostnameApprovalRef),
+      referencedValue(profile.targetBinding.baseUrlRef),
+    )
+    : null;
   const toolchain = structuredClone(supportedCombination);
   const controlDeclarations = {
     filesystemBoundary: "runtime-stage-contract-reviewed",
@@ -2847,6 +2889,7 @@ async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot })
     controlDeclarations,
     capabilityBindings: {
       baseUrlMac: valueMac("baseUrl", referencedValue(profile.targetBinding.baseUrlRef)),
+      hostnameApprovalMac: hostnameApproval?.valueMac ?? null,
       modelEndpointHostMac: valueMac(
         "modelEndpointHost",
         referencedValue(profile.targetBinding.modelTransport.endpointHostRef),
@@ -3300,6 +3343,9 @@ async function createFixtureProfileConfigurationV2({
   },
   browserTransport = { strategy: "direct", proxyRef: null },
   networkPolicyRef = null,
+  hostnameApprovalRef = targetClass === "reviewed-intranet"
+    ? "FIXTURE_TARGET_HOST_APPROVAL"
+    : null,
   credentialRef = { kind: "opencode-auth", id: "fixture-credential" },
   modelEndpointPolicyRef = { id: "ENDPOINT-POLICY-000001", digest: "9".repeat(64) },
   baseUrl = targetClass === "neutral-loopback"
@@ -3307,6 +3353,9 @@ async function createFixtureProfileConfigurationV2({
     : "https://fixture.internal",
   endpointHost = "model-gateway.fixture.internal",
   gatewayUrl = null,
+  hostnameApproval = targetClass === "reviewed-intranet"
+    ? `exact:${new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "")}`
+    : null,
 } = {}) {
   if (!temporaryRoot) throw new TypeError("temporaryRoot is required");
   const generationProfilePayload = {
@@ -3324,6 +3373,7 @@ async function createFixtureProfileConfigurationV2({
     targetClass,
     targetRef: structuredClone(targetRef),
     baseUrlRef,
+    hostnameApprovalRef,
     bindingMacKeyRef,
     credentialRef: structuredClone(credentialRef),
     seedBundle: structuredClone(seedBundle),
@@ -3388,8 +3438,9 @@ async function createFixtureProfileConfigurationV2({
   }
   let networkReceipt = null;
   if (targetClass === "reviewed-intranet") {
+    const approvalBinding = fixtureHostnameApprovalBinding(bindingKey, hostnameApproval, baseUrl);
     const networkReceiptPayload = {
-      schemaVersion: "intranet-network-policy-receipt.v1",
+      schemaVersion: "intranet-network-policy-receipt.v2",
       status: "operator-reviewed-contract",
       verificationScope: "local-structure-and-binding-only",
       generationProfileDigest: generationProfile.digest,
@@ -3402,6 +3453,8 @@ async function createFixtureProfileConfigurationV2({
         "baseUrl",
         baseUrl,
       ),
+      hostnameApprovalMode: approvalBinding.mode,
+      hostnameApprovalMac: approvalBinding.valueMac,
     };
     networkReceipt = await writeFixtureReceipt({
       receiptsDirectory,
@@ -3425,6 +3478,22 @@ async function createFixtureProfileConfigurationV2({
       ...targetBindingPayload,
       digest: digest(targetBindingPayload),
     },
+  };
+}
+
+function fixtureHostnameApprovalBinding(bindingKey, source, baseUrl) {
+  const separator = String(source || "").indexOf(":");
+  const form = separator < 0 ? "" : source.slice(0, separator);
+  const value = separator < 0 ? "" : source.slice(separator + 1).toLowerCase();
+  const hostname = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const matches = form === "exact"
+    ? hostname === value
+    : form === "suffix" && (hostname === value || hostname.endsWith(`.${value}`));
+  if (!matches) throw new TypeError("fixture hostname approval must match the fixture base URL");
+  const mode = form === "exact" ? "exact-hostname" : "dns-suffix";
+  return {
+    mode,
+    valueMac: fixtureCapabilityValueMac(bindingKey, "targetHostnameApproval", { mode, value }),
   };
 }
 

@@ -16,6 +16,12 @@ const sbomPath = fileURLToPath(
 const packageManifestPath = fileURLToPath(
   new URL("../release/package.json", import.meta.url),
 );
+const rootPackageManifestPath = fileURLToPath(
+  new URL("../package.json", import.meta.url),
+);
+const rootPackageLockPath = fileURLToPath(
+  new URL("../package-lock.json", import.meta.url),
+);
 const noticePath = fileURLToPath(
   new URL("../release/NOTICE", import.meta.url),
 );
@@ -31,21 +37,29 @@ const winlddNoticePath = fileURLToPath(
 const dependencyManifestPath = fileURLToPath(
   new URL("../release/dependency-manifest.json", import.meta.url),
 );
+const releaseNotesPath = fileURLToPath(
+  new URL("../RELEASE-NOTES.md", import.meta.url),
+);
 
 const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.4";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.5";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
 const EXPECTED_SBOM_CREATED = "2026-08-02T03:11:43Z";
 
-test("the distributable metadata declares one rc.4 product identity", async () => {
+test("the source and distributable metadata declare one rc.5 product identity", async () => {
+  const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
+  const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
   const dependencyManifest = JSON.parse(await readFile(dependencyManifestPath, "utf8"));
   const sbom = JSON.parse(await readFile(sbomPath, "utf8"));
   const product = sbom.packages.find(({ SPDXID }) => SPDXID === "SPDXRef-Package-Product");
 
+  assert.equal(rootPackageManifest.version, EXPECTED_PRODUCT_VERSION);
+  assert.equal(rootPackageLock.version, EXPECTED_PRODUCT_VERSION);
+  assert.equal(rootPackageLock.packages[""].version, EXPECTED_PRODUCT_VERSION);
   assert.equal(packageManifest.version, EXPECTED_PRODUCT_VERSION);
   assert.equal(dependencyManifest.product.version, EXPECTED_PRODUCT_VERSION);
   assert.equal(sbom.name, EXPECTED_RELEASE_NAME);
@@ -55,6 +69,31 @@ test("the distributable metadata declares one rc.4 product identity", async () =
     `urn:aiautotest:sbom:intranet-script-core:${EXPECTED_PRODUCT_VERSION}`,
   );
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
+});
+
+test("the rc.5 release notes state the implemented network-policy binding contract", async () => {
+  const releaseNotes = (await readFile(releaseNotesPath, "utf8")).replace(/\s+/gu, " ");
+
+  assert.doesNotMatch(
+    releaseNotes,
+    /later\s+(?:sealing|seal|verification|verify).{0,80}fail(?:s|ed)?\s+closed\s+on\s+policy\s+(?:file\s+)?drift/iu,
+  );
+  assert.doesNotMatch(
+    releaseNotes,
+    /(?:re-?read|monitor|watch)(?:s|ed|ing)?.{0,100}(?:external\s+)?policy\s+(?:path|file)/iu,
+  );
+  assert.doesNotMatch(
+    releaseNotes,
+    /(?:external\s+)?policy\s+(?:path|file).{0,100}(?:re-?read|monitor|watch)(?:s|ed|ing)?/iu,
+  );
+  assert.match(
+    releaseNotes,
+    /generation-init computes a SHA-256 digest from the actual bytes of the canonical policy it generates and commits that digest and reference into the reviewed plan\./u,
+  );
+  assert.match(
+    releaseNotes,
+    /Seal and runtime enforce the operator-approved hostname rule and fail closed on environment value\/HMAC, plan, profile, or reference drift\./u,
+  );
 });
 
 test("the product release declares Apache-2.0 and carries the exact license text", async () => {

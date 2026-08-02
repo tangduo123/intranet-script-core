@@ -24,6 +24,7 @@ const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u;
 const ENVIRONMENT_REFERENCE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/u;
 const RESERVED_ENVIRONMENT_REFERENCES = new Set([
   "BUN_OPTIONS", "COMSPEC", "LANG", "LC_ALL", "NODE_OPTIONS", "NODE_PATH", "NO_COLOR",
+  "INTRANET_LIFECYCLE_START_RESULT_PATH",
   "OPENCODE_GIT_BASH_PATH", "PATH", "PATHEXT", "PLAYWRIGHT_BROWSERS_PATH", "SYSTEMROOT",
   "TEMP", "TMP", "WINDIR",
 ]);
@@ -69,6 +70,354 @@ export class GenerationOnboardingError extends Error {
   }
 }
 
+export async function initializeGenerationOnboarding({
+  releaseRoot,
+  releaseDigest,
+  outputRoot,
+  provider,
+  model,
+  projectId,
+  targetClass,
+}) {
+  const verifiedReleaseRoot = await requireSecureDirectory(releaseRoot, {
+    code: "LIFECYCLE_GENERATION_RELEASE_INVALID",
+    label: "release root",
+  });
+  if (!SHA256_PATTERN.test(String(releaseDigest || ""))) {
+    throw onboardingError(12, "LIFECYCLE_GENERATION_RELEASE_INVALID", "The verified release digest is invalid.");
+  }
+  const selection = Object.freeze({
+    schemaVersion: "intranet-generation-init-selection.v1",
+    provider,
+    model,
+    projectId,
+    targetClass,
+  });
+  if (
+    !SAFE_IDENTIFIER_PATTERN.test(String(provider || ""))
+    || !MODEL_PATTERN.test(String(model || ""))
+    || !model.startsWith(`${provider}/`)
+    || !SAFE_IDENTIFIER_PATTERN.test(String(projectId || ""))
+    || !["neutral-loopback", "reviewed-intranet"].includes(targetClass)
+  ) {
+    throw onboardingError(2, "LIFECYCLE_GENERATION_INIT_INPUT_INVALID", "The Generation initialization choices are invalid.");
+  }
+  const selectionDigest = digest(selection);
+  const identifier = (prefix) => `${prefix}-${rawDigest(Buffer.from(`${prefix}:${selectionDigest}`, "utf8")).slice(0, 16)}`;
+  const profileId = identifier("profile");
+  const targetId = identifier("target");
+  const bindingId = identifier("binding");
+  const credentialId = identifier("opencode-auth");
+  const endpointPolicyId = identifier("model-endpoint-policy");
+  const networkPolicyId = identifier("network-policy");
+  const targetRef = Object.freeze({
+    kind: targetClass === "reviewed-intranet" ? "reviewed-intranet-target" : "neutral-target",
+    id: targetId,
+  });
+  const networkPolicyDocument = targetClass === "reviewed-intranet"
+    ? jsonDocument("target-network-policy.json", Object.freeze({
+      schemaVersion: "intranet-target-network-policy.v1",
+      id: networkPolicyId,
+      version: 1,
+      targetClass,
+      targetRef,
+      baseUrlRef: "INTRANET_TARGET_BASE_URL",
+      hostnameApproval: Object.freeze({
+        reference: "INTRANET_TARGET_HOST_APPROVAL",
+        acceptedForms: Object.freeze(["exact:<hostname>", "suffix:<dns-suffix>"]),
+        comparison: "lowercase-ascii-exact-or-label-boundary-suffix",
+        dnsResolution: "not-performed",
+        valueBinding: "hmac-sha256-at-seal",
+      }),
+      urlConstraints: Object.freeze({
+        allowedSchemes: Object.freeze(["http", "https"]),
+        userinfo: "forbidden",
+        query: "forbidden",
+        fragment: "forbidden",
+        hostValidation: "operator-approved-host-rule-at-seal-and-runtime",
+        valueBinding: "hmac-sha256-at-seal",
+      }),
+    }), { canonical: true })
+    : null;
+  const endpointPolicy = Object.freeze({
+    schemaVersion: "intranet-model-endpoint-policy.v1",
+    id: endpointPolicyId,
+    version: 1,
+    provider,
+    model,
+    targetClass,
+    endpointHostRef: "INTRANET_MODEL_ENDPOINT_HOST",
+    transport: Object.freeze({
+      gatewayUrlRef: null,
+      httpProxyRef: null,
+      httpsProxyRef: null,
+      noProxyRef: null,
+      nodeExtraCaCertRef: null,
+    }),
+  });
+  const endpointPolicyDocument = jsonDocument("model-endpoint-policy.json", endpointPolicy, { canonical: true });
+  const onboardingInput = Object.freeze({
+    schemaVersion: PLAN_INPUT_SCHEMA,
+    provider,
+    model,
+    generationProfile: Object.freeze({
+      id: profileId,
+      projectId,
+      version: 2,
+      targetRef,
+      secretRefs: Object.freeze([]),
+    }),
+    targetBinding: Object.freeze({
+      id: bindingId,
+      version: 2,
+      targetClass,
+      targetRef,
+      baseUrlRef: "INTRANET_TARGET_BASE_URL",
+      hostnameApprovalRef: targetClass === "reviewed-intranet"
+        ? "INTRANET_TARGET_HOST_APPROVAL"
+        : null,
+      bindingMacKeyRef: "INTRANET_BINDING_MAC_KEY",
+      credentialRef: Object.freeze({ kind: "opencode-auth", id: credentialId }),
+      modelTransport: Object.freeze({
+        endpointHostRef: "INTRANET_MODEL_ENDPOINT_HOST",
+        gatewayUrlRef: null,
+        httpProxyRef: null,
+        httpsProxyRef: null,
+        noProxyRef: null,
+        nodeExtraCaCertRef: null,
+      }),
+      browserTransport: Object.freeze({ strategy: "direct", proxyRef: null }),
+      networkPolicyRef: networkPolicyDocument === null
+        ? null
+        : Object.freeze({ id: networkPolicyId, digest: networkPolicyDocument.sha256 }),
+      modelEndpointPolicyRef: Object.freeze({
+        id: endpointPolicyId,
+        digest: endpointPolicyDocument.sha256,
+      }),
+    }),
+  });
+  const runtimeConfiguration = Object.freeze({
+    schemaVersion: "intranet-runtime-config.v1",
+    control: Object.freeze({ port: 4318 }),
+    environmentReferences: Object.freeze({
+      openCodeCliPath: "OPENCODE_CLI_PATH",
+      generationProfilePath: "INTRANET_GENERATION_PROFILE_PATH",
+      targetBaseUrl: "INTRANET_TARGET_BASE_URL",
+      credentialRefs: Object.freeze([
+        "INTRANET_BINDING_MAC_KEY",
+        "INTRANET_MODEL_ENDPOINT_HOST",
+        ...(targetClass === "reviewed-intranet" ? ["INTRANET_TARGET_HOST_APPROVAL"] : []),
+        "OPENCODE_AUTH_CONTENT",
+      ]),
+      caFileRef: null,
+      httpsProxyRef: null,
+      noProxyRef: null,
+    }),
+  });
+  const onboardingInputDocument = jsonDocument("generation-onboarding-input.json", onboardingInput, { canonical: true });
+  const runtimeConfigurationDocument = jsonDocument("runtime-config.json", runtimeConfiguration, { canonical: true });
+  const expectedPlan = await buildGenerationPlan({
+    verifiedReleaseRoot,
+    releaseDigest,
+    input: validatePlanInput(JSON.parse(canonicalJson(onboardingInput))),
+  });
+  const destinationRoot = requireAbsolutePath(outputRoot, "output root");
+  assertDisjointRoots(destinationRoot, verifiedReleaseRoot, "output root", "release root");
+  const documents = [
+    endpointPolicyDocument,
+    ...(networkPolicyDocument === null ? [] : [networkPolicyDocument]),
+    onboardingInputDocument,
+    runtimeConfigurationDocument,
+  ];
+  const publicationStatus = await publishGenerationInitialization({
+    destinationRoot,
+    documents,
+    planDocument: expectedPlan.planDocument,
+    reviewDigest: expectedPlan.plan.reviewDigest,
+  });
+  const planPath = path.join(
+    destinationRoot,
+    "plans",
+    expectedPlan.plan.reviewDigest,
+    expectedPlan.planDocument.path,
+  );
+  return Object.freeze({
+    status: publicationStatus,
+    command: "generation-init",
+    onboardingInputPath: path.join(destinationRoot, onboardingInputDocument.path),
+    runtimeConfigPath: path.join(destinationRoot, runtimeConfigurationDocument.path),
+    modelEndpointPolicyPath: path.join(destinationRoot, endpointPolicyDocument.path),
+    modelEndpointPolicySha256: endpointPolicyDocument.sha256,
+    ...(networkPolicyDocument === null ? {} : {
+      networkPolicyPath: path.join(destinationRoot, networkPolicyDocument.path),
+      networkPolicySha256: networkPolicyDocument.sha256,
+    }),
+    planPath,
+    reviewDigest: expectedPlan.plan.reviewDigest,
+    requiredEnvironmentReferences: Object.freeze([
+      "INTRANET_BINDING_MAC_KEY",
+      "INTRANET_GENERATION_PROFILE_PATH",
+      "INTRANET_MODEL_ENDPOINT_HOST",
+      "INTRANET_TARGET_BASE_URL",
+      ...(targetClass === "reviewed-intranet" ? ["INTRANET_TARGET_HOST_APPROVAL"] : []),
+      "OPENCODE_AUTH_CONTENT",
+      "OPENCODE_CLI_PATH",
+    ]),
+    osVerificationExecuted: false,
+  });
+}
+
+async function publishGenerationInitialization({
+  destinationRoot,
+  documents,
+  planDocument,
+  reviewDigest,
+}) {
+  const destinationParent = await requireSecureDirectory(path.dirname(destinationRoot), {
+    code: "LIFECYCLE_GENERATION_OUTPUT_INVALID",
+    label: "output parent",
+  });
+  const parentIdentity = await captureDirectorySnapshot(destinationParent);
+  let emptyDestinationIdentity = null;
+  if (await pathExists(destinationRoot)) {
+    let destinationIdentity;
+    try {
+      destinationIdentity = await captureDirectorySnapshot(destinationRoot);
+      const entries = await readdir(destinationRoot);
+      if (entries.length > 0) {
+        await verifyInitializationInventory({
+          destinationRoot,
+          destinationIdentity,
+          documents,
+          planDocument,
+          reviewDigest,
+        });
+        return "NOOP";
+      }
+      emptyDestinationIdentity = destinationIdentity;
+    } catch (error) {
+      if (error instanceof GenerationOnboardingError) throw error;
+      throw onboardingError(
+        14,
+        "LIFECYCLE_GENERATION_INIT_CONFLICT",
+        "The existing Generation initialization root is unsafe.",
+        error,
+      );
+    }
+  }
+
+  const stageRoot = path.join(
+    destinationParent,
+    `.generation-init-stage-${process.pid}-${randomUUID()}`,
+  );
+  const planRelativePath = `plans/${reviewDigest}/${planDocument.path}`;
+  const stagedPlanDocument = Object.freeze({ ...planDocument, path: planRelativePath });
+  const stagedDocuments = [...documents, stagedPlanDocument];
+  let stageIdentity = null;
+  const directoryIdentities = new Map();
+  let renameAttempted = false;
+  let publishedByThisProcess = false;
+  try {
+    await mkdir(stageRoot, { recursive: false });
+    stageIdentity = await captureDirectorySnapshot(stageRoot);
+    directoryIdentities.set("", stageIdentity);
+    await assertDirectorySnapshot(destinationParent, parentIdentity);
+    for (const document of documents) {
+      await assertDirectorySnapshot(stageRoot, stageIdentity);
+      await writeFile(path.join(stageRoot, document.path), document.bytes, { flag: "wx" });
+    }
+    const plansRoot = path.join(stageRoot, "plans");
+    await mkdir(plansRoot, { recursive: false });
+    directoryIdentities.set("plans", await captureDirectorySnapshot(plansRoot));
+    await assertSecureDirectoryIdentity(plansRoot, stageRoot);
+    const reviewedPlanRoot = path.join(plansRoot, reviewDigest);
+    await mkdir(reviewedPlanRoot, { recursive: false });
+    directoryIdentities.set(
+      `plans/${reviewDigest}`,
+      await captureDirectorySnapshot(reviewedPlanRoot),
+    );
+    await assertSecureDirectoryIdentity(reviewedPlanRoot, plansRoot);
+    await writeFile(path.join(reviewedPlanRoot, planDocument.path), planDocument.bytes, { flag: "wx" });
+    await verifyPublishedInventory(
+      stageRoot,
+      stagedDocuments,
+      "LIFECYCLE_GENERATION_INIT_PUBLISH_FAILED",
+    );
+    await assertDirectorySnapshot(destinationParent, parentIdentity);
+    if (process.env.INTRANET_LIFECYCLE_FAULT_POINT === "generation-init-before-publish") {
+      throw onboardingError(15, "LIFECYCLE_FAULT_INJECTED", "A Generation initialization fault was injected.");
+    }
+    if (emptyDestinationIdentity !== null) {
+      await assertRawDirectorySnapshot(destinationRoot, emptyDestinationIdentity);
+      if ((await readdir(destinationRoot)).length !== 0) {
+        throw onboardingError(
+          14,
+          "LIFECYCLE_GENERATION_INIT_CONFLICT",
+          "The Generation initialization root changed before publication.",
+        );
+      }
+      await rmdir(destinationRoot);
+      await assertDirectorySnapshot(destinationParent, parentIdentity);
+    } else if (await pathExists(destinationRoot)) {
+      throw onboardingError(
+        14,
+        "LIFECYCLE_GENERATION_INIT_CONFLICT",
+        "The Generation initialization root appeared before publication.",
+      );
+    }
+    renameAttempted = true;
+    await rename(stageRoot, destinationRoot);
+    publishedByThisProcess = true;
+    const destinationIdentity = await captureDirectorySnapshot(destinationRoot);
+    await verifyInitializationInventory({
+      destinationRoot,
+      destinationIdentity,
+      documents,
+      planDocument,
+      reviewDigest,
+    });
+    await assertDirectorySnapshot(destinationParent, parentIdentity);
+    return "PASS";
+  } catch (error) {
+    await removePrivateInitializationStage({
+      stageRoot,
+      outputParent: destinationParent,
+      outputParentIdentity: parentIdentity,
+      stageIdentity,
+      directoryIdentities,
+      documents: stagedDocuments,
+    });
+    if (renameAttempted && await pathExists(destinationRoot)) {
+      try {
+        const destinationIdentity = await captureDirectorySnapshot(destinationRoot);
+        await verifyInitializationInventory({
+          destinationRoot,
+          destinationIdentity,
+          documents,
+          planDocument,
+          reviewDigest,
+        });
+        return publishedByThisProcess ? "PASS" : "NOOP";
+      } catch (conflict) {
+        if (conflict instanceof GenerationOnboardingError) throw conflict;
+        throw onboardingError(
+          14,
+          "LIFECYCLE_GENERATION_INIT_CONFLICT",
+          "The Generation initialization publication conflicts with another writer.",
+          conflict,
+        );
+      }
+    }
+    if (error instanceof GenerationOnboardingError) throw error;
+    throw onboardingError(
+      14,
+      "LIFECYCLE_GENERATION_INIT_PUBLISH_FAILED",
+      "The Generation initialization inventory could not be published atomically.",
+      error,
+    );
+  }
+}
+
 export async function planGenerationOnboarding({
   releaseRoot,
   releaseDigest,
@@ -87,39 +436,11 @@ export async function planGenerationOnboarding({
     exitCode: 2,
     code: "LIFECYCLE_GENERATION_INPUT_INVALID",
   }));
-  const toolchain = await readFrozenToolchain(verifiedReleaseRoot);
-  const seedBundle = await readFrozenSeedBundle(verifiedReleaseRoot);
-  const generationProfile = Object.freeze({
-    ...clone(input.generationProfile),
-    reviewStatus: "approved",
-  });
-  const generationProfileDigest = digest(generationProfile);
-  const targetPolicy = Object.freeze({
-    ...clone(input.targetBinding),
-    reviewStatus: "approved",
-    seedBundle,
-  });
-  const targetPolicyDigest = digest({
-    schemaVersion: "intranet-target-capability-policy.v1",
-    generationProfileDigest,
-    targetBinding: targetPolicy,
-  });
-  const planPayload = Object.freeze({
-    schemaVersion: PLAN_SCHEMA,
-    assuranceClass: "operator-reviewed-contract",
-    controlDeclarations: isolationControlDeclarations(),
+  const { plan, planDocument } = await buildGenerationPlan({
+    verifiedReleaseRoot,
     releaseDigest,
-    provider: input.provider,
-    model: input.model,
-    generationProfile: clone(input.generationProfile),
-    targetBinding: clone(input.targetBinding),
-    seedBundle,
-    toolchain,
-    generationProfileDigest,
-    targetPolicyDigest,
+    input,
   });
-  const plan = Object.freeze({ ...planPayload, reviewDigest: digest(planPayload) });
-  const planDocument = jsonDocument("generation-plan.json", plan);
   const destinationRoot = requireAbsolutePath(outputRoot, "output root");
   assertDisjointRoots(destinationRoot, verifiedReleaseRoot, "output root", "release root");
   assertPathOutsideDirectory(destinationRoot, inputPath, "output root", "input file");
@@ -180,6 +501,43 @@ export async function planGenerationOnboarding({
     reviewDigest: plan.reviewDigest,
     planPath,
   });
+}
+
+async function buildGenerationPlan({ verifiedReleaseRoot, releaseDigest, input }) {
+  const toolchain = await readFrozenToolchain(verifiedReleaseRoot);
+  const seedBundle = await readFrozenSeedBundle(verifiedReleaseRoot);
+  const generationProfile = Object.freeze({
+    ...clone(input.generationProfile),
+    reviewStatus: "approved",
+  });
+  const generationProfileDigest = digest(generationProfile);
+  const targetPolicy = Object.freeze({
+    ...clone(input.targetBinding),
+    reviewStatus: "approved",
+    seedBundle,
+  });
+  const targetPolicyDigest = digest({
+    schemaVersion: "intranet-target-capability-policy.v1",
+    generationProfileDigest,
+    targetBinding: targetPolicy,
+  });
+  const planPayload = Object.freeze({
+    schemaVersion: PLAN_SCHEMA,
+    assuranceClass: "operator-reviewed-contract",
+    controlDeclarations: isolationControlDeclarations(),
+    releaseDigest,
+    provider: input.provider,
+    model: input.model,
+    generationProfile: clone(input.generationProfile),
+    targetBinding: clone(input.targetBinding),
+    seedBundle,
+    toolchain,
+    generationProfileDigest,
+    targetPolicyDigest,
+  });
+  const plan = Object.freeze({ ...planPayload, reviewDigest: digest(planPayload) });
+  const planDocument = jsonDocument("generation-plan.json", plan);
+  return Object.freeze({ plan, planDocument });
 }
 
 export async function sealGenerationOnboarding({
@@ -272,7 +630,7 @@ export async function sealGenerationOnboarding({
   });
   const networkReceipt = plan.targetBinding.targetClass === "reviewed-intranet"
     ? Object.freeze({
-      schemaVersion: "intranet-network-policy-receipt.v1",
+      schemaVersion: "intranet-network-policy-receipt.v2",
       status: "operator-reviewed-contract",
       verificationScope: "local-structure-and-binding-only",
       generationProfileDigest: plan.generationProfileDigest,
@@ -281,6 +639,8 @@ export async function sealGenerationOnboarding({
       targetRef: clone(plan.targetBinding.targetRef),
       policyRef: clone(plan.targetBinding.networkPolicyRef),
       baseUrlMac: capabilityValueMac(bindingValues.bindingMacKey, "baseUrl", bindingValues.baseUrl),
+      hostnameApprovalMode: bindingValues.hostnameApproval.mode,
+      hostnameApprovalMac: bindingValues.hostnameApproval.valueMac,
     })
     : null;
   const secretIsolationReceipt = plan.generationProfile.secretRefs.length > 0
@@ -665,7 +1025,7 @@ function validateSealedProfile(profile) {
     ])
     || !hasExactKeys(targetBinding, [
       "baseUrlRef", "bindingMacKeyRef", "browserTransport", "credentialRef", "digest",
-      "id", "isolationContractAttestation", "modelEndpointPolicyRef", "modelEndpointReceipt",
+      "hostnameApprovalRef", "id", "isolationContractAttestation", "modelEndpointPolicyRef", "modelEndpointReceipt",
       "modelTransport", "networkPolicyRef", "networkReceipt", "reviewStatus",
       "secretIsolationReceipt", "seedBundle", "targetClass", "targetRef", "version",
     ])
@@ -736,7 +1096,7 @@ function validateIsolationContractAttestation(attestation, { plan, bindingValues
     !hasExactKeys(attestation, [...payloadKeys, "payloadDigest", "payloadMac"])
     || !hasExactKeys(attestation?.capabilityBindings, [
       "baseUrlMac", "browserProxyMac", "gatewayUrlMac", "httpProxyMac", "httpsProxyMac",
-      "modelEndpointHostMac", "noProxyMac", "nodeExtraCaCertIdentityMac",
+      "hostnameApprovalMac", "modelEndpointHostMac", "noProxyMac", "nodeExtraCaCertIdentityMac",
       "opencodeAuthContentMac",
     ])
     || !hasExactKeys(attestation?.policyRefs, ["modelEndpointPolicyRef", "networkPolicyRef"])
@@ -806,10 +1166,11 @@ async function verifyNetworkReceipt({ profileRoot, profile, targetPolicyDigest, 
   const receipt = document.value;
   if (
     !hasExactKeys(receipt, [
-      "baseUrlMac", "generationProfileDigest", "policyRef", "schemaVersion", "status",
+      "baseUrlMac", "generationProfileDigest", "hostnameApprovalMac", "hostnameApprovalMode",
+      "policyRef", "schemaVersion", "status",
       "targetClass", "targetPolicyDigest", "targetRef", "verificationScope",
     ])
-    || receipt.schemaVersion !== "intranet-network-policy-receipt.v1"
+    || receipt.schemaVersion !== "intranet-network-policy-receipt.v2"
     || receipt.status !== "operator-reviewed-contract"
     || receipt.verificationScope !== "local-structure-and-binding-only"
     || receipt.generationProfileDigest !== profile.generationProfile.digest
@@ -818,6 +1179,8 @@ async function verifyNetworkReceipt({ profileRoot, profile, targetPolicyDigest, 
     || canonicalJson(receipt.targetRef) !== canonicalJson(profile.targetBinding.targetRef)
     || canonicalJson(receipt.policyRef) !== canonicalJson(profile.targetBinding.networkPolicyRef)
     || receipt.baseUrlMac !== capabilityValueMac(bindingValues.bindingMacKey, "baseUrl", bindingValues.baseUrl)
+    || receipt.hostnameApprovalMode !== bindingValues.hostnameApproval?.mode
+    || receipt.hostnameApprovalMac !== bindingValues.hostnameApproval?.valueMac
   ) throw onboardingError(12, "LIFECYCLE_GENERATION_NETWORK_RECEIPT_INVALID", "The Generation network-policy receipt is invalid.");
 }
 
@@ -860,6 +1223,7 @@ function targetCapabilityPolicy(targetBinding) {
     targetClass: targetBinding.targetClass,
     targetRef: clone(targetBinding.targetRef),
     baseUrlRef: targetBinding.baseUrlRef,
+    hostnameApprovalRef: targetBinding.hostnameApprovalRef,
     bindingMacKeyRef: targetBinding.bindingMacKeyRef,
     credentialRef: clone(targetBinding.credentialRef),
     seedBundle: clone(targetBinding.seedBundle),
@@ -940,7 +1304,7 @@ function validatePlanDocument(plan, releaseDigest) {
 async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null }) {
   const binding = plan.targetBinding;
   const baseUrl = requireEnvironmentValue(env, binding.baseUrlRef, "LIFECYCLE_GENERATION_BASE_URL_MISSING");
-  validateBaseUrl(baseUrl, binding.targetClass);
+  const baseUrlHostname = validateBaseUrl(baseUrl, binding.targetClass);
   const configuredBindingMacKey = requireEnvironmentValue(
     env,
     binding.bindingMacKeyRef,
@@ -957,6 +1321,13 @@ async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null })
       plan.targetPolicyDigest,
       ...Object.values(plan.toolchain || {}).filter((value) => SHA256_PATTERN.test(String(value || ""))),
   ]);
+  const hostnameApproval = bindTargetHostnameApproval({
+    baseUrlHostname,
+    bindingMacKey,
+    env,
+    reference: binding.hostnameApprovalRef,
+    targetClass: binding.targetClass,
+  });
   const endpointHost = requireEnvironmentValue(
     env,
     binding.modelTransport.endpointHostRef,
@@ -1006,6 +1377,7 @@ async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null })
     : capabilityValueMac(bindingMacKey, label, value);
   const capabilityBindings = Object.freeze({
     baseUrlMac: valueMac(baseUrl, "baseUrl"),
+    hostnameApprovalMac: hostnameApproval?.valueMac ?? null,
     modelEndpointHostMac: valueMac(endpointHost, "modelEndpointHost"),
     gatewayUrlMac: valueMac(gatewayUrl, "modelGatewayUrl"),
     httpProxyMac: valueMac(httpProxy, "modelHttpProxy"),
@@ -1022,6 +1394,7 @@ async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null })
     browserProxy,
     capabilityBindings,
     endpointHost,
+    hostnameApproval,
     gatewayUrl,
     httpProxy,
     httpsProxy,
@@ -1030,6 +1403,8 @@ async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null })
     sensitiveValues: Object.freeze([
       bindingMacKey,
       baseUrl,
+      hostnameApproval?.source,
+      hostnameApproval?.value,
       endpointHost,
       gatewayUrl,
       httpProxy,
@@ -1148,31 +1523,71 @@ function validateBaseUrl(value, targetClass) {
     || url.hash
     || url.search
   ) throw onboardingError(10, "LIFECYCLE_GENERATION_BASE_URL_INVALID", "The Generation base URL is invalid.");
-  const hostname = url.hostname.toLowerCase();
-  if (targetClass === "neutral-loopback" && !["127.0.0.1", "[::1]", "localhost"].includes(hostname)) {
+  const hostname = normalizeTargetHostname(url.hostname);
+  if (hostname === null) {
+    throw onboardingError(10, "LIFECYCLE_GENERATION_BASE_URL_INVALID", "The Generation base URL hostname is invalid.");
+  }
+  if (targetClass === "neutral-loopback" && !["127.0.0.1", "::1", "localhost"].includes(hostname)) {
     throw onboardingError(10, "LIFECYCLE_GENERATION_BASE_URL_NOT_LOOPBACK", "The neutral Generation base URL is not loopback.");
   }
-  if (targetClass === "reviewed-intranet" && !isIntranetHostname(hostname)) {
-    throw onboardingError(10, "LIFECYCLE_GENERATION_BASE_URL_NOT_INTRANET", "The reviewed Generation base URL is not intranet-scoped.");
-  }
+  return hostname;
 }
 
-function isIntranetHostname(value) {
-  const hostname = String(value || "").toLowerCase().replace(/^\[|\]$/gu, "");
-  const ipVersion = isIP(hostname);
-  if (ipVersion === 4) {
-    const octets = hostname.split(".").map(Number);
-    return octets[0] === 10
-      || octets[0] === 127
-      || (octets[0] === 169 && octets[1] === 254)
-      || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
-      || (octets[0] === 192 && octets[1] === 168);
+function bindTargetHostnameApproval({
+  baseUrlHostname,
+  bindingMacKey,
+  env,
+  reference,
+  targetClass,
+}) {
+  if (targetClass === "neutral-loopback") return null;
+  const source = requireEnvironmentValue(
+    env,
+    reference,
+    "LIFECYCLE_GENERATION_HOST_APPROVAL_MISSING",
+  );
+  const separator = source.indexOf(":");
+  const form = separator < 0 ? "" : source.slice(0, separator);
+  const candidate = separator < 0 ? "" : source.slice(separator + 1);
+  const value = normalizeTargetHostname(candidate);
+  const isSuffix = form === "suffix";
+  if (
+    !["exact", "suffix"].includes(form)
+    || value === null
+    || (isSuffix && (isIP(value) !== 0 || !value.includes(".")))
+  ) {
+    throw onboardingError(
+      10,
+      "LIFECYCLE_GENERATION_HOST_APPROVAL_INVALID",
+      "The reviewed Generation target hostname approval is invalid.",
+    );
   }
-  if (ipVersion === 6) return hostname === "::1" || /^(?:fc|fd)/iu.test(hostname) || /^fe[89ab]/iu.test(hostname);
-  if (!hostname || hostname.length > 253 || hostname.endsWith(".")) return false;
+  const matches = form === "exact"
+    ? baseUrlHostname === value
+    : baseUrlHostname === value || baseUrlHostname.endsWith(`.${value}`);
+  if (!matches) {
+    throw onboardingError(
+      10,
+      "LIFECYCLE_GENERATION_HOST_APPROVAL_MISMATCH",
+      "The reviewed Generation target hostname is outside the operator-approved rule.",
+    );
+  }
+  const mode = form === "exact" ? "exact-hostname" : "dns-suffix";
+  return Object.freeze({
+    mode,
+    source,
+    value,
+    valueMac: capabilityValueMac(bindingMacKey, "targetHostnameApproval", { mode, value }),
+  });
+}
+
+function normalizeTargetHostname(value) {
+  const hostname = String(value || "").toLowerCase().replace(/^\[|\]$/gu, "");
+  if (!hostname || hostname.length > 253 || hostname.endsWith(".")) return null;
+  if (isIP(hostname) !== 0) return hostname;
   return hostname.split(".").every((label) => (
     label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)
-  ));
+  )) ? hostname : null;
 }
 
 function isValidEndpointHost(value) {
@@ -1285,8 +1700,9 @@ function capabilityValueMac(key, label, value) {
   })).digest("hex");
 }
 
-function jsonDocument(relativePath, value) {
-  const bytes = Buffer.from(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+function jsonDocument(relativePath, value, { canonical = false } = {}) {
+  const source = canonical ? canonicalJson(value) : JSON.stringify(value, null, 2);
+  const bytes = Buffer.from(`${source}\n`, "utf8");
   return Object.freeze({ path: relativePath, bytes, sha256: rawDigest(bytes) });
 }
 
@@ -1331,6 +1747,75 @@ async function verifyExistingSeal({ publishedRoot, documents }) {
     documents,
     "LIFECYCLE_GENERATION_SEAL_CONFLICT",
   );
+}
+
+async function verifyInitializationInventory({
+  destinationRoot,
+  destinationIdentity,
+  documents,
+  planDocument,
+  reviewDigest,
+}) {
+  try {
+    await assertRawDirectorySnapshot(destinationRoot, destinationIdentity);
+    const expectedDocuments = new Map(documents.map((document) => [document.path, document]));
+    const rootEntries = await readdir(destinationRoot, { withFileTypes: true });
+    rootEntries.sort((left, right) => left.name.localeCompare(right.name, "en"));
+    if (
+      rootEntries.length !== expectedDocuments.size + 1
+      || rootEntries.map(({ name }) => name).join("\n")
+        !== [...expectedDocuments.keys(), "plans"].sort((left, right) => left.localeCompare(right, "en")).join("\n")
+    ) throw new Error("initialization root inventory conflict");
+    for (const entry of rootEntries) {
+      const absolutePath = path.join(destinationRoot, entry.name);
+      if (entry.name === "plans") {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error("unsafe plan root");
+        await assertSecureDirectoryIdentity(absolutePath, destinationRoot);
+        continue;
+      }
+      const document = expectedDocuments.get(entry.name);
+      if (!document || !entry.isFile() || entry.isSymbolicLink()) {
+        throw new Error("unsafe initialization document");
+      }
+      const bytes = await readStableRegularFile(absolutePath, {
+        minimumBytes: document.bytes.length,
+        maximumBytes: document.bytes.length,
+        containingRoot: destinationRoot,
+      });
+      if (!bytes.equals(document.bytes) || rawDigest(bytes) !== document.sha256) {
+        throw new Error("initialization document conflict");
+      }
+    }
+    const planRoot = path.join(destinationRoot, "plans");
+    const planRootEntries = await readdir(planRoot, { withFileTypes: true });
+    if (
+      planRootEntries.length !== 1
+      || planRootEntries[0].name !== reviewDigest
+      || !planRootEntries[0].isDirectory()
+      || planRootEntries[0].isSymbolicLink()
+    ) throw new Error("plan root inventory conflict");
+    const publishedPlanRoot = path.join(planRoot, reviewDigest);
+    await assertSecureDirectoryIdentity(publishedPlanRoot, planRoot);
+    const publishedEntries = await readdir(publishedPlanRoot, { withFileTypes: true });
+    if (
+      publishedEntries.length !== 1
+      || publishedEntries[0].name !== planDocument.path
+      || !publishedEntries[0].isFile()
+      || publishedEntries[0].isSymbolicLink()
+    ) throw new Error("published plan inventory conflict");
+    const planBytes = await readStableRegularFile(path.join(publishedPlanRoot, planDocument.path), {
+      minimumBytes: planDocument.bytes.length,
+      maximumBytes: planDocument.bytes.length,
+      containingRoot: publishedPlanRoot,
+    });
+    if (!planBytes.equals(planDocument.bytes) || rawDigest(planBytes) !== planDocument.sha256) {
+      throw new Error("published plan conflict");
+    }
+    await assertRawDirectorySnapshot(destinationRoot, destinationIdentity);
+  } catch (error) {
+    if (error instanceof GenerationOnboardingError) throw error;
+    throw onboardingError(14, "LIFECYCLE_GENERATION_INIT_CONFLICT", "The existing Generation initialization inventory conflicts with the requested choices.", error);
+  }
 }
 
 async function verifyPublishedInventory(root, documents, code) {
@@ -1411,7 +1896,7 @@ function validatePlanInput(value) {
     || !validTargetRef(profile?.targetRef)
     || !hasExactKeys(binding, [
       "baseUrlRef", "bindingMacKeyRef", "browserTransport", "credentialRef", "id",
-      "modelEndpointPolicyRef", "modelTransport", "networkPolicyRef", "targetClass",
+      "hostnameApprovalRef", "modelEndpointPolicyRef", "modelTransport", "networkPolicyRef", "targetClass",
       "targetRef", "version",
     ])
     || !validTargetRef(binding?.targetRef)
@@ -1427,6 +1912,7 @@ function validatePlanInput(value) {
   const environmentReferences = [
     binding.baseUrlRef,
     binding.bindingMacKeyRef,
+    ...(binding.hostnameApprovalRef === null ? [] : [binding.hostnameApprovalRef]),
     ...profile.secretRefs,
     ...Object.values(binding.modelTransport).filter((entry) => entry !== null),
     ...(binding.browserTransport.proxyRef === null ? [] : [binding.browserTransport.proxyRef]),
@@ -1455,6 +1941,8 @@ function validatePlanInput(value) {
     || (binding.browserTransport.strategy === "playwright-proxy" && binding.browserTransport.proxyRef === null)
     || (binding.targetClass === "neutral-loopback" && binding.networkPolicyRef !== null)
     || (binding.targetClass === "reviewed-intranet" && binding.networkPolicyRef === null)
+    || (binding.targetClass === "neutral-loopback" && binding.hostnameApprovalRef !== null)
+    || (binding.targetClass === "reviewed-intranet" && !validEnvironmentReference(binding.hostnameApprovalRef))
   ) throw onboardingError(2, "LIFECYCLE_GENERATION_INPUT_INVALID", "The Generation onboarding input is invalid.");
   return clone(value);
 }
@@ -1648,6 +2136,96 @@ async function readFileHandleExactly(handle, size) {
     offset += bytesRead;
   }
   return bytes;
+}
+
+async function removePrivateInitializationStage({
+  stageRoot,
+  outputParent,
+  outputParentIdentity,
+  stageIdentity,
+  directoryIdentities,
+  documents,
+}) {
+  try {
+    await assertDirectorySnapshot(outputParent, outputParentIdentity);
+    if (!isStrictlyInside(outputParent, stageRoot)) throw new Error("stage escaped output parent");
+    await lstat(stageRoot);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      await assertDirectorySnapshot(outputParent, outputParentIdentity);
+      return;
+    }
+    if (error instanceof GenerationOnboardingError) throw error;
+    throw stageRecoveryError(error);
+  }
+
+  const expectedFiles = new Map(documents.map((document) => [document.path, document]));
+  const expectedDirectories = new Set(
+    documents.flatMap(({ path: relativePath }) => {
+      const segments = relativePath.split("/");
+      return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("/"));
+    }),
+  );
+  const files = [];
+  const directories = [];
+  const visit = async (directory, relativeRoot = "") => {
+    const identity = relativeRoot === "" ? stageIdentity : directoryIdentities.get(relativeRoot);
+    if (!identity) throw new Error("stage directory ownership was not captured");
+    await assertRawDirectorySnapshot(directory, identity);
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      const relativePath = relativeRoot ? `${relativeRoot}/${entry.name}` : entry.name;
+      const absolutePath = path.join(directory, entry.name);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        if (!expectedDirectories.has(relativePath)) throw new Error("stage contains an unknown directory");
+        directories.push({ absolutePath, identity: directoryIdentities.get(relativePath), relativePath });
+        await visit(absolutePath, relativePath);
+        continue;
+      }
+      const document = expectedFiles.get(relativePath);
+      if (!document || !entry.isFile() || entry.isSymbolicLink()) {
+        throw new Error("stage contains an unknown or unsafe file");
+      }
+      const bytes = await readStableRegularFile(absolutePath, {
+        minimumBytes: document.bytes.length,
+        maximumBytes: document.bytes.length,
+        containingRoot: stageRoot,
+      });
+      if (!bytes.equals(document.bytes) || rawDigest(bytes) !== document.sha256) {
+        throw new Error("stage contains a file not owned by this publication");
+      }
+      files.push({ absolutePath, document, parentIdentity: identity });
+    }
+  };
+
+  try {
+    await visit(stageRoot);
+    for (const { absolutePath, document, parentIdentity } of files) {
+      await assertRawDirectorySnapshot(path.dirname(absolutePath), parentIdentity);
+      const bytes = await readStableRegularFile(absolutePath, {
+        minimumBytes: document.bytes.length,
+        maximumBytes: document.bytes.length,
+        containingRoot: stageRoot,
+      });
+      if (!bytes.equals(document.bytes) || rawDigest(bytes) !== document.sha256) {
+        throw new Error("stage file changed before cleanup");
+      }
+      await unlink(absolutePath);
+    }
+    directories.sort((left, right) => right.relativePath.split("/").length - left.relativePath.split("/").length);
+    for (const { absolutePath, identity } of directories) {
+      if (!identity) throw new Error("stage directory ownership was not captured");
+      await assertRawDirectorySnapshot(absolutePath, identity);
+      await rmdir(absolutePath);
+    }
+    await assertDirectorySnapshot(outputParent, outputParentIdentity);
+    await assertRawDirectorySnapshot(stageRoot, stageIdentity);
+    await rmdir(stageRoot);
+    await assertDirectorySnapshot(outputParent, outputParentIdentity);
+  } catch (error) {
+    if (error instanceof GenerationOnboardingError) throw error;
+    throw stageRecoveryError(error);
+  }
 }
 
 async function removePrivateStage({

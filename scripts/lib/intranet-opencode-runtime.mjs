@@ -850,6 +850,9 @@ async function verifyRuntimeGenerationSeal({ workspaceRoot, releaseDigest, profi
       ["LIFECYCLE_GENERATION_ISOLATION_ATTESTATION_INVALID", "GENERATION_ISOLATION_CONTRACT_ATTESTATION_INVALID"],
       ["LIFECYCLE_GENERATION_ENDPOINT_RECEIPT_INVALID", "GENERATION_MODEL_ENDPOINT_RECEIPT_INVALID"],
       ["LIFECYCLE_GENERATION_NETWORK_RECEIPT_INVALID", "GENERATION_NETWORK_POLICY_RECEIPT_INVALID"],
+      ["LIFECYCLE_GENERATION_HOST_APPROVAL_MISSING", "GENERATION_TARGET_HOST_APPROVAL_MISSING"],
+      ["LIFECYCLE_GENERATION_HOST_APPROVAL_INVALID", "GENERATION_TARGET_HOST_APPROVAL_INVALID"],
+      ["LIFECYCLE_GENERATION_HOST_APPROVAL_MISMATCH", "GENERATION_TARGET_HOST_APPROVAL_MISMATCH"],
       ["LIFECYCLE_GENERATION_SECRET_RECEIPT_INVALID", "GENERATION_SECRET_ISOLATION_RECEIPT_INVALID"],
       ["LIFECYCLE_GENERATION_PLAN_RELEASE_DRIFT", "GENERATION_PROFILE_RELEASE_DRIFT"],
     ]);
@@ -902,7 +905,7 @@ function normalizeProfileConfiguration(value) {
     || !hasExactKeys(generationProfile?.targetRef, ["id", "kind"])
     || !hasExactKeys(targetBinding, [
       "baseUrlRef", "bindingMacKeyRef", "browserTransport", "credentialRef", "digest",
-      "id", "isolationContractAttestation", "modelEndpointPolicyRef", "modelEndpointReceipt",
+      "hostnameApprovalRef", "id", "isolationContractAttestation", "modelEndpointPolicyRef", "modelEndpointReceipt",
       "modelTransport", "networkPolicyRef", "networkReceipt", "reviewStatus",
       "secretIsolationReceipt", "seedBundle", "targetClass", "targetRef", "version",
     ])
@@ -924,6 +927,7 @@ function normalizeProfileConfiguration(value) {
   const referencedEnvironmentKeys = [
     targetBinding.baseUrlRef,
     targetBinding.bindingMacKeyRef,
+    ...(targetBinding.hostnameApprovalRef === null ? [] : [targetBinding.hostnameApprovalRef]),
     ...generationProfile.secretRefs,
     ...Object.values(targetBinding.modelTransport).filter((entry) => entry !== null),
     ...(targetBinding.browserTransport.proxyRef === null ? [] : [targetBinding.browserTransport.proxyRef]),
@@ -960,6 +964,9 @@ function normalizeProfileConfiguration(value) {
     || !SAFE_IDENTIFIER_PATTERN.test(String(targetBinding.credentialRef.id || ""))
     || targetBinding.credentialRef.kind !== "opencode-auth"
     || targetBinding.modelEndpointPolicyRef === null
+    || (targetBinding.targetClass === "neutral-loopback" && targetBinding.hostnameApprovalRef !== null)
+    || (targetBinding.targetClass === "reviewed-intranet"
+      && !validEnvironmentReference(targetBinding.hostnameApprovalRef))
     || Object.values(targetBinding.modelTransport).some((ref) => (
       ref !== null && !validEnvironmentReference(ref)
     ))
@@ -1046,13 +1053,20 @@ async function bindReviewedTarget({
 }) {
   const baseUrl = String(env[profile.targetBinding.baseUrlRef] || "").trim();
   if (!baseUrl) throw blocker("GENERATION_BASE_URL_MISSING");
-  validateBaseUrl(baseUrl, profile.targetBinding.targetClass);
+  const baseUrlHostname = validateBaseUrl(baseUrl, profile.targetBinding.targetClass);
   const bindingMacKey = String(env[profile.targetBinding.bindingMacKeyRef] || "");
   if (
     Buffer.byteLength(bindingMacKey, "utf8") < 32
     || Buffer.byteLength(bindingMacKey, "utf8") > 1024
     || /[\u0000\r\n]/.test(bindingMacKey)
   ) throw blocker("GENERATION_BINDING_MAC_KEY_INVALID");
+  const hostnameApproval = bindTargetHostnameApproval({
+    baseUrlHostname,
+    bindingMacKey,
+    env,
+    reference: profile.targetBinding.hostnameApprovalRef,
+    targetClass: profile.targetBinding.targetClass,
+  });
   const endpointHost = String(env[profile.targetBinding.modelTransport.endpointHostRef] || "").trim();
   if (!isValidEndpointHost(endpointHost)) throw blocker("GENERATION_MODEL_ENDPOINT_HOST_INVALID");
   const gatewayUrl = profile.targetBinding.modelTransport.gatewayUrlRef === null
@@ -1097,6 +1111,7 @@ async function bindReviewedTarget({
   const networkPolicy = await bindNetworkPolicy({
     baseUrl,
     bindingMacKey,
+    hostnameApproval,
     profile,
     profileRoot,
     targetPolicyDigest,
@@ -1180,6 +1195,8 @@ async function bindReviewedTarget({
     }),
     sensitiveValues: Object.freeze([
       baseUrl,
+      hostnameApproval?.source,
+      hostnameApproval?.value,
       endpointHost,
       gatewayUrl,
       providerAuthenticationEnvironment(env).OPENCODE_AUTH_CONTENT,
@@ -1334,7 +1351,14 @@ function bindBrowserTransport({ bindingMacKey, env, reference }) {
   });
 }
 
-async function bindNetworkPolicy({ baseUrl, bindingMacKey, profile, profileRoot, targetPolicyDigest }) {
+async function bindNetworkPolicy({
+  baseUrl,
+  bindingMacKey,
+  hostnameApproval,
+  profile,
+  profileRoot,
+  targetPolicyDigest,
+}) {
   const { targetBinding } = profile;
   if (targetBinding.targetClass === "neutral-loopback") {
     if (targetBinding.networkPolicyRef !== null || targetBinding.networkReceipt !== null) {
@@ -1353,10 +1377,11 @@ async function bindNetworkPolicy({ baseUrl, bindingMacKey, profile, profileRoot,
   const receipt = bound.value;
   if (
     !hasExactKeys(receipt, [
-      "baseUrlMac", "generationProfileDigest", "policyRef", "schemaVersion", "status",
+      "baseUrlMac", "generationProfileDigest", "hostnameApprovalMac", "hostnameApprovalMode",
+      "policyRef", "schemaVersion", "status",
       "targetClass", "targetPolicyDigest", "targetRef", "verificationScope",
     ])
-    || receipt.schemaVersion !== "intranet-network-policy-receipt.v1"
+    || receipt.schemaVersion !== "intranet-network-policy-receipt.v2"
     || receipt.status !== "operator-reviewed-contract"
     || receipt.verificationScope !== "local-structure-and-binding-only"
     || receipt.generationProfileDigest !== profile.generationProfile.digest
@@ -1365,11 +1390,17 @@ async function bindNetworkPolicy({ baseUrl, bindingMacKey, profile, profileRoot,
     || canonicalJson(receipt.targetRef) !== canonicalJson(targetBinding.targetRef)
     || canonicalJson(receipt.policyRef) !== canonicalJson(targetBinding.networkPolicyRef)
     || receipt.baseUrlMac !== capabilityValueMac(bindingMacKey, "baseUrl", baseUrl)
+    || receipt.hostnameApprovalMode !== hostnameApproval?.mode
+    || receipt.hostnameApprovalMac !== hostnameApproval?.valueMac
   ) throw blocker("GENERATION_NETWORK_POLICY_RECEIPT_INVALID");
   return Object.freeze({
     capability: Object.freeze({
       ref: clone(targetBinding.networkPolicyRef),
       receipt: receiptEvidence(targetBinding.networkReceipt, bound.digest),
+      hostnameApproval: Object.freeze({
+        mode: hostnameApproval.mode,
+        valueMac: hostnameApproval.valueMac,
+      }),
     }),
   });
 }
@@ -1417,6 +1448,7 @@ function targetCapabilityPolicy(targetBinding) {
     targetClass: targetBinding.targetClass,
     targetRef: clone(targetBinding.targetRef),
     baseUrlRef: targetBinding.baseUrlRef,
+    hostnameApprovalRef: targetBinding.hostnameApprovalRef,
     bindingMacKeyRef: targetBinding.bindingMacKeyRef,
     credentialRef: clone(targetBinding.credentialRef),
     seedBundle: clone(targetBinding.seedBundle),
@@ -1653,40 +1685,59 @@ function validateBaseUrl(value, targetClass) {
     || url.hash
     || url.search
   ) throw blocker("GENERATION_BASE_URL_INVALID");
-  const hostname = url.hostname.toLowerCase();
+  const hostname = normalizeTargetHostname(url.hostname);
+  if (hostname === null) throw blocker("GENERATION_BASE_URL_INVALID");
   if (
     targetClass === "neutral-loopback"
-    && !["127.0.0.1", "[::1]", "localhost"].includes(hostname)
+    && !["127.0.0.1", "::1", "localhost"].includes(hostname)
   ) {
     throw blocker("GENERATION_BASE_URL_NOT_LOOPBACK");
   }
-  if (targetClass === "reviewed-intranet" && !isIntranetHostname(hostname)) {
-    throw blocker("GENERATION_BASE_URL_NOT_INTRANET");
-  }
+  return hostname;
 }
 
-function isIntranetHostname(value) {
+function bindTargetHostnameApproval({
+  baseUrlHostname,
+  bindingMacKey,
+  env,
+  reference,
+  targetClass,
+}) {
+  if (targetClass === "neutral-loopback") return null;
+  const source = String(env[reference] || "").trim();
+  if (!source) throw blocker("GENERATION_TARGET_HOST_APPROVAL_MISSING");
+  const separator = source.indexOf(":");
+  const form = separator < 0 ? "" : source.slice(0, separator);
+  const candidate = separator < 0 ? "" : source.slice(separator + 1);
+  const value = normalizeTargetHostname(candidate);
+  const isSuffix = form === "suffix";
+  if (
+    !["exact", "suffix"].includes(form)
+    || value === null
+    || (isSuffix && (isIP(value) !== 0 || !value.includes(".")))
+  ) throw blocker("GENERATION_TARGET_HOST_APPROVAL_INVALID");
+  const matches = form === "exact"
+    ? baseUrlHostname === value
+    : baseUrlHostname === value || baseUrlHostname.endsWith(`.${value}`);
+  if (!matches) throw blocker("GENERATION_TARGET_HOST_APPROVAL_MISMATCH");
+  const mode = form === "exact" ? "exact-hostname" : "dns-suffix";
+  return Object.freeze({
+    mode,
+    source,
+    value,
+    valueMac: capabilityValueMac(bindingMacKey, "targetHostnameApproval", { mode, value }),
+  });
+}
+
+function normalizeTargetHostname(value) {
   const hostname = String(value || "").toLowerCase().replace(/^\[|\]$/g, "");
-  const ipVersion = isIP(hostname);
-  if (ipVersion === 4) {
-    const octets = hostname.split(".").map(Number);
-    return octets[0] === 10
-      || octets[0] === 127
-      || (octets[0] === 169 && octets[1] === 254)
-      || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
-      || (octets[0] === 192 && octets[1] === 168);
-  }
-  if (ipVersion === 6) {
-    return hostname === "::1"
-      || /^(?:fc|fd)/i.test(hostname)
-      || /^fe[89ab]/i.test(hostname);
-  }
-  if (hostname.length === 0 || hostname.length > 253 || hostname.endsWith(".")) return false;
+  if (!hostname || hostname.length > 253 || hostname.endsWith(".")) return null;
+  if (isIP(hostname) !== 0) return hostname;
   return hostname.split(".").every((label) => (
     label.length > 0
     && label.length <= 63
     && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
-  ));
+  )) ? hostname : null;
 }
 
 async function bindTooling({ workspaceRoot, env, playwrightVersion, probeCliIdentity }) {
