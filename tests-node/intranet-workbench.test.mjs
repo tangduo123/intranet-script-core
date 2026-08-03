@@ -939,6 +939,91 @@ test("generation keeps target secret refs symbolic and requires reviewed preauth
   assert.equal(developCalls, 0);
 });
 
+test("Generation readiness exposes only safe compatibility and profile handoff diagnostics", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-readiness-diagnostics-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const rawProfilePath = "C:\\operator-private\\sealed-generation-profile.json";
+  const rawSecret = "GENERATION-READINESS-SECRET-MUST-NOT-LEAK";
+  const executablePath = "C:\\Program Files\\OpenCode\\opencode.exe";
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ready: false,
+          blockers: [
+            "EXECUTION_PROFILE_NOT_READY",
+            "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+          ],
+          compatibility: {
+            status: "unsupported",
+            observedVersion: "1.19.4",
+            executablePath,
+            contractId: "intranet-opencode-capability-contract.v1",
+            verifiedReferenceVersion: "1.18.9",
+            contractDigest: "d".repeat(64),
+            verifiedCapabilities: ["cli.direct-spawn", "cli.direct-spawn", rawSecret],
+            deferredCapabilities: ["generation.role-output-v2"],
+            missingCapabilities: [{
+              id: "cli.export-session-json",
+              label: rawSecret,
+              recoveryAction: rawProfilePath,
+            }],
+            stdout: rawSecret,
+          },
+          profileBinding: {
+            passedToService: false,
+            loaded: false,
+            path: rawProfilePath,
+          },
+          stderr: rawSecret,
+        };
+      },
+      async develop() {
+        throw new Error("not exercised");
+      },
+      async validate() {
+        throw new Error("not exercised");
+      },
+    },
+  });
+
+  const readiness = await workbench.doctorGeneration({
+    context: { projectId: "project-alpha", actorId: "local-operator" },
+  });
+
+  assert.deepEqual(readiness.compatibility, {
+    status: "unsupported",
+    observedVersion: "1.19.4",
+    executablePath,
+    contractId: "intranet-opencode-capability-contract.v1",
+    verifiedReferenceVersion: "1.18.9",
+    contractDigest: "d".repeat(64),
+    verifiedCapabilities: ["cli.direct-spawn"],
+    deferredCapabilities: ["generation.role-output-v2"],
+    missingCapabilities: [{
+      id: "cli.export-session-json",
+      label: "Exported sessions are valid JSON transcripts",
+      recoveryAction: "Install or select an OpenCode CLI that supports JSON session export, then re-run compatibility verification.",
+    }],
+  });
+  assert.deepEqual(readiness.profileBinding, {
+    passedToService: false,
+    loaded: false,
+  });
+  assert.deepEqual(readiness.recoveryActions.map(({ id }) => id), [
+    "provide-generation-profile",
+    "select-compatible-opencode",
+    "refresh-readiness",
+  ]);
+  const serialized = JSON.stringify(readiness);
+  assert.equal(serialized.includes(rawProfilePath), false);
+  assert.equal(serialized.includes(rawSecret), false);
+  assert.equal(serialized.includes("stdout"), false);
+  assert.equal(serialized.includes("stderr"), false);
+});
+
 test("generation accepts an exact reviewed secret-isolation binding while keeping raw target secrets outside every candidate input", async (t) => {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mvp1-reviewed-secret-boundary-"));
   t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));

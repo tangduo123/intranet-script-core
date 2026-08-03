@@ -707,6 +707,15 @@ test("the intranet control-center process starts fail-closed and removes its pid
   assert.equal(doctor.combination, null);
   assert.equal(doctor.supportedCombination, null);
   assert.equal(doctor.doctorReceipt, null);
+  assert.equal(doctor.compatibility.status, "revalidation-required");
+  assert.equal(doctor.compatibility.observedVersion, null);
+  assert.deepEqual(doctor.compatibility.missingCapabilities, []);
+  assert.deepEqual(doctor.profileBinding, { passedToService: false, loaded: false });
+  assert.deepEqual(doctor.recoveryActions.map(({ id }) => id), [
+    "provide-generation-profile",
+    "revalidate-opencode-capabilities",
+    "refresh-readiness",
+  ]);
   assert.deepEqual(doctor.profiles, []);
 
   const executeResponse = await fetch(`${baseUrl}/api/intranet/tasks/AUT-SMOKE/execute`, {

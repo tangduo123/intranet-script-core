@@ -36,6 +36,8 @@ const BACKUP_RECEIPT_SCHEMA = "intranet-lifecycle-backup-receipt.v1";
 const RESTORE_RECEIPT_SCHEMA = "intranet-lifecycle-restore-receipt.v1";
 const ROLLBACK_RECEIPT_SCHEMA = "intranet-lifecycle-rollback-receipt.v1";
 const DIRECTORY_RECOVERY_CODE = "LIFECYCLE_DIRECTORY_RECOVERY_REQUIRED";
+const RUNTIME_ENVIRONMENT_NOT_READY_CODE = "LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY";
+const RUNTIME_ENVIRONMENT_RECOVERY_ACTION = "Set each listed environment variable in this PowerShell process, then rerun the same start command.";
 const HEALTH_PATH = "/api/server/health";
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const GIT_OBJECT_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -1341,6 +1343,9 @@ async function startInstallationUnlocked({ installRoot, port }) {
     }
     await rm(statePath, { force: true });
   }
+  const runtimeEnvironmentSnapshot = captureRuntimeEnvironmentReferences(
+    runtimeBinding.configuration.environmentReferences,
+  );
   const instanceRoot = path.join(root, "instance");
   await ensureRealDirectory(instanceRoot, {
     create: true,
@@ -1356,7 +1361,7 @@ async function startInstallationUnlocked({ installRoot, port }) {
       port: selectedPort,
       identity,
       releaseRoot: verified.releaseRoot,
-      environmentReferences: runtimeBinding.configuration.environmentReferences,
+      runtimeEnvironmentSnapshot,
     }),
     stdio: "ignore",
     windowsHide: true,
@@ -1550,23 +1555,14 @@ function createServerEnvironment({
   port,
   identity,
   releaseRoot,
-  environmentReferences,
+  runtimeEnvironmentSnapshot,
 }) {
   const environment = {};
   for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR"]) {
     if (typeof process.env[key] === "string" && process.env[key]) environment[key] = process.env[key];
   }
-  for (const key of [
-    environmentReferences.openCodeCliPath,
-    environmentReferences.generationProfilePath,
-    environmentReferences.targetBaseUrl,
-    ...environmentReferences.credentialRefs,
-    environmentReferences.caFileRef,
-    environmentReferences.httpsProxyRef,
-    environmentReferences.noProxyRef,
-  ]) {
-    if (key === null || Object.hasOwn(environment, key)) continue;
-    if (typeof process.env[key] === "string") environment[key] = process.env[key];
+  for (const [key, value] of Object.entries(runtimeEnvironmentSnapshot)) {
+    environment[key] = value;
   }
   return {
     ...environment,
@@ -1586,6 +1582,34 @@ function createServerEnvironment({
       "cli.js",
     ),
   };
+}
+
+function captureRuntimeEnvironmentReferences(environmentReferences) {
+  const declaredReferences = [...new Set([
+    environmentReferences.openCodeCliPath,
+    environmentReferences.generationProfilePath,
+    environmentReferences.targetBaseUrl,
+    ...environmentReferences.credentialRefs,
+    environmentReferences.caFileRef,
+    environmentReferences.httpsProxyRef,
+    environmentReferences.noProxyRef,
+  ].filter((reference) => reference !== null))]
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  const capturedEntries = declaredReferences.map((reference) => [reference, process.env[reference]]);
+  const missingEnvironmentReferences = capturedEntries
+    .filter(([, value]) => typeof value !== "string" || value.trim() === "")
+    .map(([reference]) => reference);
+  if (missingEnvironmentReferences.length > 0) {
+    const error = lifecycleError(
+      10,
+      RUNTIME_ENVIRONMENT_NOT_READY_CODE,
+      RUNTIME_ENVIRONMENT_RECOVERY_ACTION,
+    );
+    error.missingEnvironmentReferences = Object.freeze([...missingEnvironmentReferences]);
+    error.recoveryAction = RUNTIME_ENVIRONMENT_RECOVERY_ACTION;
+    throw error;
+  }
+  return Object.freeze(Object.fromEntries(capturedEntries));
 }
 
 function healthMatches({ health, identity, pid }) {
@@ -3141,6 +3165,14 @@ async function main() {
       `CODE=${typeof reportedError?.code === "string" && reportedError.code.startsWith("LIFECYCLE_")
         ? reportedError.code
         : "LIFECYCLE_INTERNAL_ERROR"}`,
+      ...(reportedError?.code === RUNTIME_ENVIRONMENT_NOT_READY_CODE
+        && Array.isArray(reportedError.missingEnvironmentReferences)
+        ? [`MISSING_ENVIRONMENT_REFERENCES=${reportedError.missingEnvironmentReferences.join(",")}`]
+        : []),
+      ...(reportedError?.code === RUNTIME_ENVIRONMENT_NOT_READY_CODE
+        && reportedError.recoveryAction === RUNTIME_ENVIRONMENT_RECOVERY_ACTION
+        ? [`RECOVERY_ACTION=${RUNTIME_ENVIRONMENT_RECOVERY_ACTION}`]
+        : []),
       "",
     ].join("\n");
     try {

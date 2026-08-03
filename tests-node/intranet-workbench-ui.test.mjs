@@ -50,7 +50,7 @@ nodeTest("MVP1 UI 保留生成审阅、只通过项目级 Run 合同执行且不
   assert.doesNotMatch(script, /api\/intranet\/tasks\/[^\n]*(?:execute|results)/, "legacy task-scoped execution/results APIs must remain unused");
   assert.doesNotMatch(`${html}\n${script}`, /INTRA(?:2|3|[-— ]?[23])/iu);
   assert.match(`${html}\n${script}`, /MVP1/iu);
-  assert.match(`${html}\n${script}`, /OpenCode 1\.18\.9/iu);
+  assert.match(`${html}\n${script}`, /OpenCode (?:能力合同|capability contract)/iu);
 });
 
 test("中文为默认界面，切换到 English 后会持久化且不会翻译用户数据", async () => {
@@ -401,6 +401,7 @@ test("页面启动只读取本地 doctor，用户点击警示按钮后才 POST G
     const page = await browser.newPage();
     await page.goto(app.url);
     await page.getByText("此操作将调用已配置的 OpenCode 与 model endpoint；页面启动和状态刷新不会调用。", { exact: true }).waitFor();
+    await page.getByText("需要重新验证", { exact: true }).waitFor();
     await page.getByRole("button", { name: "运行 Generation 预检", exact: true }).waitFor();
     assert.equal(app.requests.some(({ method, pathname }) => (
       method === "POST" && pathname === "/api/intranet/generation/preflight"
@@ -408,10 +409,98 @@ test("页面启动只读取本地 doctor，用户点击警示按钮后才 POST G
 
     await page.getByRole("button", { name: "运行 Generation 预检", exact: true }).click();
     await page.getByText("OpenCode 工具链已就绪", { exact: true }).waitFor();
+    await page.getByText("兼容", { exact: true }).waitFor();
     const request = app.requests.find(({ method, pathname }) => (
       method === "POST" && pathname === "/api/intranet/generation/preflight"
     ));
     assert.match(request?.headers["idempotency-key"] || "", /^ui-generation-preflight-/);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("Generation 未就绪时显示兼容性、profile 传递和安全恢复入口", async () => {
+  const executablePath = "C:\\Program Files\\OpenCode\\opencode.exe";
+  const rawProfilePath = "C:\\operator-private\\sealed-generation-profile.json";
+  let doctorReads = 0;
+  const app = await startWorkbenchApp({
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        doctorReads += 1;
+        return {
+          payload: {
+            ok: true,
+            ready: false,
+            blockers: [
+              "EXECUTION_PROFILE_NOT_READY",
+              "GENERATION_FUTURE_PROTOCOL_CHANGED",
+              "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+              "GENERATION_PROFILE_PATH_MISSING",
+            ],
+            compatibility: {
+              status: "unsupported",
+              observedVersion: "1.19.4",
+              verifiedReferenceVersion: "1.18.9",
+              executablePath,
+              contractId: "intranet-opencode-capability-contract.v1",
+              missingCapabilities: [{
+                id: "cli.export-session-json",
+                label: "Exported sessions are valid JSON transcripts",
+                recoveryAction: "Install or select an OpenCode CLI that supports JSON session export, then re-run compatibility verification.",
+              }],
+            },
+            profileBinding: { passedToService: false, loaded: false },
+            recoveryActions: [
+              {
+                id: "provide-generation-profile",
+                label: "Pass the sealed Generation profile to the service and restart it.",
+              },
+              {
+                id: "select-compatible-opencode",
+                label: "Select an OpenCode CLI that satisfies every required capability.",
+              },
+              {
+                id: "refresh-readiness",
+                label: "Refresh local readiness without contacting a model.",
+              },
+            ],
+            profiles: [],
+            unsafeProfilePath: rawProfilePath,
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+
+    for (const text of [
+      "不兼容",
+      "1.19.4",
+      "1.18.9",
+      executablePath,
+      "导出的 session 必须是有效 JSON transcript",
+      "未传入服务",
+      "未加载",
+      "在启动服务的同一 PowerShell 会话传入已封存 Generation profile，然后重启服务。",
+      "Generation 尚未就绪；请按下方“下一步”恢复。诊断码：GENERATION_FUTURE_PROTOCOL_CHANGED",
+    ]) {
+      await page.getByText(text, { exact: true }).waitFor();
+    }
+    assert.equal((await page.locator("#generationDoctor").textContent()).includes("EXECUTION_PROFILE_NOT_READY"), false);
+    assert.equal((await page.locator("#generationDoctor").textContent()).includes(rawProfilePath), false);
+
+    await page.getByRole("button", { name: "刷新兼容状态（不调用模型）", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#generationDoctor")?.getAttribute("aria-busy") === "false");
+    assert.equal(doctorReads, 2);
+    assert.equal(app.requests.some(({ method, pathname }) => (
+      method === "POST" && pathname === "/api/intranet/generation/preflight"
+    )), false);
+    await page.getByText("此操作将调用已配置的 OpenCode 与 model endpoint；页面启动和状态刷新不会调用。", { exact: true }).waitFor();
   } finally {
     await browser.close();
     await app.close();

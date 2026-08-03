@@ -6,7 +6,7 @@ const copy = {
   zh: {
     documentTitle: "intranet-script-core MVP1",
     skipToContent: "跳到主要内容",
-    localWorkbench: "MVP1 · OpenCode 1.18.9",
+    localWorkbench: "MVP1 · OpenCode 能力合同",
     appTitle: "自动化脚本生成核心",
     productPositioning: "核心仅限自动化脚本生成及其确定性生命周期",
     introTitle: "审阅、冻结，再确定性运行",
@@ -109,10 +109,53 @@ const copy = {
     doctorBlocked: "OpenCode 工具链受阻",
     doctorLoadFailed: "工具链诊断读取失败。请检查本机服务后重试。",
     retryDoctor: "重试诊断",
+    refreshGenerationReadiness: "刷新兼容状态（不调用模型）",
+    refreshingGenerationReadiness: "正在刷新本机状态…",
+    generationRefreshNote: "只读取本机服务中的 readiness；不会启动 OpenCode 或调用 model endpoint。",
     runGenerationPreflight: "运行 Generation 预检",
     runningGenerationPreflight: "正在调用 OpenCode/model…",
     generationPreflightWarning: "此操作将调用已配置的 OpenCode 与 model endpoint；页面启动和状态刷新不会调用。",
-    toolchainLabel: "固定组合",
+    toolchainLabel: "能力合同",
+    compatibilityStatusLabel: "兼容状态",
+    compatibilityCompatible: "兼容",
+    compatibilityRevalidationRequired: "需要重新验证",
+    compatibilityUnsupported: "不兼容",
+    detectedOpenCodeVersionLabel: "检测到的 OpenCode 版本",
+    verifiedReferenceVersionLabel: "已验证参考版本（仅作 provenance）",
+    openCodeExecutableLabel: "OpenCode 原生可执行文件",
+    capabilityContractLabel: "能力合同",
+    diagnosticUnavailable: "尚未检测",
+    profilePassedToServiceLabel: "Generation profile 已传入服务",
+    profileLoadedLabel: "Generation profile 已加载",
+    profilePassed: "已传入服务",
+    profileNotPassed: "未传入服务",
+    profileLoaded: "已加载",
+    profileNotLoaded: "未加载",
+    profileBindingUnknown: "无法确认",
+    missingCapabilitiesTitle: "缺少的 OpenCode 能力",
+    missingCapabilitiesNone: "没有检测到缺失能力。",
+    missingCapabilityFallback: "缺少能力",
+    recoveryActionsTitle: "下一步",
+    recoveryActionFallback: "修复本机配置后刷新兼容状态。",
+    generationBlockerFallback: (code) => `Generation 尚未就绪；请按下方“下一步”恢复。诊断码：${code}`,
+    capability_cli_direct_spawn: "可以直接启动原生 OpenCode executable",
+    capability_cli_required_command_arguments: "支持产品所需命令和参数形状",
+    capability_cli_debug_config_json: "debug config 输出必须是有效 JSON",
+    capability_cli_session_list_json: "session list 输出必须是有效 JSON",
+    capability_cli_session_delete: "可以删除隔离 session",
+    capability_cli_export_session_json: "导出的 session 必须是有效 JSON transcript",
+    capability_config_pure_isolation: "pure 模式配置必须保持隔离",
+    capability_config_permission_agent_options: "permission 与 agent options 必须符合受审合同",
+    capability_events_generation_jsonl: "Generation 事件必须符合受审 JSONL 协议",
+    capability_generation_completion_v1: "Generation completion 必须符合受审协议",
+    capability_transcript_export_envelope: "导出 transcript 必须使用受审 envelope",
+    capability_generation_role_output_v2: "Generation 角色输出必须符合受审协议",
+    capability_transcript_role_tool_contract: "transcript 角色与工具证据必须符合受审合同",
+    recovery_provide_generation_profile: "在启动服务的同一 PowerShell 会话传入已封存 Generation profile，然后重启服务。",
+    recovery_verify_generation_profile: "重新验证并封存 Generation profile，重启服务后刷新状态。",
+    recovery_select_compatible_opencode: "选择满足全部缺失能力的 OpenCode CLI，然后点击“运行 Generation 预检”重新验证。",
+    recovery_revalidate_opencode_capabilities: "点击“运行 Generation 预检”重新验证 OpenCode 能力；升级或替换 executable 后必须重做。该操作会调用已配置的 OpenCode/model。",
+    recovery_refresh_readiness: "点击“刷新兼容状态（不调用模型）”读取最新本机状态。",
     profileLegend: "选择受审执行配置",
     selectTaskForProfiles: "选择任务后显示可用配置。",
     noGenerationProfiles: "没有可用的受审执行配置。",
@@ -300,6 +343,19 @@ const copy = {
     blocker_GENERATION_MODEL_UNSUPPORTED: "当前模型不在固定支持组合中",
     blocker_GENERATION_PROVIDER_UNSUPPORTED: "当前 provider 不在固定支持组合中",
     blocker_GENERATION_TOOLING_NOT_READY: "官方角色或浏览器工具尚未就绪",
+    blocker_GENERATION_PROFILE_PATH_MISSING: "服务未收到 Generation profile；请在启动服务的同一 PowerShell 会话设置环境后重启",
+    blocker_GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED: "当前 OpenCode 不满足 Generation 能力合同；请查看缺失能力",
+    blocker_GENERATION_DOCTOR_NOT_RUN: "OpenCode 能力需要重新验证",
+    blocker_GENERATION_DOCTOR_RECEIPT_EXPIRED: "兼容性验证已过期；升级、替换或长时间停留后请重新验证",
+    blocker_GENERATION_OPENCODE_CLI_UNAVAILABLE: "无法直接启动配置的原生 OpenCode executable；请检查路径后重新验证",
+    blocker_GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED: "OpenCode 授权或 model 预检未通过；请检查本机 provider 配置后重试",
+    blocker_GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED: "无法从 OpenCode 读取可用 model；请检查本机 provider 配置",
+    blocker_GENERATION_OPENCODE_MCP_NOT_READY: "OpenCode MCP 配置不符合受审合同；请恢复配置隔离后重新验证",
+    blocker_GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID: "OpenCode 生效配置不符合 JSON 与隔离合同；请修复后重新验证",
+    blocker_GENERATION_OPENCODE_SESSION_CLEANUP_FAILED: "OpenCode 隔离 session 未能安全清理；Generation 已关闭，请先修复清理能力",
+    blocker_GENERATION_TOOL_IDENTITY_CHANGED: "doctor 后 OpenCode 或随附工具的二进制身份已变化；必须重新验证",
+    blocker_GENERATION_SEAL_IDENTITY_CHANGED: "已封存 Generation profile 在验证后发生变化；请重新封存并重启服务",
+    blocker_GENERATION_TARGET_BINDING_CHANGED: "受审目标绑定在验证后发生变化；请重新审核并验证",
     blocker_RUN_SCRIPT_NON_EXECUTING: "批准脚本含 HEALER_FIXME；只能记录 blocked / quarantined",
     blocker_RUN_NOT_EXECUTABLE: "冻结清单当前不可执行",
     error_DATASET_JSON_INVALID: "JSON 格式无效。请修正语法后重试。",
@@ -404,7 +460,7 @@ const copy = {
   en: {
     documentTitle: "intranet-script-core MVP1",
     skipToContent: "Skip to main content",
-    localWorkbench: "MVP1 · OpenCode 1.18.9",
+    localWorkbench: "MVP1 · OpenCode capability contract",
     appTitle: "Automation script generation core",
     productPositioning: "Core is limited to automation script generation and its deterministic lifecycle",
     introTitle: "Review, freeze, then run deterministically",
@@ -507,10 +563,53 @@ const copy = {
     doctorBlocked: "OpenCode toolchain is blocked",
     doctorLoadFailed: "Toolchain diagnostics could not be loaded. Check the local service and retry.",
     retryDoctor: "Retry diagnostics",
+    refreshGenerationReadiness: "Refresh compatibility (no model call)",
+    refreshingGenerationReadiness: "Refreshing local status…",
+    generationRefreshNote: "This only reads readiness from the local service; it does not start OpenCode or call the model endpoint.",
     runGenerationPreflight: "Run Generation preflight",
     runningGenerationPreflight: "Calling OpenCode/model…",
     generationPreflightWarning: "This action calls the configured OpenCode and model endpoint; page startup and status refresh do not.",
-    toolchainLabel: "Fixed combination",
+    toolchainLabel: "Capability contract",
+    compatibilityStatusLabel: "Compatibility",
+    compatibilityCompatible: "Compatible",
+    compatibilityRevalidationRequired: "Revalidation required",
+    compatibilityUnsupported: "Unsupported",
+    detectedOpenCodeVersionLabel: "Detected OpenCode version",
+    verifiedReferenceVersionLabel: "Verified reference version (provenance only)",
+    openCodeExecutableLabel: "Native OpenCode executable",
+    capabilityContractLabel: "Capability contract",
+    diagnosticUnavailable: "Not detected",
+    profilePassedToServiceLabel: "Generation profile passed to service",
+    profileLoadedLabel: "Generation profile loaded",
+    profilePassed: "Passed to service",
+    profileNotPassed: "Not passed to service",
+    profileLoaded: "Loaded",
+    profileNotLoaded: "Not loaded",
+    profileBindingUnknown: "Unknown",
+    missingCapabilitiesTitle: "Missing OpenCode capabilities",
+    missingCapabilitiesNone: "No missing capability was detected.",
+    missingCapabilityFallback: "Missing capability",
+    recoveryActionsTitle: "Next steps",
+    recoveryActionFallback: "Correct the local configuration, then refresh compatibility.",
+    generationBlockerFallback: (code) => `Generation is not ready. Follow the next steps below to recover. Diagnostic code: ${code}`,
+    capability_cli_direct_spawn: "The native OpenCode executable can be spawned directly",
+    capability_cli_required_command_arguments: "Required commands and argument shapes are supported",
+    capability_cli_debug_config_json: "Debug configuration output is valid JSON",
+    capability_cli_session_list_json: "Session listing output is valid JSON",
+    capability_cli_session_delete: "Isolated sessions can be deleted",
+    capability_cli_export_session_json: "Exported sessions are valid JSON transcripts",
+    capability_config_pure_isolation: "Pure-mode configuration remains isolated",
+    capability_config_permission_agent_options: "Permission and agent options match the reviewed contract",
+    capability_events_generation_jsonl: "Generation events follow the reviewed JSONL protocol",
+    capability_generation_completion_v1: "Generation completion follows the reviewed protocol",
+    capability_transcript_export_envelope: "Exported transcripts use the reviewed envelope",
+    capability_generation_role_output_v2: "Generation role output follows the reviewed protocol",
+    capability_transcript_role_tool_contract: "Transcript role and tool evidence follows the reviewed contract",
+    recovery_provide_generation_profile: "Pass the sealed Generation profile in the same PowerShell session that starts the service, then restart it.",
+    recovery_verify_generation_profile: "Verify and seal the Generation profile again, restart the service, then refresh status.",
+    recovery_select_compatible_opencode: "Select an OpenCode CLI that satisfies every missing capability, then choose “Run Generation preflight” to revalidate it.",
+    recovery_revalidate_opencode_capabilities: "Select “Run Generation preflight” to revalidate OpenCode after upgrading or replacing the executable. This calls the configured OpenCode/model.",
+    recovery_refresh_readiness: "Select “Refresh compatibility (no model call)” to read the latest local status.",
     profileLegend: "Select a reviewed execution profile",
     selectTaskForProfiles: "Select a task to see available profiles.",
     noGenerationProfiles: "No reviewed execution profiles are available.",
@@ -698,6 +797,19 @@ const copy = {
     blocker_GENERATION_MODEL_UNSUPPORTED: "The model is outside the fixed supported combination",
     blocker_GENERATION_PROVIDER_UNSUPPORTED: "The provider is outside the fixed supported combination",
     blocker_GENERATION_TOOLING_NOT_READY: "The official roles or browser tooling are not ready",
+    blocker_GENERATION_PROFILE_PATH_MISSING: "The service did not receive the Generation profile; set it in the same PowerShell session and restart the service",
+    blocker_GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED: "This OpenCode CLI does not satisfy the Generation capability contract; inspect the missing capabilities",
+    blocker_GENERATION_DOCTOR_NOT_RUN: "OpenCode capabilities require revalidation",
+    blocker_GENERATION_DOCTOR_RECEIPT_EXPIRED: "Compatibility verification expired; revalidate after an upgrade, replacement, or extended delay",
+    blocker_GENERATION_OPENCODE_CLI_UNAVAILABLE: "The configured native OpenCode executable cannot be spawned directly; check its path and revalidate",
+    blocker_GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED: "OpenCode authorization or model preflight failed; check the local provider configuration and retry",
+    blocker_GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED: "OpenCode model discovery failed; check the local provider configuration",
+    blocker_GENERATION_OPENCODE_MCP_NOT_READY: "OpenCode MCP configuration does not satisfy the reviewed contract; restore isolation and revalidate",
+    blocker_GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID: "The effective OpenCode configuration does not satisfy the JSON and isolation contract; correct it and revalidate",
+    blocker_GENERATION_OPENCODE_SESSION_CLEANUP_FAILED: "The isolated OpenCode session could not be cleaned up safely; Generation remains closed until cleanup is fixed",
+    blocker_GENERATION_TOOL_IDENTITY_CHANGED: "The OpenCode or bundled-tool identity changed after doctor verification; revalidation is required",
+    blocker_GENERATION_SEAL_IDENTITY_CHANGED: "The sealed Generation profile changed after verification; seal it again and restart the service",
+    blocker_GENERATION_TARGET_BINDING_CHANGED: "The reviewed target binding changed after verification; review and verify it again",
     blocker_RUN_SCRIPT_NON_EXECUTING: "The approved script contains HEALER_FIXME; only blocked / quarantined may be recorded",
     blocker_RUN_NOT_EXECUTABLE: "The frozen manifest is not currently executable",
     error_DATASET_JSON_INVALID: "The JSON is invalid. Fix its syntax and try again.",
@@ -825,6 +937,7 @@ const state = {
   doctor: null,
   doctorError: null,
   doctorPending: true,
+  doctorOperation: "refresh",
   doctorEpoch: 0,
   doctorController: null,
   selectedProfileKey: null,
@@ -906,6 +1019,7 @@ const elements = {
   bindDataset: document.querySelector("#bindDataset"),
   preflightStatus: document.querySelector("#preflightStatus"),
   generationDoctor: document.querySelector("#generationDoctor"),
+  generationRefresh: document.querySelector("#generationRefresh"),
   generationPreflight: document.querySelector("#generationPreflight"),
   profilePicker: document.querySelector("#profilePicker"),
   generateScript: document.querySelector("#generateScript"),
@@ -973,6 +1087,7 @@ document.querySelectorAll("[data-locale]").forEach((button) => {
 elements.taskForm?.addEventListener("submit", createTask);
 elements.datasetForm?.addEventListener("submit", saveDataset);
 elements.bindDataset?.addEventListener("click", bindDataset);
+elements.generationRefresh?.addEventListener("click", loadGenerationDoctor);
 elements.generationPreflight?.addEventListener("click", runGenerationPreflight);
 elements.generateScript?.addEventListener("click", generateCandidate);
 elements.cancelGeneration?.addEventListener("click", () => cancelGeneration(false));
@@ -1054,6 +1169,7 @@ async function loadGenerationDoctor() {
   const controller = new AbortController();
   state.doctorController = controller;
   state.doctorPending = true;
+  state.doctorOperation = "refresh";
   state.doctorError = null;
   renderDoctor();
   renderGenerationControls();
@@ -1069,6 +1185,8 @@ async function loadGenerationDoctor() {
   } finally {
     if (epoch === state.doctorEpoch) {
       state.doctorPending = false;
+      state.doctorOperation = null;
+      state.doctorController = null;
       elements.generationDoctor?.setAttribute("aria-busy", "false");
       renderDoctor();
       renderProfiles();
@@ -1080,6 +1198,7 @@ async function loadGenerationDoctor() {
 async function runGenerationPreflight() {
   if (state.doctorPending) return;
   state.doctorPending = true;
+  state.doctorOperation = "preflight";
   state.doctorError = null;
   renderDoctor();
   try {
@@ -1096,6 +1215,7 @@ async function runGenerationPreflight() {
     state.doctorError = error;
   } finally {
     state.doctorPending = false;
+    state.doctorOperation = null;
     renderDoctor();
     renderProfiles();
     renderGenerationControls();
@@ -1107,9 +1227,15 @@ function renderDoctor() {
   const dictionary = copy[state.locale];
   elements.generationDoctor.innerHTML = "";
   elements.generationDoctor.setAttribute("aria-busy", String(state.doctorPending));
+  if (elements.generationRefresh) {
+    elements.generationRefresh.disabled = state.doctorPending;
+    elements.generationRefresh.textContent = state.doctorPending && state.doctorOperation === "refresh"
+      ? dictionary.refreshingGenerationReadiness
+      : dictionary.refreshGenerationReadiness;
+  }
   if (elements.generationPreflight) {
     elements.generationPreflight.disabled = state.doctorPending;
-    elements.generationPreflight.textContent = state.doctorPending
+    elements.generationPreflight.textContent = state.doctorPending && state.doctorOperation === "preflight"
       ? dictionary.runningGenerationPreflight
       : dictionary.runGenerationPreflight;
   }
@@ -1127,12 +1253,29 @@ function renderDoctor() {
   heading.textContent = ready ? dictionary.doctorReady : dictionary.doctorBlocked;
   elements.generationDoctor.append(heading);
 
+  const compatibility = state.doctor?.compatibility || {};
+  const compatibilityStatus = ["compatible", "revalidation-required", "unsupported"].includes(compatibility.status)
+    ? compatibility.status
+    : (ready ? "compatible" : "revalidation-required");
+  const profileBinding = state.doctor?.profileBinding || {};
   const combination = state.doctor?.combination || state.doctor?.supportedCombination;
+  const facts = document.createElement("dl");
+  facts.className = "toolchain-facts";
+  for (const [label, value] of [
+    [dictionary.compatibilityStatusLabel, localizedCompatibilityStatus(compatibilityStatus)],
+    [dictionary.detectedOpenCodeVersionLabel, compatibility.observedVersion || dictionary.diagnosticUnavailable],
+    [dictionary.verifiedReferenceVersionLabel, compatibility.verifiedReferenceVersion || combination?.openCodeVersion || dictionary.diagnosticUnavailable],
+    [dictionary.openCodeExecutableLabel, compatibility.executablePath || dictionary.diagnosticUnavailable],
+    [dictionary.capabilityContractLabel, compatibility.contractId || dictionary.diagnosticUnavailable],
+    [dictionary.profilePassedToServiceLabel, localizedProfileBinding(profileBinding.passedToService, "passed")],
+    [dictionary.profileLoadedLabel, localizedProfileBinding(profileBinding.loaded, "loaded")],
+  ]) appendDefinition(facts, label, value);
+  elements.generationDoctor.append(facts);
+
   if (combination) {
-    const facts = document.createElement("dl");
-    facts.className = "toolchain-facts";
+    const combinationFacts = document.createElement("dl");
+    combinationFacts.className = "toolchain-facts";
     for (const [label, value] of [
-      ["OpenCode", combination.openCodeVersion],
       ["Node", combination.nodeVersion],
       ["Playwright", combination.playwrightVersion],
       ["Provider", combination.provider],
@@ -1148,12 +1291,55 @@ function renderDoctor() {
       const description = document.createElement("dd");
       description.textContent = String(value);
       wrapper.append(term, description);
-      facts.append(wrapper);
+      combinationFacts.append(wrapper);
     }
-    elements.generationDoctor.append(facts);
+    elements.generationDoctor.append(combinationFacts);
   }
-  const blockers = makeBlockerList(state.doctor?.blockers || []);
+
+  const missingCapabilities = Array.isArray(compatibility.missingCapabilities)
+    ? compatibility.missingCapabilities
+    : [];
+  const capabilityHeading = document.createElement("h4");
+  capabilityHeading.textContent = dictionary.missingCapabilitiesTitle;
+  elements.generationDoctor.append(capabilityHeading);
+  if (missingCapabilities.length === 0) {
+    elements.generationDoctor.append(makeMessage(dictionary.missingCapabilitiesNone, "candidate-note"));
+  } else {
+    const capabilityList = document.createElement("ul");
+    capabilityList.className = "blocker-list";
+    for (const capabilityValue of missingCapabilities) {
+      const capability = typeof capabilityValue === "string" ? { id: capabilityValue } : capabilityValue || {};
+      const item = document.createElement("li");
+      const code = document.createElement("code");
+      code.textContent = capability.id || "opencode.capability";
+      const label = document.createElement("span");
+      label.textContent = localizedCapability(capability);
+      item.append(code, label);
+      capabilityList.append(item);
+    }
+    elements.generationDoctor.append(capabilityList);
+  }
+
+  const blockers = makeBlockerList(state.doctor?.blockers || [], {
+    showCode: false,
+    localize: localizedGenerationBlocker,
+  });
   if (blockers.childElementCount) elements.generationDoctor.append(blockers);
+
+  const recoveryHeading = document.createElement("h4");
+  recoveryHeading.textContent = dictionary.recoveryActionsTitle;
+  const recoveryList = document.createElement("ol");
+  recoveryList.className = "blocker-list";
+  const recoveryActions = Array.isArray(state.doctor?.recoveryActions) && state.doctor.recoveryActions.length > 0
+    ? state.doctor.recoveryActions
+    : [{ id: "refresh-readiness" }];
+  for (const actionValue of recoveryActions) {
+    const action = typeof actionValue === "string" ? { id: actionValue } : actionValue || {};
+    const item = document.createElement("li");
+    item.textContent = localizedRecoveryAction(action);
+    recoveryList.append(item);
+  }
+  elements.generationDoctor.append(recoveryHeading, recoveryList);
 }
 
 async function loadTasks() {
@@ -2223,7 +2409,7 @@ function resetTaskScopedState() {
   state.reviewError = null;
 }
 
-function makeBlockerList(blockers) {
+function makeBlockerList(blockers, { showCode = true, localize = localizedBlocker } = {}) {
   const list = document.createElement("ul");
   list.className = "blocker-list";
   for (const blockerValue of blockers || []) {
@@ -2235,8 +2421,9 @@ function makeBlockerList(blockers) {
     const context = [blocker.profileId, blocker.id, blocker.key, blocker.field, blocker.path]
       .filter((value) => typeof value === "string" && value)
       .join(" · ");
-    message.textContent = `${localizedBlocker(blocker)}${context ? ` · ${context}` : ""}`;
-    item.append(code, message);
+    message.textContent = `${localize(blocker)}${context ? ` · ${context}` : ""}`;
+    if (showCode) item.append(code);
+    item.append(message);
     list.append(item);
   }
   return list;
@@ -3922,6 +4109,38 @@ function renderFormErrors() {
 
 function localizedBlocker(blocker) {
   return copy[state.locale][`blocker_${blocker?.code}`] || blocker?.code || "—";
+}
+
+function localizedGenerationBlocker(blocker) {
+  const dictionary = copy[state.locale];
+  return dictionary[`blocker_${blocker?.code}`]
+    || dictionary.generationBlockerFallback(blocker?.code || "GENERATION_NOT_READY");
+}
+
+function localizedCompatibilityStatus(status) {
+  return copy[state.locale][{
+    compatible: "compatibilityCompatible",
+    "revalidation-required": "compatibilityRevalidationRequired",
+    unsupported: "compatibilityUnsupported",
+  }[status]] || copy[state.locale].compatibilityRevalidationRequired;
+}
+
+function localizedProfileBinding(value, kind) {
+  if (typeof value !== "boolean") return copy[state.locale].profileBindingUnknown;
+  if (kind === "passed") return copy[state.locale][value ? "profilePassed" : "profileNotPassed"];
+  return copy[state.locale][value ? "profileLoaded" : "profileNotLoaded"];
+}
+
+function localizedCapability(capability) {
+  const id = typeof capability?.id === "string" ? capability.id : "opencode.capability";
+  const key = `capability_${id.replace(/[^a-z0-9]+/giu, "_")}`;
+  return copy[state.locale][key] || `${copy[state.locale].missingCapabilityFallback}: ${id}`;
+}
+
+function localizedRecoveryAction(action) {
+  const id = typeof action?.id === "string" ? action.id : "";
+  const key = `recovery_${id.replace(/[^a-z0-9]+/giu, "_")}`;
+  return copy[state.locale][key] || copy[state.locale].recoveryActionFallback;
 }
 
 function localizedTaskStatus(status) {

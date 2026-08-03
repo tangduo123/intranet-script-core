@@ -1,6 +1,6 @@
 # 安装
 
-本安装文档适用于 MVP1 与外部 OpenCode 1.18.9 宿主；核心仅限自动化脚本生成及其确定性生命周期。
+本安装文档适用于 MVP1 与经随附 OpenCode 能力合同验证之外部宿主；核心仅限自动化脚本生成及其确定性生命周期。
 
 ## 从 GitHub Release 取得
 
@@ -56,7 +56,9 @@ current pointer；中途失败不得留下可被误认成当前版本的半安�
 普通客户不要先复制 runtime 示例并猜测 Generation 引用。按
 [用户操作指南](USER-GUIDE.zh-CN.md) 的唯一完整顺序继续：
 
-1. 校验 OpenCode 1.18.9，并用 `opencode auth list`、`opencode models <provider>` 发现候选；
+1. 记录 OpenCode 版本作为 provenance，并用 `opencode auth list`、`opencode models <provider>`
+   发现候选；实际准入由后续 CLI、JSON/event、transcript、permission/agent、Generation 与
+   配置隔离能力合同决定，`1.18.9` 只是已验证参考版本；
 2. 根据 SUT URL 明确选择 `neutral-loopback` 或 `reviewed-intranet`，运行 model-off 的
    `generation-init`，让产品生成 runtime config、endpoint policy 和审核计划；reviewed 模式
    还会生成绑定实际 bytes 摘要的 canonical target network policy；

@@ -60,9 +60,10 @@ const supportedCombination = supportedManifest.combinations[0];
 
 test("missing deployment profile blocks before any executable is probed", async () => {
   let calls = 0;
+  const configuredCliPath = path.join(root, "fixture-opencode.exe");
   const runtime = await createInstalledOpenCodeRuntime({
     workspaceRoot: root,
-    env: {},
+    env: { OPENCODE_CLI_PATH: configuredCliPath },
     async runProcess() {
       calls += 1;
       throw new Error("must not run");
@@ -70,6 +71,9 @@ test("missing deployment profile blocks before any executable is probed", async 
   });
   assert.equal(runtime.diagnosis.ready, false);
   assert.deepEqual(runtime.diagnosis.blockers, ["GENERATION_PROFILE_PATH_MISSING"]);
+  assert.equal(runtime.diagnosis.compatibility.status, "revalidation-required");
+  assert.equal(runtime.diagnosis.compatibility.observedVersion, null);
+  assert.equal(runtime.diagnosis.compatibility.executablePath, configuredCliPath);
   assert.equal(calls, 0);
 });
 
@@ -100,6 +104,211 @@ test("runtime startup and local doctor are model-off until explicit preflight", 
   const callCount = prepared.harness.calls.length;
   assert.deepEqual(await prepared.runtime.scriptDevelopment.preflight(), preflight);
   assert.equal(prepared.harness.calls.length, callCount);
+});
+
+test("a different OpenCode version with the same complete protocol contract is admitted", async (t) => {
+  const prepared = await prepareRuntime(t, { fakeOpenCodeVersion: "1.19.4" });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
+  assert.equal(prepared.runtime.diagnosis.doctorReceipt.openCodeVersion, "1.19.4");
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(output.transcriptReceipt.protocols.export, "opencode-export-role-transcript-v1");
+});
+
+test("doctor exposes a sanitized capability contract and binds its evidence into the receipt", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const { compatibility, doctorReceipt } = prepared.runtime.diagnosis;
+
+  assert.equal(
+    prepared.runtime.diagnosis.combination.openCodeVersionPolicy,
+    "diagnostic-provenance-only",
+  );
+  assert.equal(
+    prepared.runtime.diagnosis.combination.openCodeCapabilityContractId,
+    compatibility.contractId,
+  );
+  assert.equal(
+    prepared.runtime.diagnosis.combination.openCodeCapabilityContractDigest,
+    compatibility.contractDigest,
+  );
+
+  assert.deepEqual(compatibility, {
+    status: "compatible",
+    observedVersion: "1.18.9",
+    verifiedReferenceVersion: "1.18.9",
+    executablePath: prepared.cliPath,
+    contractId: "intranet-opencode-capability-contract.v1",
+    contractDigest: compatibility.contractDigest,
+    verifiedCapabilities: [
+      "cli.direct-spawn",
+      "cli.required-command-arguments",
+      "cli.debug-config-json",
+      "cli.session-list-json",
+      "cli.session-delete",
+      "cli.export-session-json",
+      "config.pure-isolation",
+      "config.permission-agent-options",
+      "events.generation-jsonl",
+      "generation.completion-v1",
+      "transcript.export-envelope",
+    ],
+    deferredCapabilities: [
+      "generation.role-output-v2",
+      "transcript.role-tool-contract",
+    ],
+    missingCapabilities: [],
+  });
+  assert.match(compatibility.contractDigest, /^[a-f0-9]{64}$/);
+  assert.equal(doctorReceipt.openCodeVersion, "1.18.9");
+  assert.equal(doctorReceipt.openCodeVerifiedReferenceVersion, "1.18.9");
+  assert.equal(doctorReceipt.openCodeVersionPolicy, "diagnostic-provenance-only");
+  assert.equal(doctorReceipt.openCodeCapabilityContractId, compatibility.contractId);
+  assert.equal(doctorReceipt.openCodeCapabilityContractDigest, compatibility.contractDigest);
+  assert.deepEqual(doctorReceipt.openCodeVerifiedCapabilities, compatibility.verifiedCapabilities);
+  assert.deepEqual(doctorReceipt.openCodeDeferredCapabilities, compatibility.deferredCapabilities);
+  assert.match(doctorReceipt.openCodeCapabilityEvidenceDigest, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(
+    JSON.stringify(doctorReceipt),
+    new RegExp([
+      escapeRegExp(prepared.profilePath),
+      escapeRegExp(prepared.stagingRoot),
+      "provider-secret",
+      "TOP-SECRET",
+      "stdout",
+      "stderr",
+    ].join("|"), "i"),
+  );
+});
+
+test("capability contract failures use one stable blocker and sanitized missing capabilities", async (t) => {
+  const cases = [
+    {
+      name: "required command argument missing",
+      missing: "cli.required-command-arguments",
+      mutate({ kind, result }) {
+        if (kind !== "preflight") return result;
+        const error = new Error("fixture rejects a required option");
+        error.code = "PROCESS_EXIT_NONZERO";
+        error.stderr = "Unknown option: --agent";
+        throw error;
+      },
+    },
+    {
+      name: "debug config is not JSON",
+      missing: "cli.debug-config-json",
+      mutate({ kind, result }) {
+        return kind === "debug-config" ? outputResult("not-json\n") : result;
+      },
+    },
+    {
+      name: "pure configuration isolation is absent",
+      missing: "config.pure-isolation",
+      mutate({ kind, result }) {
+        if (kind !== "debug-config") return result;
+        const config = JSON.parse(result.stdout);
+        config.plugin = ["ambient-plugin"];
+        return outputResult(`${JSON.stringify(config)}\n`);
+      },
+    },
+    {
+      name: "permission and agent option shape is absent",
+      missing: "config.permission-agent-options",
+      mutate({ kind, result }) {
+        if (kind !== "debug-config") return result;
+        const config = JSON.parse(result.stdout);
+        delete config.agent["playwright-test-planner"].options;
+        return outputResult(`${JSON.stringify(config)}\n`);
+      },
+    },
+    {
+      name: "session list is not JSON",
+      missing: "cli.session-list-json",
+      mutate: (() => {
+        let first = true;
+        return ({ kind, result }) => {
+          if (kind !== "session-list" || !first) return result;
+          first = false;
+          return outputResult("not-json\n");
+        };
+      })(),
+    },
+    {
+      name: "generation event stream is not JSONL",
+      missing: "events.generation-jsonl",
+      mutate({ kind, result }) {
+        return kind === "preflight" ? outputResult(`not-json\n${result.stdout}`) : result;
+      },
+    },
+    {
+      name: "generation completion protocol is absent",
+      missing: "generation.completion-v1",
+      mutate({ kind, result }) {
+        if (kind !== "preflight") return result;
+        const events = parseEvents(result.stdout);
+        const text = events.find((event) => event.type === "text");
+        const payload = JSON.parse(text.part.text);
+        delete payload.outputProtocol;
+        text.part.text = JSON.stringify(payload);
+        return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      },
+    },
+    {
+      name: "session export is not JSON",
+      missing: "cli.export-session-json",
+      mutate({ kind, result, sessionId }) {
+        return kind === "export" && sessionId === "ses_fixture_preflight"
+          ? outputResult("not-json\n")
+          : result;
+      },
+    },
+    {
+      name: "session export JSON has an incompatible transcript envelope",
+      missing: "transcript.export-envelope",
+      verified: ["cli.export-session-json"],
+      mutate({ kind, result, sessionId }) {
+        return kind === "export" && sessionId === "ses_fixture_preflight"
+          ? outputResult(`${JSON.stringify({ info: {}, messages: [] })}\n`)
+          : result;
+      },
+    },
+    {
+      name: "session deletion cannot be confirmed",
+      missing: "cli.session-delete",
+      mutate({ kind, result, sessionId }) {
+        return kind === "delete" && sessionId === "ses_fixture_preflight"
+          ? outputResult("ambiguous cleanup output\n")
+          : result;
+      },
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, { mutate: fixture.mutate });
+      assert.equal(prepared.runtime.diagnosis.ready, false);
+      assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+        "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+      ]);
+      assert.equal(prepared.runtime.diagnosis.compatibility.status, "unsupported");
+      assert.deepEqual(
+        prepared.runtime.diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+        [fixture.missing],
+      );
+      const verifiedCapabilities = prepared.runtime.diagnosis.compatibility.verifiedCapabilities;
+      assert.equal(verifiedCapabilities.includes(fixture.missing), false);
+      for (const capability of fixture.verified || []) {
+        assert.equal(verifiedCapabilities.includes(capability), true);
+      }
+      const publicFailure = JSON.stringify(prepared.runtime.diagnosis);
+      assert.doesNotMatch(publicFailure, /provider-secret|TOP-SECRET|stdout|stderr|not-json/i);
+      assert.doesNotMatch(publicFailure, new RegExp(escapeRegExp(prepared.profilePath), "i"));
+    });
+  }
 });
 
 test("explicit preflight revalidates every pinned local identity after external doctor work", async (t) => {
@@ -141,24 +350,27 @@ test("doctor proves exact config, model, MCP, auth and tool identities in an iso
   assert.deepEqual(await readdir(stagingRoot), []);
 
   const invocations = harness.calls.map(({ options }) => options.args);
+  const preflightCall = harness.calls.find(({ kind }) => kind === "preflight");
   assert.deepEqual(invocations, [
     ["--version"],
     ["--version"],
     [prepared.playwrightCliPath, "--version"],
     ["--pure", "debug", "config"],
+    ["--pure", "session", "list", "--format", "json"],
     ["--pure", "models", "fixture-provider"],
     ["--pure", "mcp", "list"],
     [
       "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json",
-      "--model", "fixture-provider/fixture-model", "--title", harness.calls[6].options.args[9],
-      "--dir", harness.calls[6].options.cwd,
+      "--model", "fixture-provider/fixture-model", "--title", preflightCall.options.args[9],
+      "--dir", preflightCall.options.cwd,
     ],
+    ["--pure", "export", "ses_fixture_preflight"],
     ["--pure", "session", "list", "--format", "json"],
     ["--pure", "session", "delete", "ses_fixture_preflight"],
   ]);
-  assert.equal(harness.calls[6].options.args.includes(harness.calls[6].options.stdin), false);
-  assert.match(harness.calls[6].options.stdin, /intranet-opencode-auth-preflight\.v1/);
-  assert.equal(harness.calls[6].options.maxStdinBytes, 16 * 1024);
+  assert.equal(preflightCall.options.args.includes(preflightCall.options.stdin), false);
+  assert.match(preflightCall.options.stdin, /intranet-opencode-auth-preflight\.v1/);
+  assert.equal(preflightCall.options.maxStdinBytes, 16 * 1024);
   const receiptText = JSON.stringify(runtime.diagnosis.doctorReceipt);
   assert.doesNotMatch(receiptText, /fixture\.internal|TOP-SECRET|OPENCODE_CONFIG|[A-Z]:\\/i);
   assert.match(runtime.diagnosis.doctorReceipt.cliIdentityDigest, /^[a-f0-9]{64}$/);
@@ -218,12 +430,12 @@ test("doctor identifies the exact official Playwright 1.61 Planner Generator Hea
   ]);
 });
 
-test("doctor accepts only the OpenCode 1.18.9 normalized permission and agent option shape", async (t) => {
+test("doctor accepts the capability-contract permission and agent option shape", async (t) => {
   const prepared = await prepareRuntime(t, {
     profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
     mutate({ kind, result }) {
       if (kind !== "debug-config") return result;
-      return outputResult(`${JSON.stringify(normalizeOpenCode1189Config(JSON.parse(result.stdout)))}\n`);
+      return outputResult(`${JSON.stringify(normalizeOpenCodePermissionConfig(JSON.parse(result.stdout)))}\n`);
     },
   });
   assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
@@ -1190,6 +1402,8 @@ test("doctor receipt is deterministic inside a fixed TTL and blocks coherently a
   const expired = await prepared.runtime.scriptDevelopment.doctor();
   assert.equal(expired.ready, false);
   assert.deepEqual(expired.blockers, ["GENERATION_DOCTOR_RECEIPT_EXPIRED"]);
+  assert.equal(expired.compatibility.status, "revalidation-required");
+  assert.equal(expired.doctorReceipt, null);
   prepared.harness.reset();
   await assert.rejects(
     prepared.runtime.scriptDevelopment.develop(
@@ -1207,10 +1421,11 @@ test("generation rehashes pinned tool identities before and after all OpenCode w
   const replacedBefore = await prepareRuntime(t);
   replacedBefore.harness.reset();
   await writeFile(replacedBefore.cliPath, "replaced CLI", "utf8");
-  const doctor = await replacedBefore.runtime.scriptDevelopment.preflight();
+  const doctor = await replacedBefore.runtime.scriptDevelopment.doctor();
   assert.equal(doctor.ready, false);
   assert.deepEqual(doctor.blockers, ["GENERATION_TOOL_IDENTITY_CHANGED"]);
   assert.equal(doctor.doctorReceipt, null);
+  assert.equal(doctor.compatibility.status, "revalidation-required");
   assert.equal(replacedBefore.harness.calls.length, 0);
   await assert.rejects(
     replacedBefore.runtime.scriptDevelopment.develop(
@@ -1992,7 +2207,7 @@ test("doctor fails closed on effective-config, model, MCP and auth preflight dri
   const cases = [
     {
       name: "external plugin",
-      blocker: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
+      blocker: "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
       mutate({ kind, result }) {
         if (kind !== "debug-config") return result;
         const config = JSON.parse(result.stdout);
@@ -2043,10 +2258,9 @@ test("doctor fails closed on effective-config, model, MCP and auth preflight dri
         if (kind !== "preflight") return result;
         const events = parseEvents(result.stdout);
         const text = events.find((event) => event.type === "text");
-        text.part.text = JSON.stringify({
-          schemaVersion: "intranet-opencode-auth-preflight.v1",
-          nonce: "WRONG",
-        });
+        const payload = JSON.parse(text.part.text);
+        payload.nonce = "WRONG";
+        text.part.text = JSON.stringify(payload);
         return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
       },
     },
@@ -2449,8 +2663,8 @@ for (const failure of [
   {
     name: "export",
     expectedCode: "GENERATION_OPENCODE_EXPORT_FAILED",
-    mutate({ kind, result }) {
-      if (kind !== "export") return result;
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId === "ses_fixture_preflight") return result;
       const error = new Error("fixture export failed");
       error.code = "PROCESS_EXIT_NONZERO";
       throw error;
@@ -2487,6 +2701,7 @@ test("request abort signal propagates to the parent and child export subprocesse
   const prepared = await prepareRuntime(t, {
     mutate({ kind, options, result, sessionId }) {
       if (kind !== "export") return result;
+      if (sessionId === "ses_fixture_preflight") return result;
       assert.equal(options.signal, controller.signal);
       if (sessionId !== "ses_fixture_generator") return result;
       const error = new Error("fixture export cancellation");
@@ -2646,6 +2861,7 @@ async function prepareRuntime(t, {
   envOverrides = {},
   beforeInvoke,
   beforeRuntime,
+  fakeOpenCodeVersion = "1.18.9",
   isProcessAlive,
   mutate,
   now,
@@ -2774,7 +2990,7 @@ async function prepareRuntime(t, {
   if (typeof beforeRuntime === "function") {
     await beforeRuntime({ env, profile: resolvedProfile, stagingRoot, temporaryRoot });
   }
-  const harness = createFakeHarness({ beforeInvoke, playwrightCliPath, mutate });
+  const harness = createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPath, mutate });
   const runtimeEnv = wrapEnv(env);
   const runtime = await createInstalledOpenCodeRuntime({
     workspaceRoot: root,
@@ -3014,7 +3230,7 @@ async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
   return { nativeCliPath, npmRoot, packageRoot, shimPath };
 }
 
-function createFakeHarness({ beforeInvoke, playwrightCliPath, mutate }) {
+function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPath, mutate }) {
   const calls = [];
   const sessions = new Set();
   const rootSessions = new Map();
@@ -3081,15 +3297,16 @@ function createFakeHarness({ beforeInvoke, playwrightCliPath, mutate }) {
     } else if (kind === "session-list") {
       result = outputResult(`${JSON.stringify([...rootSessions.values()])}\n`);
     } else {
-      result = await executeFakeCli(kind === "export" && generationContract
-        ? {
-          ...options,
-          env: {
-            ...options.env,
-            AIAUTOTEST_FIXTURE_CONTRACT_JSON: JSON.stringify(generationContract),
-          },
-        }
-        : options);
+      result = await executeFakeCli({
+        ...options,
+        env: {
+          ...options.env,
+          AIAUTOTEST_FIXTURE_OPENCODE_VERSION: fakeOpenCodeVersion,
+          ...(kind === "export" && generationContract
+            ? { AIAUTOTEST_FIXTURE_CONTRACT_JSON: JSON.stringify(generationContract) }
+            : {}),
+        },
+      });
     }
     if (kind === "preflight" || kind === "generation") {
       collectSessions(result.stdout, sessions);
@@ -3687,7 +3904,7 @@ function expandIntoBalancedSteps(result) {
   return outputResult(`${expanded.map(JSON.stringify).join("\n")}\n`);
 }
 
-function normalizeOpenCode1189Config(value) {
+function normalizeOpenCodePermissionConfig(value) {
   const config = structuredClone(value);
   config.permission = {
     ...openCodeToolPermission(config.tools),

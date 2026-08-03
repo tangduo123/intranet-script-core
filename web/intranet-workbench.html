@@ -14,7 +14,7 @@
       <div class="brand-block">
         <span class="brand-stamp" aria-hidden="true">AT</span>
         <div>
-          <p class="kicker" data-i18n="localWorkbench">MVP1 · OpenCode 1.18.9</p>
+          <p class="kicker" data-i18n="localWorkbench">MVP1 · OpenCode 能力合同</p>
           <h1 data-i18n="appTitle">自动化脚本生成核心</h1>
           <p data-i18n="productPositioning">核心仅限自动化脚本生成及其确定性生命周期</p>
         </div>
@@ -177,6 +177,10 @@
           <div class="generation-controls">
             <div id="generationDoctor" class="doctor-status" role="status" aria-live="polite" aria-busy="true">
               <p class="loading-copy" data-i18n="loadingDoctor">正在检查 OpenCode 工具链…</p>
+            </div>
+            <div class="generation-preflight-action">
+              <button id="generationRefresh" class="secondary-button" type="button" data-i18n="refreshGenerationReadiness">刷新兼容状态（不调用模型）</button>
+              <p class="candidate-note" data-i18n="generationRefreshNote">只读取本机服务中的 readiness；不会启动 OpenCode 或调用 model endpoint。</p>
             </div>
             <div class="generation-preflight-action">
               <button id="generationPreflight" class="secondary-button" type="button" data-i18n="runGenerationPreflight">运行 Generation 预检</button>

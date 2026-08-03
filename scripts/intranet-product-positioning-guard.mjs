@@ -53,6 +53,10 @@ const withdrawnTrackerPattern = wholeWordPattern("ji", "ra");
 const withdrawnQueryPattern = wholeWordPattern("j", "ql");
 const withdrawnVendorPattern = wholeWordPattern("at", "lassian");
 const FORBIDDEN_RULES = Object.freeze([
+  Object.freeze({
+    code: "EXACT_OPENCODE_VERSION_ADMISSION",
+    pattern: /(?:only\s+(?:supports?|accepts?|allows?)\s+OpenCode\s+1\.18\.9|(?:只支持|仅支持|必须精确(?:使用|等于)?)\s*OpenCode\s*1\.18\.9)/giu,
+  }),
   Object.freeze({ code: "WITHDRAWN_HOST", pattern: withdrawnHostPattern }),
   Object.freeze({ code: "WITHDRAWN_CHAT_HOST", pattern: withdrawnChatHostPattern }),
   Object.freeze({ code: "WITHDRAWN_TRACKER", pattern: withdrawnTrackerPattern }),
@@ -78,7 +82,10 @@ const FORBIDDEN_RULES = Object.freeze([
 
 const POSITIONING_REQUIREMENTS = Object.freeze([
   Object.freeze({ code: "MVP1", pattern: /\bMVP1\b/iu }),
-  Object.freeze({ code: "OPENCODE_1_18_9", pattern: /\bOpenCode\s+1\.18\.9\b/iu }),
+  Object.freeze({
+    code: "OPENCODE_CAPABILITY_CONTRACT",
+    pattern: /OpenCode[^\r\n]{0,120}(?:capability\s+contract|能力合同)/iu,
+  }),
   Object.freeze({
     code: "AUTOMATION_GENERATION_ONLY",
     pattern: /(?:核心仅限于?自动化脚本生成及其确定性生命周期|core\s+is\s+limited\s+to\s+automation\s+script\s+generation\s+and\s+its\s+deterministic\s+lifecycle)/iu,

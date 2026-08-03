@@ -20,7 +20,7 @@ const requiredPositioningFiles = [
 
 const canonicalPositioning = [
   "MVP1",
-  "OpenCode 1.18.9",
+  "OpenCode host validated by the shipped capability contract",
   "Core is limited to automation script generation and its deterministic lifecycle.",
 ].join("\n");
 
@@ -43,7 +43,7 @@ async function createPositionedFixture(overrides = {}) {
   return root;
 }
 
-test("the positioning guard rejects a required user-facing file that omits the OpenCode-only MVP1 positioning", async () => {
+test("the positioning guard rejects a required user-facing file that omits the OpenCode capability-contract MVP1 positioning", async () => {
   const root = await createPositionedFixture({ "README.md": "# Intranet Script Core\n" });
   try {
     const execution = runGuard(root);
@@ -61,9 +61,27 @@ test("the positioning guard rejects a required user-facing file that omits the O
       {
         code: "POSITIONING_REQUIREMENT_MISSING",
         path: "README.md",
-        requirements: ["MVP1", "OPENCODE_1_18_9", "AUTOMATION_GENERATION_ONLY"],
+        requirements: ["MVP1", "OPENCODE_CAPABILITY_CONTRACT", "AUTOMATION_GENERATION_ONLY"],
       },
     ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the positioning guard rejects a public claim that only OpenCode 1.18.9 is admissible", async () => {
+  const root = await createPositionedFixture({
+    "release/docs/INSTALLATION.zh-CN.md": `${canonicalPositioning}\n只支持 OpenCode 1.18.9。\n`,
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [{
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: "release/docs/INSTALLATION.zh-CN.md",
+      rule: "EXACT_OPENCODE_VERSION_ADMISSION",
+      lines: [4],
+    }]);
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

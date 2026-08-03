@@ -1,3 +1,34 @@
+# intranet-script-core 0.1.0-rc.8
+
+`0.1.0-rc.8` replaces exact version admission with an explicit
+OpenCode capability contract while retaining OpenCode 1.18.9 as verified-reference
+provenance. The contract verifies the native executable, required CLI argument
+shapes, JSON/JSONL events, isolated session export and cleanup, permission/agent
+configuration, Generation completion, and transcript envelope before the host
+is admitted.
+
+The lifecycle `start` path now captures and validates every declared runtime
+environment reference before it spawns the detached service. A missing sealed
+Generation profile fails closed with only symbolic reference names and an exact
+recovery action; no secret, environment value, or profile path is exposed. The
+workbench reports the observed OpenCode version and executable, capability
+status, missing capabilities, profile handoff/load state, and model-off refresh
+actions without turning a fixture version into a real compatibility claim.
+
+Download exactly these three custom assets from the matching prerelease:
+
+- `intranet-script-core-0.1.0-rc.8.zip`
+- `intranet-script-core-0.1.0-rc.8.zip.sha256`
+- `intranet-script-core-0.1.0-rc.8.build-receipt.json`
+
+Real OpenCode/provider/model interoperability, external SUTs, external ticketing
+systems, OS canary, and target deployment were not run for this candidate. rc.7 remains immutable:
+commit `6492d7386e31e956b2ba031d80e911464d847e52`, annotated tag object
+`622f6a663d1e5d1ce08077810ce94cb2edc5f80b`, and release digest
+`b4c226481705f1fd7a4342ca4fa856b3db1ee212846f0d6513b72bb3b5761507`.
+The core remains limited to automation script generation and its deterministic
+lifecycle.
+
 # intranet-script-core 0.1.0-rc.7
 
 `0.1.0-rc.7` repairs the customer-guide version drift found after the rc.6

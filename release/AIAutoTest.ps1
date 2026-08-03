@@ -349,11 +349,39 @@ function Test-StartLifecycleResultProtocol {
     }
 
     $supportedFailureExitCodes = @(2, 10, 11, 12, 13, 14, 15)
-    return $lines.Count -eq 3 -and
-        $lines[0] -ceq "INTRANET_LIFECYCLE=FAIL" -and
-        $lines[1] -ceq "COMMAND=start" -and
-        $lines[2] -cmatch '^CODE=LIFECYCLE_[A-Z0-9]+(?:_[A-Z0-9]+)*$' -and
-        $supportedFailureExitCodes -contains $ChildExitCode
+    if ($lines.Count -lt 3 -or
+        $lines[0] -cne "INTRANET_LIFECYCLE=FAIL" -or
+        $lines[1] -cne "COMMAND=start" -or
+        $lines[2] -cnotmatch '^CODE=LIFECYCLE_[A-Z0-9]+(?:_[A-Z0-9]+)*$' -or
+        $supportedFailureExitCodes -notcontains $ChildExitCode) {
+        return $false
+    }
+    if ($lines.Count -eq 3) {
+        return $lines[2] -cne "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY"
+    }
+    if ($lines.Count -ne 5 -or
+        $lines[2] -cne "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY" -or
+        $ChildExitCode -ne 10 -or
+        -not $lines[3].StartsWith("MISSING_ENVIRONMENT_REFERENCES=", [StringComparison]::Ordinal) -or
+        $lines[4] -cne "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.") {
+        return $false
+    }
+    $referenceText = $lines[3].Substring("MISSING_ENVIRONMENT_REFERENCES=".Length)
+    if ([string]::IsNullOrEmpty($referenceText)) {
+        return $false
+    }
+    $references = @($referenceText.Split([char]44))
+    $previousReference = $null
+    foreach ($reference in $references) {
+        if ($reference.Length -gt 128 -or
+            $reference -cnotmatch '^[A-Z_][A-Z0-9_]*$' -or
+            ($null -ne $previousReference -and
+                [string]::CompareOrdinal($previousReference, $reference) -ge 0)) {
+            return $false
+        }
+        $previousReference = $reference
+    }
+    return $true
 }
 
 $selectedCommand = if ([string]::IsNullOrWhiteSpace($Command)) {

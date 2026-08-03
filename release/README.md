@@ -1,6 +1,6 @@
-# intranet-script-core 0.1.0-rc.7（Windows prerelease）
+# intranet-script-core 0.1.0-rc.8（Windows prerelease）
 
-这是一个面向外部 OpenCode 1.18.9 宿主的 MVP1。核心仅限自动化脚本生成及其确定性生命周期。
+这是一个面向经随附 OpenCode 能力合同验证之外部宿主的 MVP1。核心仅限自动化脚本生成及其确定性生命周期。
 它是领域中立、Windows 原生、loopback 单用户的 Release candidate。
 它包含固定 Node.js、Playwright 与无头浏览器运行闭包，以及非交互生命周期脚本；
 它不包含 OpenCode 本体、认证材料、用户数据或环境实际值。
@@ -54,7 +54,9 @@ review status、payload 摘要和来源身份由 `release/dependency-manifest.js
 
 - Windows x64；
 - Windows PowerShell 5.1；
-- 如需 Generation，OpenCode `1.18.9`，以及由使用方配置的受支持 provider/model/认证；
+- 如需 Generation，由使用方提供能直接 spawn 的原生 OpenCode executable，并通过随附
+  CLI、JSON/event、transcript、permission/agent、Generation 与配置隔离能力合同；
+  `1.18.9` 是已验证参考版本，不是唯一准入版本；
 - 一个全新、真实、非链接的绝对安装目录；
 - 已由取得流程校验的 archive checksum 与 build receipt；
 - 如需 Generation，另由管理员预装受支持 OpenCode，并在独立授权门内配置。

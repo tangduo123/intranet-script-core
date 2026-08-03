@@ -39,6 +39,9 @@ const SEED_MANIFEST_PATH = "config/intranet-opencode/seed/manifest.json";
 const TOOLCHAIN_KEYS = Object.freeze([
   "id",
   "openCodeVersion",
+  "openCodeVersionPolicy",
+  "openCodeCapabilityContractId",
+  "openCodeCapabilityContractDigest",
   "nodeVersion",
   "playwrightVersion",
   "playwrightSpecParserDigest",
@@ -57,7 +60,7 @@ const TOOLCHAIN_KEYS = Object.freeze([
 ]);
 const TOOLCHAIN_DIGEST_KEYS = Object.freeze([
   "playwrightSpecParserDigest", "agentToolContractDigest", "dataLoaderDigest",
-  "mcpLauncherDigest", "configDigest", "promptSetDigest", "roleContractDigest",
+  "mcpLauncherDigest", "configDigest", "openCodeCapabilityContractDigest", "promptSetDigest", "roleContractDigest",
 ]);
 const TOOLCHAIN_SEMVER_KEYS = Object.freeze(["openCodeVersion", "nodeVersion", "playwrightVersion"]);
 

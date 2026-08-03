@@ -2,8 +2,11 @@
   "schemaVersion": "intranet-opencode-supported-combinations.v1",
   "combinations": [
     {
-      "id": "opencode-1.18.9-node-24.14.1-playwright-1.61.0-target-independent-pgh",
+      "id": "opencode-capability-v1-node-24.14.1-playwright-1.61.0-target-independent-pgh",
       "openCodeVersion": "1.18.9",
+      "openCodeVersionPolicy": "diagnostic-provenance-only",
+      "openCodeCapabilityContractId": "intranet-opencode-capability-contract.v1",
+      "openCodeCapabilityContractDigest": "99fea62ab91ef81e8618255c831aa782d3752f851fbec527043c63c4f3771e6a",
       "nodeVersion": "24.14.1",
       "playwrightVersion": "1.61.0",
       "playwrightSpecParserDigest": "9201df11ae9c9ee1febd587c5013c4f862aa7e9981b92b86ccbbbd37e71f9124",

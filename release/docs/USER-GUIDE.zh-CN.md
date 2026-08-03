@@ -54,13 +54,13 @@ if ($LASTEXITCODE -ne 0) { throw "install 失败" }
 
 只有退出码 `0`，且首行是 `INTRANET_LIFECYCLE=PASS` 或经校验的 `INTRANET_LIFECYCLE=NOOP` 才继续。
 
-## 3. 校验 OpenCode 1.18.9，并由客户选择 provider/model
+## 3. 记录 OpenCode 身份，并由客户选择 provider/model
 
-OpenCode 不随产品包提供。以下命令只检查版本和列出本机已有候选，不会调用模型：
+OpenCode 不随产品包提供。以下命令只记录版本 provenance 并列出本机已有候选，不会调用模型：
 
 ```powershell
 $OpenCodeVersion = (opencode --version).Trim()
-if ($OpenCodeVersion -ne "1.18.9") { throw "只支持 OpenCode 1.18.9" }
+if ([string]::IsNullOrWhiteSpace($OpenCodeVersion)) { throw "OpenCode 未返回可识别版本；停止" }
 opencode auth list
 
 $Provider = Read-Host "输入 auth list 中你明确选择的 provider ID"
@@ -82,7 +82,11 @@ if ($TargetClass -eq "neutral-loopback" -and -not $IsLoopbackSut) { throw "非 l
 if ($TargetClass -eq "reviewed-intranet" -and $IsLoopbackSut) { throw "loopback SUT 应选 neutral-loopback" }
 ```
 
-版本检查必须精确通过。`opencode auth list` 和 `opencode models $Provider` 只是发现候选；它们不是认证成功或模型互操作证明。不要使用 `models --refresh`，也不要在本步骤运行 prompt。
+版本号只用于诊断和 provenance：`1.18.9` 是已验证参考版本，不是永久的唯一准入条件。
+`opencode auth list` 和 `opencode models $Provider` 也只是发现候选；它们不是认证成功、能力
+兼容或模型互操作证明。产品随后针对实际 native executable 验证直接 spawn、命令/参数形状、
+JSON 与 Generation event 输出、export transcript、permission/agent option 以及配置隔离合同；
+任一必要能力缺失都会失败关闭并列出缺失能力。不要使用 `models --refresh`，也不要在本步骤运行 prompt。
 
 根据 SUT URL 明确二选一：hostname 是 `localhost`、`127.0.0.1` 或 `::1` 时选择 `neutral-loopback`；非 loopback、但由组织批准的内网 DNS 名或私有地址选择 `reviewed-intranet`。公网 hostname 不能因为格式合法或能写成 exact 规则就自动获批；没有组织登记的明确 host approval 时必须停止。控制服务只监听本机 loopback；被测 target 仍支持上述两种受控类别。
 
@@ -311,9 +315,18 @@ $StartOutput
 
 install、generation-init、generation-seal、generation-verify、configure、Platform doctor、verify、start 和首次打开页面都保持 model-off。成功启动后在本机浏览器打开 `http://127.0.0.1:<CONFIGURED_PORT>/intranet`；模板端口为 `4318`，但应以 start 输出为准。
 
+`start` 会按 runtime config 的环境引用白名单检查当前启动进程快照。若它返回缺失引用，必须在
+执行这条 `start` 的同一个 PowerShell 会话重新注入所列引用，再重试；不要把变量实际值写入
+命令行、日志或配置文件。OpenCode executable bytes 在兼容检查后发生变化时，已有诊断证据
+按防漂移规则失效，必须停止服务、重新启动并重新运行兼容性检测，而不是永久降级版本。
+
 ## 8. 在 UI 中由用户接力首次 Generation
 
-页面初始应显示 `GENERATION_DOCTOR_NOT_RUN`。点击任何可能产生外部副作用的动作前，先在当前受控 PowerShell 会话复验本人设置的环境值，以及第 6 节已经人工审阅的 policy/digest 是否漂移；下面的代码不打印这些值：
+页面会显示 profile 是否已传入服务、实际 OpenCode 版本和 executable 路径，以及“兼容”、
+“需要重新验证”或“不兼容”。未就绪时还会列出缺失能力和下一步；“刷新状态”只重新读取
+本机 readiness，不调用 OpenCode/模型。点击任何可能产生外部副作用的动作前，先在当前受控 PowerShell 会话
+复验本人设置的环境值，以及第 6 节已经人工审阅的 policy/digest 是否漂移；
+下面的代码不打印这些值：
 
 ```powershell
 if ($env:INTRANET_MODEL_ENDPOINT_HOST -cne $ExpectedModelEndpointHost) { throw "当前会话的 model endpoint host 已漂移" }

@@ -5,8 +5,10 @@ This repository is the sole production-maintenance source for
 
 ## Product boundary
 
-- Preserve the MVP1 positioning: external OpenCode 1.18.9 host; core is
-  limited to automation script generation and its deterministic lifecycle.
+- Preserve the MVP1 positioning: an external OpenCode host admitted by the
+  shipped capability contract, with 1.18.9 retained only as verified reference
+  provenance; core is limited to automation script generation and its
+  deterministic lifecycle.
 - Keep the exact Playwright 1.61.0 Planner → Generator → Healer asset and tool
   contract unless a separately reviewed dependency update changes it.
 - Do not add unrelated platform capabilities, external service integrations,

@@ -1,7 +1,7 @@
 # intranet-script-core
 
 `intranet-script-core` is an MVP1, standalone Windows product for an external
-OpenCode 1.18.9 host. 核心仅限自动化脚本生成及其确定性生命周期：从冻结的自动化任务生成、人工批准、验证、运行和维护 Playwright 脚本。
+OpenCode host validated by the shipped capability contract. 核心仅限自动化脚本生成及其确定性生命周期：从冻结的自动化任务生成、人工批准、验证、运行和维护 Playwright 脚本。
 
 OpenCode is an external prerequisite and is not bundled in the release. The
 product keeps provider credentials and model selection outside the repository
@@ -12,7 +12,7 @@ versioned product artifacts; running an already generated script is model-off.
 
 [客户自助：从 Release 链接到首次 Generation](release/docs/USER-GUIDE.zh-CN.md)
 is the single ordered customer journey. It covers asset verification, install,
-OpenCode 1.18.9 provider/model discovery without a model call, guided
+OpenCode provenance and provider/model discovery without a model call, guided
 Generation onboarding, local sealing, start, and the exact point where the
 customer may choose to hand off to the first real Generation preflight.
 
@@ -20,9 +20,9 @@ customer may choose to hand off to the first real Generation preflight.
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.7.zip`
-- `intranet-script-core-0.1.0-rc.7.zip.sha256`
-- `intranet-script-core-0.1.0-rc.7.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.8.zip`
+- `intranet-script-core-0.1.0-rc.8.zip.sha256`
+- `intranet-script-core-0.1.0-rc.8.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
 receipt, extract the ZIP to a fresh directory, then follow the ordered customer
@@ -33,7 +33,10 @@ operations without invoking a model.
 
 ## Supported generation contract
 
-- Host: OpenCode 1.18.9, supplied and authenticated by the operator.
+- Host: an operator-supplied OpenCode native executable that passes the shipped
+  CLI, JSON/event, transcript, permission/agent, Generation and configuration-
+  isolation capability contract. OpenCode 1.18.9 remains the verified reference
+  version; the observed version is provenance, not the sole admission rule.
 - Generator assets: the exact Playwright 1.61.0 Planner → Generator → Healer
   prompts and tool contract.
 - Browser/runtime: the reviewed Node.js 24.14.1 and Playwright 1.61.0 offline
@@ -59,7 +62,8 @@ configuration uses `INTRANET_TARGET_BASE_URL`, with
 This repository contains the complete product source, tests, release builder,
 legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
 history is the frozen product-only rc.4 root, the retained failed rc.5 and rc.6
-audit commits, and one product-only rc.7 remediation commit.
+audit commits, the immutable rc.7 customer-self-service release, and one
+product-only rc.8 capability/profile remediation commit.
 
 ```powershell
 npm test

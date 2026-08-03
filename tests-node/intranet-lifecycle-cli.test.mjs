@@ -45,6 +45,18 @@ const seedManifestPath = fileURLToPath(
 const seedSpecPath = fileURLToPath(
   new URL("../config/intranet-opencode/seed/tests/seed.spec.ts", import.meta.url),
 );
+const productRoot = fileURLToPath(new URL("../", import.meta.url));
+const fixtureRuntimeEnvironment = Object.freeze({
+  OPENCODE_CLI_PATH: "C:\\fixture-runtime\\opencode.exe",
+  INTRANET_GENERATION_PROFILE_PATH: "C:\\fixture-runtime\\generation-profile.json",
+  INTRANET_TARGET_BASE_URL: "https://fixture-target.invalid",
+  INTRANET_BINDING_MAC_KEY: "fixture-binding-mac-key-with-at-least-32-bytes",
+  INTRANET_PROVIDER_TOKEN: "fixture-provider-token",
+  INTRANET_SECONDARY_TOKEN: "fixture-secondary-token",
+  INTRANET_CA_FILE: "C:\\fixture-runtime\\enterprise-ca.pem",
+  HTTPS_PROXY: "http://fixture-proxy.invalid:9443",
+  NO_PROXY: "127.0.0.1,localhost",
+});
 
 async function rm(targetPath, options) {
   if (!options?.recursive) return removePath(targetPath, options);
@@ -77,7 +89,9 @@ function runCli(args, cwd, options = {}) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     cwd,
     encoding: "utf8",
-    env: options.env || process.env,
+    env: args[0] === "start" && !options.omitRuntimeEnvironmentDefaults
+      ? { ...process.env, ...fixtureRuntimeEnvironment, ...(options.env || {}) }
+      : (options.env || process.env),
     windowsHide: true,
   });
 }
@@ -93,7 +107,9 @@ function runDispatcher(scriptPath, args, cwd, options = {}) {
   ], {
     cwd,
     encoding: "utf8",
-    env: options.env || process.env,
+    env: args[0] === "start" && !options.omitRuntimeEnvironmentDefaults
+      ? { ...process.env, ...fixtureRuntimeEnvironment, ...(options.env || {}) }
+      : (options.env || process.env),
     windowsHide: true,
   });
 }
@@ -168,7 +184,7 @@ async function createPlatformPayload(root, options = {}) {
         path: `runtime/playwright-browsers/${browserRoot}/INSTALLATION_COMPLETE`,
         bytes: marker,
         sourceId: fixtureBrowserSourceId(browserRoot),
-      })),
+    })),
     ],
   });
 }
@@ -255,6 +271,7 @@ const delegated = spawnSync(process.execPath, [
   stdio: "inherit",
   windowsHide: true,
 });
+let delegatedExitCode = Number.isInteger(delegated.status) ? delegated.status : 15;
 if (command === "start" && delegated.status === 0) {
   const resultPath = process.env.INTRANET_LIFECYCLE_START_RESULT_PATH;
   const published = readFileSync(resultPath, "utf8");
@@ -287,9 +304,78 @@ if (command === "start" && delegated.status === 0) {
     );
   } else if (resultMode === "no-final-newline") {
     writeFileSync(resultPath, published.slice(0, -1), "utf8");
+  } else if (resultMode === "environment-secret-value") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=synthetic-auth-secret\\n"
+        + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-omitted-details") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-path-value") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=C:\\\\fixture-runtime\\\\profile.json\\n"
+        + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-unsorted") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=INTRANET_PROVIDER_TOKEN,INTRANET_GENERATION_PROFILE_PATH\\n"
+        + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-duplicate") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=INTRANET_PROVIDER_TOKEN,INTRANET_PROVIDER_TOKEN\\n"
+        + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-extra-field") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=INTRANET_GENERATION_PROFILE_PATH\\n"
+        + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\\n"
+        + "PROFILE_PATH=C:\\\\fixture-runtime\\\\profile.json\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
+  } else if (resultMode === "environment-recovery-injection") {
+    writeFileSync(
+      resultPath,
+      "INTRANET_LIFECYCLE=FAIL\\nCOMMAND=start\\n"
+        + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\\n"
+        + "MISSING_ENVIRONMENT_REFERENCES=INTRANET_GENERATION_PROFILE_PATH\\n"
+        + "RECOVERY_ACTION=Set secret-value then rerun C:\\\\fixture-runtime\\\\AIAutoTest.ps1 start.\\n",
+      "utf8",
+    );
+    delegatedExitCode = 10;
   }
 }
-process.exit(Number.isInteger(delegated.status) ? delegated.status : 15);
+process.exit(delegatedExitCode);
 `, "utf8");
 }
 
@@ -506,7 +592,8 @@ async function createDispatcherPayload(root, options = {}) {
       path: `runtime/playwright-browsers/${browserRoot}/INSTALLATION_COMPLETE`,
       bytes: Buffer.from("fixture platform runtime\n", "utf8"),
       sourceId: fixtureBrowserSourceId(browserRoot),
-    })),
+      })),
+    ...(Array.isArray(options.additionalFiles) ? options.additionalFiles : []),
   ];
   for (const file of files) {
     const absolutePath = path.join(payloadRoot, ...file.path.split("/"));
@@ -514,6 +601,69 @@ async function createDispatcherPayload(root, options = {}) {
     await writeFile(absolutePath, file.bytes);
   }
   return writePayloadManifest(payloadRoot, files);
+}
+
+async function createProductionControlCenterFixtureFiles() {
+  const sourceFiles = [
+    ["scripts/lib/intranet-managed-process.mjs", "module-managed-process", "product-module"],
+    ["scripts/lib/intranet-opencode-generation.mjs", "module-opencode-generation", "product-module"],
+    ["scripts/lib/intranet-opencode-runtime.mjs", "module-opencode-runtime", "product-module"],
+    ["scripts/lib/intranet-playwright-runner.mjs", "module-playwright-runner", "product-module"],
+    ["scripts/lib/intranet-production-workbench.mjs", "module-production-workbench", "product-module"],
+    ["scripts/lib/intranet-workbench-http.mjs", "module-workbench-http", "product-module"],
+    ["scripts/lib/intranet-workbench.mjs", "module-workbench", "product-module"],
+    ["config/intranet-generation-profile.example.json", "asset-generation-profile-template", "configuration-template"],
+    ["config/intranet-generation-onboarding.example.json", "asset-generation-onboarding-template", "configuration-template"],
+    ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", "asset-playwright-mcp-launcher", "product-asset"],
+    ["config/intranet-opencode/opencode.json.template", "asset-opencode-template", "configuration-template"],
+    ["config/intranet-opencode/prompts/playwright-test-generator.md", "asset-generator-prompt", "product-asset"],
+    ["config/intranet-opencode/prompts/playwright-test-healer.md", "asset-healer-prompt", "product-asset"],
+    ["config/intranet-opencode/prompts/playwright-test-planner.md", "asset-planner-prompt", "product-asset"],
+    ["src/data/testData.ts", "asset-test-data-loader", "product-asset"],
+    ["web/assets/intranet-workbench.css", "asset-workbench-css", "product-asset"],
+    ["web/assets/intranet-workbench.js", "asset-workbench-js", "product-asset"],
+    ["web/intranet-workbench.html", "asset-workbench-html", "product-asset"],
+  ];
+  const files = await Promise.all(sourceFiles.map(async ([relativePath, sourceId, role]) => ({
+    path: relativePath,
+    bytes: await readFile(path.join(productRoot, ...relativePath.split("/"))),
+    sourceId,
+    role,
+  })));
+  for (const [relativeRoot, sourceId] of [
+    ["node_modules/@playwright/test", "runtime-playwright-test"],
+    ["node_modules/playwright", "runtime-playwright"],
+    ["node_modules/playwright-core", "runtime-playwright-core"],
+  ]) {
+    files.push(...await collectProductionTree(relativeRoot, sourceId, {
+      exclude: new Set(["node_modules/@playwright/test/cli.js"]),
+    }));
+  }
+  return files;
+}
+
+async function collectProductionTree(relativeRoot, sourceId, { exclude = new Set() } = {}) {
+  const files = [];
+  const visit = async (relativeDirectory) => {
+    const directory = path.join(productRoot, ...relativeDirectory.split("/"));
+    const entries = await readdir(directory, { withFileTypes: true });
+    entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
+    for (const entry of entries) {
+      const relativePath = `${relativeDirectory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await visit(relativePath);
+      } else if (entry.isFile() && !exclude.has(relativePath)) {
+        files.push({
+          path: relativePath,
+          bytes: await readFile(path.join(productRoot, ...relativePath.split("/"))),
+          sourceId: `${sourceId}:${relativePath.slice(relativeRoot.length + 1)}`,
+          role: "runtime-npm-package",
+        });
+      }
+    }
+  };
+  await visit(relativeRoot);
+  return files;
 }
 
 async function createReleaseGovernanceFixtureFiles() {
@@ -2634,6 +2784,74 @@ test("install configure start forwards only explicitly declared runtime environm
   }
 });
 
+test("start reports every non-empty declared environment reference that is absent without spawning or leaking values", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-env-not-ready-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // A correct implementation rejects before creating lifecycle state.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const port = await getFreeLoopbackPort();
+  const configuration = createRuntimeConfiguration({
+    control: { port },
+    environmentReferences: {
+      openCodeCliPath: "OPENCODE_CLI_PATH",
+      generationProfilePath: "INTRANET_GENERATION_PROFILE_PATH",
+      targetBaseUrl: "INTRANET_TARGET_BASE_URL",
+      credentialRefs: ["INTRANET_BINDING_MAC_KEY", "INTRANET_PROVIDER_TOKEN"],
+      caFileRef: "INTRANET_CA_FILE",
+      httpsProxyRef: "HTTPS_PROXY",
+      noProxyRef: null,
+    },
+  });
+  const configFile = await writeRuntimeConfigurationInput(fixtureRoot, configuration);
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  assert.equal(runCli([
+    "configure", "--install-root", installRoot, "--config-file", configFile,
+  ], fixtureRoot).status, 0);
+  const startEnvironment = {
+    ...process.env,
+    ...fixtureRuntimeEnvironment,
+    INTRANET_PROVIDER_TOKEN: "   ",
+    INTRANET_CA_FILE: "",
+  };
+  delete startEnvironment.INTRANET_GENERATION_PROFILE_PATH;
+  delete startEnvironment.HTTPS_PROXY;
+
+  const rejected = runCli([
+    "start", "--install-root", installRoot,
+  ], fixtureRoot, { env: startEnvironment, omitRuntimeEnvironmentDefaults: true });
+
+  assert.equal(rejected.status, 10, rejected.stdout || rejected.stderr);
+  assert.equal(rejected.stderr, "");
+  assert.equal(
+    rejected.stdout,
+    "INTRANET_LIFECYCLE=FAIL\n"
+      + "COMMAND=start\n"
+      + "CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY\n"
+      + "MISSING_ENVIRONMENT_REFERENCES=HTTPS_PROXY,INTRANET_CA_FILE,INTRANET_GENERATION_PROFILE_PATH,INTRANET_PROVIDER_TOKEN\n"
+      + "RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command.\n",
+  );
+  await assert.rejects(readFile(statePath), { code: "ENOENT" });
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/server/health`));
+  for (const value of [
+    fixtureRuntimeEnvironment.OPENCODE_CLI_PATH,
+    fixtureRuntimeEnvironment.INTRANET_TARGET_BASE_URL,
+    fixtureRuntimeEnvironment.INTRANET_BINDING_MAC_KEY,
+  ]) {
+    assert.equal(rejected.stdout.includes(value), false);
+    assert.equal(rejected.stderr.includes(value), false);
+  }
+});
+
 test("start uses the installed bundled Node, exact loopback identity, and is idempotent", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-start-"));
   const fixture = await createRunnablePayload(fixtureRoot);
@@ -2723,7 +2941,7 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
     "node",
     "node.exe",
   ));
-  assert.deepEqual(runtime.forbiddenEnvironment, []);
+  assert.deepEqual(runtime.forbiddenEnvironment, ["OPENCODE_CLI_PATH"]);
   assert.equal(path.resolve(runtime.playwrightBrowsersPath), path.resolve(
     installRoot,
     "releases",
@@ -3306,10 +3524,14 @@ test("a customer can install initialize seal configure and run the reviewed-intr
     ...baseEnvironment,
     INTRANET_GENERATION_PROFILE_PATH: profilePath,
   };
+  const runtimeConfiguration = await readJson(outputValue(initialized.stdout, "RUNTIME_CONFIG_PATH"));
+  runtimeConfiguration.control.port = await getFreeLoopbackPort();
+  const runtimeConfigPath = path.join(fixtureRoot, "runtime-config-customer-journey.json");
+  await writeFile(runtimeConfigPath, `${canonicalJson(runtimeConfiguration)}\n`, "utf8");
   const configured = invoke([
     "configure",
     "-InstallRoot", installRoot,
-    "-ConfigFile", outputValue(initialized.stdout, "RUNTIME_CONFIG_PATH"),
+    "-ConfigFile", runtimeConfigPath,
   ], runtimeEnvironment);
   assert.match(configured.stdout, /^COMMAND=configure$/m);
   const doctor = invoke([
@@ -3342,6 +3564,188 @@ test("a customer can install initialize seal configure and run the reviewed-intr
   for (const value of Object.values(deploymentValues)) assert.equal(observableOutput.includes(value), false);
   assert.equal(observableOutput.includes(fakeOpenCode), false);
   await assert.rejects(readFile(invocationMarker), { code: "ENOENT" });
+});
+
+test("the public dispatcher validates and forwards the sealed Generation profile to the production service", { timeout: 75_000 }, async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-production-generation-"));
+  const installRoot = path.join(fixtureRoot, "install");
+  const onboardingRoot = path.join(fixtureRoot, "customer-onboarding");
+  const sealRoot = path.join(fixtureRoot, "customer-sealed-profile");
+  let installedDispatcher = null;
+  let startedPid = null;
+  t.after(async () => {
+    if (installedDispatcher !== null) {
+      const cleanupStop = runDispatcher(installedDispatcher, ["stop", "-InstallRoot", installRoot], fixtureRoot);
+      if (cleanupStop.status === 0) startedPid = null;
+    }
+    if (startedPid !== null) await terminateFixtureProcess(startedPid);
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+
+  const productionFiles = await createProductionControlCenterFixtureFiles();
+  const fixture = await createDispatcherPayload(fixtureRoot, {
+    controlCenterBytes: await readFile(
+      path.join(productRoot, "scripts", "intranet-control-center.mjs"),
+    ),
+    additionalFiles: productionFiles,
+  });
+  const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
+  const installed = runDispatcher(packagedDispatcher, ["install", "-InstallRoot", installRoot], fixtureRoot);
+  assert.equal(installed.status, 0, "public dispatcher install failed");
+  const pointer = await readJson(path.join(installRoot, "current-release.json"));
+  installedDispatcher = path.join(
+    installRoot,
+    ...pointer.releasePath.split("/"),
+    "release",
+    "AIAutoTest.ps1",
+  );
+
+  const nativeOpenCode = path.join(fixtureRoot, "opencode.exe");
+  await copyFile(process.execPath, nativeOpenCode);
+  const deploymentValues = {
+    OPENCODE_AUTH_CONTENT: '{"synthetic-provider":{"type":"api","key":"synthetic-auth-secret"}}',
+    INTRANET_BINDING_MAC_KEY: "Synthetic-Strong-MAC-Key-0123456789-abcdef",
+    INTRANET_TARGET_BASE_URL: "https://synthetic-target.corp.internal",
+    INTRANET_TARGET_HOST_APPROVAL: "exact:synthetic-target.corp.internal",
+    INTRANET_MODEL_ENDPOINT_HOST: "synthetic-model-gateway.corp.internal",
+  };
+  const baseEnvironment = {
+    ...process.env,
+    ...deploymentValues,
+    OPENCODE_CLI_PATH: nativeOpenCode,
+  };
+  const invoke = (args, env = baseEnvironment) => {
+    const result = runDispatcher(installedDispatcher, args, fixtureRoot, { env });
+    assert.equal(result.status, 0, result.stdout || result.stderr);
+    assert.equal(result.stderr, "", "public dispatcher wrote unexpected stderr");
+    return result;
+  };
+
+  const initialized = invoke([
+    "generation-init",
+    "-InstallRoot", installRoot,
+    "-OutputRoot", onboardingRoot,
+    "-Provider", "synthetic-provider",
+    "-Model", "synthetic-provider/synthetic-model",
+    "-ProjectId", "customer-project",
+    "-TargetClass", "reviewed-intranet",
+  ]);
+  const sealed = invoke([
+    "generation-seal",
+    "-InstallRoot", installRoot,
+    "-PlanFile", outputValue(initialized.stdout, "GENERATION_PLAN_PATH"),
+    "-ConfirmReviewDigest", outputValue(initialized.stdout, "REVIEW_DIGEST"),
+    "-OutputRoot", sealRoot,
+  ]);
+  const profilePath = outputValue(sealed.stdout, "GENERATION_PROFILE_PATH");
+  invoke(["generation-verify", "-InstallRoot", installRoot, "-ProfileFile", profilePath]);
+  const runtimeEnvironment = {
+    ...baseEnvironment,
+    INTRANET_GENERATION_PROFILE_PATH: profilePath,
+  };
+  const generatedRuntimeConfigPath = outputValue(initialized.stdout, "RUNTIME_CONFIG_PATH");
+  const runtimeConfiguration = await readJson(generatedRuntimeConfigPath);
+  runtimeConfiguration.control.port = await getFreeLoopbackPort();
+  const runtimeConfigPath = path.join(fixtureRoot, "runtime-config-production-service.json");
+  await writeFile(runtimeConfigPath, `${canonicalJson(runtimeConfiguration)}\n`, "utf8");
+  invoke(["configure", "-InstallRoot", installRoot, "-ConfigFile", runtimeConfigPath], runtimeEnvironment);
+  const platformDoctor = invoke(["doctor", "-InstallRoot", installRoot, "-Scope", "Platform"], runtimeEnvironment);
+  assert.match(platformDoctor.stdout, /^READY=true$/m);
+  invoke(["verify", "-InstallRoot", installRoot], runtimeEnvironment);
+  invoke(["stop", "-InstallRoot", installRoot], runtimeEnvironment);
+
+  await t.test("start fails closed before spawn when its PowerShell snapshot lacks the declared profile reference", async () => {
+    const missingProfileEnvironment = { ...runtimeEnvironment };
+    delete missingProfileEnvironment.INTRANET_GENERATION_PROFILE_PATH;
+    const rejected = runDispatcher(
+      installedDispatcher,
+      ["start", "-InstallRoot", installRoot],
+      fixtureRoot,
+      { env: missingProfileEnvironment, omitRuntimeEnvironmentDefaults: true },
+    );
+    let currentBlockers = [];
+    if (rejected.status === 0) {
+      startedPid = Number(outputValue(rejected.stdout, "PID"));
+      const currentPort = Number(outputValue(rejected.stdout, "PORT"));
+      const currentResponse = await fetch(
+        `http://127.0.0.1:${currentPort}/api/intranet/generation/doctor`,
+        {
+          headers: {
+            "X-AIAUTOTEST-ACTOR": "local-operator",
+            "X-AIAUTOTEST-PROJECT": "customer-project",
+          },
+        },
+      );
+      assert.equal(currentResponse.status, 200);
+      const currentReadiness = await currentResponse.json();
+      currentBlockers = currentReadiness.blockers;
+      assert.equal(currentBlockers.includes("GENERATION_PROFILE_PATH_MISSING"), true);
+      assert.equal(currentBlockers.includes("EXECUTION_PROFILE_NOT_READY"), true);
+      invoke(["stop", "-InstallRoot", installRoot], runtimeEnvironment);
+      startedPid = null;
+    }
+    assert.equal(
+      rejected.status,
+      10,
+      `start must reject before spawn; current HTTP blockers=${currentBlockers.join(",")}`,
+    );
+    assert.equal(rejected.stderr, "");
+    assert.match(rejected.stdout, /^INTRANET_LIFECYCLE=FAIL$/m);
+    assert.match(rejected.stdout, /^COMMAND=start$/m);
+    assert.match(rejected.stdout, /^CODE=LIFECYCLE_RUNTIME_ENVIRONMENT_NOT_READY$/m);
+    assert.match(
+      rejected.stdout,
+      /^MISSING_ENVIRONMENT_REFERENCES=INTRANET_GENERATION_PROFILE_PATH$/m,
+    );
+    assert.match(
+      rejected.stdout,
+      /^RECOVERY_ACTION=Set each listed environment variable in this PowerShell process, then rerun the same start command\.$/m,
+    );
+    await assert.rejects(readFile(path.join(installRoot, "lifecycle-state.json")), { code: "ENOENT" });
+    for (const value of [nativeOpenCode, profilePath, ...Object.values(deploymentValues)]) {
+      assert.equal(rejected.stdout.includes(value), false);
+      assert.equal(rejected.stderr.includes(value), false);
+    }
+  });
+
+  const started = invoke(["start", "-InstallRoot", installRoot], runtimeEnvironment);
+  startedPid = Number(outputValue(started.stdout, "PID"));
+  const port = Number(outputValue(started.stdout, "PORT"));
+
+  const response = await fetch(`http://127.0.0.1:${port}/api/intranet/generation/doctor`, {
+    headers: {
+      "X-AIAUTOTEST-ACTOR": "local-operator",
+      "X-AIAUTOTEST-PROJECT": "customer-project",
+    },
+  });
+  assert.equal(response.status, 200);
+  const readiness = await response.json();
+  const sealedProfile = await readJson(profilePath);
+  const receivedProfile = readiness.profiles?.find(({ id }) => id === sealedProfile.generationProfile.id);
+  assert.equal(readiness.blockers.includes("GENERATION_PROFILE_PATH_MISSING"), false);
+  assert.equal(readiness.blockers.includes("EXECUTION_PROFILE_NOT_READY"), false);
+  assert.equal(receivedProfile?.digest, sealedProfile.generationProfile.digest);
+  assert.equal(receivedProfile?.version, sealedProfile.generationProfile.version);
+  assert.equal(readiness.combination?.provider, "synthetic-provider");
+  assert.equal(readiness.combination?.model, "synthetic-provider/synthetic-model");
+
+  const configuration = await readJson(runtimeConfigPath);
+  const { receiptDigest } = runtimeConfigurationReceiptIdentity(configuration, fixture.releaseDigest);
+  const receiptText = await readFile(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "receipts",
+    `${receiptDigest}.json`,
+  ), "utf8");
+  const httpText = JSON.stringify(readiness);
+  assert.equal(readiness.compatibility?.executablePath, nativeOpenCode);
+  for (const value of [profilePath, ...Object.values(deploymentValues)]) {
+    assert.equal(httpText.includes(value), false);
+  }
+  for (const value of [nativeOpenCode, profilePath, ...Object.values(deploymentValues)]) {
+    assert.equal(receiptText.includes(value), false);
+  }
 });
 
 test("the PowerShell dispatcher starts and stops when bundle and install paths contain spaces", async (t) => {
@@ -3590,7 +3994,7 @@ test("the PowerShell dispatcher rejects a failed start result paired with exit z
   await assert.rejects(fetch(`http://127.0.0.1:${port}/api/server/health`));
 });
 
-test("the PowerShell dispatcher rejects structurally malformed successful start results", async (t) => {
+test("the PowerShell dispatcher rejects structurally malformed start results without exposing extra fields", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-start-result-structure-"));
   const installRoot = path.join(fixtureRoot, "install");
   const statePath = path.join(installRoot, "lifecycle-state.json");
@@ -3652,6 +4056,13 @@ test("the PowerShell dispatcher rejects structurally malformed successful start 
     "extra-blank",
     "pass-with-code",
     "no-final-newline",
+    "environment-omitted-details",
+    "environment-secret-value",
+    "environment-path-value",
+    "environment-unsorted",
+    "environment-duplicate",
+    "environment-extra-field",
+    "environment-recovery-injection",
   ]) {
     const rejected = runDispatcher(installedDispatcher, [
       "start",
@@ -3667,6 +4078,11 @@ test("the PowerShell dispatcher rejects structurally malformed successful start 
     assert.equal(
       rejected.stdout,
       "INTRANET_LIFECYCLE=FAIL\r\nCOMMAND=start\r\nCODE=LIFECYCLE_INTERNAL_ERROR\r\n",
+      resultMode,
+    );
+    assert.doesNotMatch(
+      rejected.stdout,
+      /synthetic-auth-secret|fixture-runtime|PROFILE_PATH|RECOVERY_ACTION/u,
       resultMode,
     );
     const startedPid = Number(await readFile(pidMarkerPath, "utf8"));

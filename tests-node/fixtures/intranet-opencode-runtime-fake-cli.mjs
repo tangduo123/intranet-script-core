@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const args = process.argv.slice(2);
+const fixtureOpenCodeVersion = String(
+  process.env.AIAUTOTEST_FIXTURE_OPENCODE_VERSION || "1.18.9",
+);
 
 if (args.length === 1 && args[0] === "run-test-mcp-server") {
   const visibleKeys = [
@@ -21,13 +24,13 @@ if (args.length === 1 && args[0] === "run-test-mcp-server") {
 }
 
 if (args.length === 1 && args[0] === "--version") {
-  process.stdout.write("opencode 1.18.9\n");
+  process.stdout.write(`opencode ${fixtureOpenCodeVersion}\n`);
   process.exit(0);
 }
 
 if (matches("--pure", "debug", "config")) {
   const config = JSON.parse(await readFile(process.env.OPENCODE_CONFIG, "utf8"));
-  process.stdout.write(`${JSON.stringify(normalizeOpenCode1189Config(resolveEnvironment(config)))}\n`);
+  process.stdout.write(`${JSON.stringify(normalizeOpenCodePermissionConfig(resolveEnvironment(config)))}\n`);
   process.exit(0);
 }
 
@@ -58,6 +61,8 @@ if (
       output: {
         schemaVersion: "intranet-opencode-auth-preflight.v1",
         nonce: "AIAUTOTEST-OPENCODE-AUTH-MODEL-PREFLIGHT-V1",
+        outputProtocol: "playwright-role-output.v2",
+        completionProtocol: "intranet-opencode-generation-completion.v1",
       },
       roles: [],
     });
@@ -100,6 +105,7 @@ if (
 
 if (args.length === 3 && args[0] === "--pure" && args[1] === "export") {
   const role = {
+    ses_fixture_preflight: "intranet-script-core-orchestrator",
     ses_fixture_parent: "intranet-script-core-orchestrator",
     ses_fixture_planner: "playwright-test-planner",
     ses_fixture_generator: "playwright-test-generator",
@@ -144,7 +150,7 @@ function resolveEnvironment(value) {
   return match ? String(process.env[match[1]] || "") : value;
 }
 
-function normalizeOpenCode1189Config(value) {
+function normalizeOpenCodePermissionConfig(value) {
   const config = structuredClone(value);
   config.permission = {
     ...openCodeToolPermission(config.tools),
@@ -238,6 +244,35 @@ function taskEvent(parentSessionId, role, sessionId, timestamp, task) {
 
 async function exportedSession(sessionId, role) {
   const stage = path.dirname(process.env.OPENCODE_CONFIG);
+  if (sessionId === "ses_fixture_preflight") {
+    return {
+      info: {
+        id: sessionId,
+        version: fixtureOpenCodeVersion,
+        directory: stage,
+        title: "OpenCode capability preflight",
+        time: { created: 1, updated: 2 },
+      },
+      messages: [{
+        info: {
+          id: "msg_fixture_preflight",
+          sessionID: sessionId,
+          role: "assistant",
+          agent: "intranet-script-core-orchestrator",
+          providerID: "fixture-provider",
+          modelID: "fixture-model",
+          time: { created: 1, completed: 2 },
+        },
+        parts: [{
+          id: "prt_fixture_preflight",
+          sessionID: sessionId,
+          messageID: "msg_fixture_preflight",
+          type: "text",
+          text: "fixture capability preflight",
+        }],
+      }],
+    };
+  }
   const contract = JSON.parse(process.env.AIAUTOTEST_FIXTURE_CONTRACT_JSON || "null");
   if (!contract || typeof contract !== "object") throw new Error("missing fixture command contract");
   const planPath = contract.planFile;
@@ -271,7 +306,7 @@ async function exportedSession(sessionId, role) {
     info: {
       id: sessionId,
       ...(role === "intranet-script-core-orchestrator" ? {} : { parentID: "ses_fixture_parent" }),
-      version: "1.18.9",
+      version: fixtureOpenCodeVersion,
       directory: stage,
       title: `${role} fixture export`,
       time: { created: 1, updated: 2 },

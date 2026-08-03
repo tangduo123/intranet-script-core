@@ -127,6 +127,81 @@ test("HTTP JSON data set save, list, and bind never expose resolved secret value
   assert.equal(JSON.stringify({ saved: saved.body, listed: listed.body, preflight: preflight.body }).includes(resolvedSecret), false);
 });
 
+test("HTTP Generation readiness returns actionable compatibility without profile or secret values", async (t) => {
+  const rawSecret = "HTTP-GENERATION-SECRET-MUST-NOT-LEAK";
+  const rawProfilePath = "C:\\operator-private\\sealed-profile.json";
+  const executablePath = "C:\\Program Files\\OpenCode\\opencode.exe";
+  const harness = await createHarness(t, {
+    workbenchOptions: {
+      scriptDevelopment: {
+        async doctor() {
+          return {
+            ready: false,
+            blockers: [
+              "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+              "GENERATION_PROFILE_PATH_MISSING",
+            ],
+            compatibility: {
+              status: "unsupported",
+              observedVersion: "1.19.4",
+              executablePath,
+              contractId: "intranet-opencode-capability-contract.v1",
+              contractDigest: "d".repeat(64),
+              verifiedReferenceVersion: "1.18.9",
+              verifiedCapabilities: ["cli.direct-spawn"],
+              deferredCapabilities: ["generation.role-output-v2"],
+              missingCapabilities: [{ id: "cli.export-session-json", label: rawSecret }],
+            },
+            profileBinding: {
+              passedToService: false,
+              loaded: false,
+              path: rawProfilePath,
+            },
+            stdout: rawSecret,
+          };
+        },
+        async develop() {
+          throw new Error("not exercised");
+        },
+        async validate() {
+          throw new Error("not exercised");
+        },
+      },
+    },
+  });
+
+  const response = await requestJson(harness.url, "/api/intranet/generation/doctor", {
+    headers: projectHeaders,
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.compatibility, {
+    status: "unsupported",
+    observedVersion: "1.19.4",
+    executablePath,
+    contractId: "intranet-opencode-capability-contract.v1",
+    verifiedReferenceVersion: "1.18.9",
+    contractDigest: "d".repeat(64),
+    verifiedCapabilities: ["cli.direct-spawn"],
+    deferredCapabilities: ["generation.role-output-v2"],
+    missingCapabilities: [{
+      id: "cli.export-session-json",
+      label: "Exported sessions are valid JSON transcripts",
+      recoveryAction: "Install or select an OpenCode CLI that supports JSON session export, then re-run compatibility verification.",
+    }],
+  });
+  assert.deepEqual(response.body.profileBinding, { passedToService: false, loaded: false });
+  assert.deepEqual(response.body.recoveryActions.map(({ id }) => id), [
+    "provide-generation-profile",
+    "select-compatible-opencode",
+    "refresh-readiness",
+  ]);
+  const serialized = JSON.stringify(response.body);
+  assert.equal(serialized.includes(rawSecret), false);
+  assert.equal(serialized.includes(rawProfilePath), false);
+  assert.equal(serialized.includes("stdout"), false);
+});
+
 test("HTTP errors enforce actor and project isolation with stable codes", async (t) => {
   const harness = await createHarness(t);
   const idempotencyHeaders = { ...projectHeaders, "Idempotency-Key": "stable-error-create-0001" };
@@ -255,9 +330,9 @@ test("explicit HTTP last-good recovery reopens writes and is recorded in the pro
   assert.equal(governance.body.outbox.length, governance.body.audit.length);
 });
 
-async function createHarness(t, { env = {}, workbench: injectedWorkbench } = {}) {
+async function createHarness(t, { env = {}, workbench: injectedWorkbench, workbenchOptions = {} } = {}) {
   const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-http-"));
-  const workbench = injectedWorkbench || createIntranetWorkbench({ workspaceRoot, env });
+  const workbench = injectedWorkbench || createIntranetWorkbench({ workspaceRoot, env, ...workbenchOptions });
   const http = createIntranetWorkbenchHttp({ workbench });
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");

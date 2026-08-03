@@ -31,6 +31,205 @@ const DATASET_LIMITS = Object.freeze({
   leaves: 2_000,
 });
 const DANGEROUS_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const GENERATION_COMPATIBILITY_STATUSES = new Set([
+  "compatible",
+  "revalidation-required",
+  "unsupported",
+]);
+const GENERATION_CAPABILITY_DETAILS = Object.freeze({
+  "cli.direct-spawn": Object.freeze({
+    label: "The native OpenCode executable can be spawned directly",
+    recoveryAction: "Select a native OpenCode executable that can be spawned directly, then re-run compatibility verification.",
+  }),
+  "cli.required-command-arguments": Object.freeze({
+    label: "Required OpenCode commands and argument shapes are supported",
+    recoveryAction: "Install or select an OpenCode CLI that supports the required commands and arguments, then re-run compatibility verification.",
+  }),
+  "cli.debug-config-json": Object.freeze({
+    label: "Debug configuration is valid JSON",
+    recoveryAction: "Install or select an OpenCode CLI that emits the required debug configuration JSON, then re-run compatibility verification.",
+  }),
+  "cli.session-list-json": Object.freeze({
+    label: "Session listings are valid JSON",
+    recoveryAction: "Install or select an OpenCode CLI that supports JSON session listings, then re-run compatibility verification.",
+  }),
+  "cli.session-delete": Object.freeze({
+    label: "Isolated sessions can be deleted",
+    recoveryAction: "Install or select an OpenCode CLI that supports isolated session deletion, then re-run compatibility verification.",
+  }),
+  "cli.export-session-json": Object.freeze({
+    label: "Exported sessions are valid JSON transcripts",
+    recoveryAction: "Install or select an OpenCode CLI that supports JSON session export, then re-run compatibility verification.",
+  }),
+  "config.pure-isolation": Object.freeze({
+    label: "Pure-mode configuration remains isolated",
+    recoveryAction: "Restore OpenCode pure-mode configuration isolation, then re-run compatibility verification.",
+  }),
+  "config.permission-agent-options": Object.freeze({
+    label: "Permission and agent options match the reviewed contract",
+    recoveryAction: "Select an OpenCode CLI with the required permission and agent options, then re-run compatibility verification.",
+  }),
+  "events.generation-jsonl": Object.freeze({
+    label: "Generation events follow the reviewed JSONL protocol",
+    recoveryAction: "Select an OpenCode CLI with the required Generation JSONL protocol, then re-run compatibility verification.",
+  }),
+  "generation.completion-v1": Object.freeze({
+    label: "Generation completion follows the reviewed protocol",
+    recoveryAction: "Select an OpenCode CLI with the required Generation completion protocol, then re-run compatibility verification.",
+  }),
+  "transcript.export-envelope": Object.freeze({
+    label: "Exported transcripts use the reviewed envelope",
+    recoveryAction: "Select an OpenCode CLI with the required transcript export envelope, then re-run compatibility verification.",
+  }),
+  "generation.role-output-v2": Object.freeze({
+    label: "Generation role output follows the reviewed protocol",
+    recoveryAction: "Run the explicitly authorized Generation preflight to verify role output before generating a candidate.",
+  }),
+  "transcript.role-tool-contract": Object.freeze({
+    label: "Transcript role and tool evidence follows the reviewed contract",
+    recoveryAction: "Run the explicitly authorized Generation preflight to verify role and tool evidence before generating a candidate.",
+  }),
+});
+
+function publicGenerationCompatibility(diagnosis, blockers) {
+  const source = diagnosis?.compatibility || diagnosis?.openCodeCompatibility || {};
+  const missingCapabilities = normalizeMissingGenerationCapabilities(
+    source.missingCapabilities || diagnosis?.missingCapabilities || [],
+  );
+  const blockerSet = new Set(blockers);
+  const explicitlyUnsupported = blockerSet.has("GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED")
+    || missingCapabilities.length > 0;
+  const explicitStatus = GENERATION_COMPATIBILITY_STATUSES.has(source.status)
+    ? source.status
+    : null;
+  const status = explicitlyUnsupported
+    ? "unsupported"
+    : explicitStatus || (diagnosis?.doctorReceipt ? "compatible" : "revalidation-required");
+  const observedVersion = safeGenerationDiagnosticValue(
+    source.observedVersion ?? diagnosis?.observedVersion,
+    { maxLength: 128 },
+  );
+  const executablePath = safeGenerationExecutablePath(
+    source.executablePath
+      ?? diagnosis?.openCodeExecutablePath
+      ?? diagnosis?.cliIdentity?.commandPath
+      ?? diagnosis?.tooling?.cli?.commandPath,
+  );
+  const contractId = safeGenerationDiagnosticToken(
+    source.contractId ?? diagnosis?.capabilityContractId,
+  );
+  const verifiedReferenceVersion = safeGenerationDiagnosticValue(
+    source.verifiedReferenceVersion,
+    { maxLength: 128 },
+  );
+  const contractDigest = typeof source.contractDigest === "string"
+    && /^[a-f0-9]{64}$/u.test(source.contractDigest)
+    ? source.contractDigest
+    : null;
+  return {
+    status,
+    observedVersion,
+    executablePath,
+    contractId,
+    verifiedReferenceVersion,
+    contractDigest,
+    verifiedCapabilities: normalizeGenerationCapabilityIds(source.verifiedCapabilities),
+    deferredCapabilities: normalizeGenerationCapabilityIds(source.deferredCapabilities),
+    missingCapabilities,
+  };
+}
+
+function publicGenerationProfileBinding(diagnosis, blockers, profiles) {
+  const source = diagnosis?.profileBinding || {};
+  let passedToService = typeof source.passedToService === "boolean"
+    ? source.passedToService
+    : null;
+  if (passedToService === null && blockers.includes("GENERATION_PROFILE_PATH_MISSING")) {
+    passedToService = false;
+  } else if (passedToService === null && (
+    profiles.length > 0
+    || diagnosis?.combination
+    || blockers.some((code) => code.startsWith("GENERATION_PROFILE_") && code !== "GENERATION_PROFILE_PATH_MISSING")
+  )) {
+    passedToService = true;
+  }
+  const loaded = typeof source.loaded === "boolean" ? source.loaded : profiles.length > 0;
+  return { passedToService, loaded };
+}
+
+function publicGenerationRecoveryActions({ compatibility, profileBinding }) {
+  const actions = [];
+  if (profileBinding.passedToService === false) {
+    actions.push({
+      id: "provide-generation-profile",
+      label: "Pass the sealed Generation profile to the service and restart it.",
+    });
+  } else if (!profileBinding.loaded) {
+    actions.push({
+      id: "verify-generation-profile",
+      label: "Verify and seal the Generation profile, restart the service, then refresh readiness.",
+    });
+  }
+  if (compatibility.status === "unsupported") {
+    actions.push({
+      id: "select-compatible-opencode",
+      label: "Select an OpenCode CLI that satisfies every required capability.",
+    });
+  } else if (compatibility.status === "revalidation-required") {
+    actions.push({
+      id: "revalidate-opencode-capabilities",
+      label: "Re-run local OpenCode compatibility verification before Generation.",
+    });
+  }
+  actions.push({
+    id: "refresh-readiness",
+    label: "Refresh local readiness without contacting a model.",
+  });
+  return actions;
+}
+
+function normalizeMissingGenerationCapabilities(values) {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set();
+  const normalized = [];
+  for (const value of values) {
+    const id = safeGenerationDiagnosticToken(
+      typeof value === "string" ? value : value?.id,
+    );
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const details = GENERATION_CAPABILITY_DETAILS[id] || {
+      label: `Required OpenCode capability: ${id}`,
+      recoveryAction: "Select an OpenCode CLI that supports this capability, then re-run compatibility verification.",
+    };
+    normalized.push({ id, ...details });
+  }
+  return normalized.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+function normalizeGenerationCapabilityIds(values) {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.map(safeGenerationDiagnosticToken).filter(Boolean))].sort();
+}
+
+function safeGenerationDiagnosticToken(value) {
+  const normalized = typeof value === "string" ? value.trim() : "";
+  return /^[a-z0-9][a-z0-9._:-]{0,127}$/u.test(normalized) ? normalized : null;
+}
+
+function safeGenerationDiagnosticValue(value, { maxLength }) {
+  const normalized = typeof value === "string" ? value.trim() : "";
+  if (!normalized || normalized.length > maxLength || /[\u0000-\u001f\u007f]/u.test(normalized)) return null;
+  return normalized;
+}
+
+function safeGenerationExecutablePath(value) {
+  const normalized = safeGenerationDiagnosticValue(value, { maxLength: 2_048 });
+  if (!normalized || !path.win32.isAbsolute(normalized) || path.win32.extname(normalized).toLowerCase() !== ".exe") {
+    return null;
+  }
+  return normalized;
+}
 
 export function createIntranetWorkbench({
   workspaceRoot,
@@ -184,6 +383,8 @@ export function createIntranetWorkbench({
       profiles.sort((left, right) => left.id.localeCompare(right.id) || left.version - right.version);
       if (profiles.length === 0) blockers.push("EXECUTION_PROFILE_NOT_READY");
       const stableBlockers = [...new Set(blockers)].sort();
+      const compatibility = publicGenerationCompatibility(diagnosis, stableBlockers);
+      const profileBinding = publicGenerationProfileBinding(diagnosis, stableBlockers, profiles);
       return {
         ready: Boolean(diagnosis?.ready) && stableBlockers.length === 0,
         blockers: stableBlockers,
@@ -192,6 +393,9 @@ export function createIntranetWorkbench({
           ? structuredClone(diagnosis.supportedCombination)
           : null,
         doctorReceipt: diagnosis?.doctorReceipt ? structuredClone(diagnosis.doctorReceipt) : null,
+        compatibility,
+        profileBinding,
+        recoveryActions: publicGenerationRecoveryActions({ compatibility, profileBinding }),
         profiles,
       };
     };

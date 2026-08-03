@@ -358,16 +358,7 @@ test("a legacy doctor receipt cannot retain its capability digest while drifting
 
 test("a valid frozen input publishes one immutable candidate while execution remains closed", async (t) => {
   let processCalls = 0;
-  const supportedCombination = {
-    openCodeVersion: "0.0.0-fixture",
-    nodeVersion: process.versions.node,
-    playwrightVersion: "1.61.0",
-    provider: "fixture-provider",
-    model: "fixture-provider/fixture-model",
-    cliContractVersion: "opencode-json-v1",
-    roleContractVersion: "playwright-planner-generator-healer-v1",
-    promptPolicyVersion: "mvp1-prompt-v1",
-  };
+  const supportedCombination = fixtureCombination();
   const planContent = "# Plan\n\nExercise the frozen AutomationTask with its exact data and profile references.";
   const specContent = [
     'import { test, expect } from "@playwright/test";',
@@ -5247,6 +5238,9 @@ async function createOutputGenerationHarness(t, output, options = {}) {
 function fixtureCombination() {
   return {
     openCodeVersion: "0.0.0-fixture",
+    openCodeVersionPolicy: "diagnostic-provenance-only",
+    openCodeCapabilityContractId: "intranet-opencode-capability-contract.v1",
+    openCodeCapabilityContractDigest: "99fea62ab91ef81e8618255c831aa782d3752f851fbec527043c63c4f3771e6a",
     nodeVersion: process.versions.node,
     playwrightVersion: "1.61.0",
     provider: "fixture-provider",

@@ -63,8 +63,10 @@ export function createOpenCodeGenerationAdapter({
     const blockers = [];
     if (isPlaceholder(configuration.model)) blockers.push("GENERATION_MODEL_PLACEHOLDER");
     if (isPlaceholder(configuration.provider)) blockers.push("GENERATION_PROVIDER_PLACEHOLDER");
+    if (isPlaceholder(configuration.openCodeVersion)) {
+      blockers.push("GENERATION_OPEN_CODE_VERSION_MISSING");
+    }
     for (const field of [
-      "openCodeVersion",
       "nodeVersion",
       "playwrightVersion",
       "cliContractVersion",
@@ -76,6 +78,16 @@ export function createOpenCodeGenerationAdapter({
       } else if (String(configuration[field]) !== String(supportedCombination[field] || "")) {
         blockers.push(`GENERATION_${toCode(field)}_UNSUPPORTED`);
       }
+    }
+    for (const field of [
+      "openCodeVersionPolicy",
+      "openCodeCapabilityContractId",
+      "openCodeCapabilityContractDigest",
+    ]) {
+      if (
+        !isPlaceholder(supportedCombination[field])
+        && String(configuration[field] || "") !== String(supportedCombination[field])
+      ) blockers.push(`GENERATION_${toCode(field)}_UNSUPPORTED`);
     }
     if (
       !isPlaceholder(configuration.provider)
@@ -636,6 +648,9 @@ function isCanonicalUtcInstant(value) {
 function publicCombination(value) {
   return {
     openCodeVersion: String(value.openCodeVersion || ""),
+    openCodeVersionPolicy: String(value.openCodeVersionPolicy || ""),
+    openCodeCapabilityContractId: String(value.openCodeCapabilityContractId || ""),
+    openCodeCapabilityContractDigest: String(value.openCodeCapabilityContractDigest || ""),
     nodeVersion: String(value.nodeVersion || ""),
     playwrightVersion: String(value.playwrightVersion || ""),
     provider: String(value.provider || ""),

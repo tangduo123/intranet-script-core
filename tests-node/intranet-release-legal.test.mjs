@@ -51,11 +51,14 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.7";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.8";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-02T03:11:43Z";
+const EXPECTED_SBOM_CREATED = "2026-08-03T11:30:01Z";
+const FROZEN_RC7_NOTES_BYTES = 3402;
+const FROZEN_RC7_NOTES_SHA256 =
+  "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the source and distributable metadata declare one rc.7 product identity", async () => {
+test("the source and distributable metadata declare one rc.8 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -77,7 +80,7 @@ test("the source and distributable metadata declare one rc.7 product identity", 
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
 });
 
-test("the public release surfaces declare rc.7 assets and preserve the failed rc.5 and rc.6 audit truth", async () => {
+test("the public release surfaces declare rc.8 assets and preserve rc.7 plus the failed rc.5 and rc.6 audit truth", async () => {
   const [rootReadme, releaseReadme, releaseNotes] = await Promise.all([
     readFile(rootReadmePath, "utf8"),
     readFile(releaseReadmePath, "utf8"),
@@ -86,9 +89,9 @@ test("the public release surfaces declare rc.7 assets and preserve the failed rc
   const normalizedReleaseNotes = releaseNotes.replace(/\s+/gu, " ");
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.7.zip",
-    "intranet-script-core-0.1.0-rc.7.zip.sha256",
-    "intranet-script-core-0.1.0-rc.7.build-receipt.json",
+    "intranet-script-core-0.1.0-rc.8.zip",
+    "intranet-script-core-0.1.0-rc.8.zip.sha256",
+    "intranet-script-core-0.1.0-rc.8.build-receipt.json",
   ]) {
     assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
   }
@@ -96,8 +99,13 @@ test("the public release surfaces declare rc.7 assets and preserve the failed rc
     rootReadme,
     /intranet-script-core-0\.1\.0-rc\.(?:5|6)\.(?:zip|build-receipt\.json)/u,
   );
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.7（Windows prerelease）$/mu);
+  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.8（Windows prerelease）$/mu);
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.8");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.7$/mu);
+  assert.match(
+    normalizedReleaseNotes,
+    /rc\.7 remains immutable: commit `6492d7386e31e956b2ba031d80e911464d847e52`, annotated tag object `622f6a663d1e5d1ce08077810ce94cb2edc5f80b`, and release digest `b4c226481705f1fd7a4342ca4fa856b3db1ee212846f0d6513b72bb3b5761507`\./u,
+  );
   assert.match(normalizedReleaseNotes, /rc\.5.*LOCAL_FAILED_PRE_BUILD_SOURCE_CLOSURE/isu);
   assert.match(
     normalizedReleaseNotes,
@@ -121,6 +129,41 @@ test("the public release surfaces declare rc.7 assets and preserve the failed rc
     normalizedReleaseNotes,
     /The rc\.5 and rc\.6 annotated tags remain unchanged as local audit evidence\./u,
   );
+});
+
+test("the rc.8 release notes preserve the published rc.7 notes byte for byte", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc7Heading = Buffer.from("# intranet-script-core 0.1.0-rc.7", "utf8");
+  const rc7Offset = releaseNotes.indexOf(rc7Heading);
+
+  assert.notEqual(rc7Offset, -1);
+  const frozenRc7Suffix = releaseNotes.subarray(rc7Offset);
+  assert.equal(frozenRc7Suffix.byteLength, FROZEN_RC7_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc7Suffix).digest("hex"),
+    FROZEN_RC7_NOTES_SHA256,
+  );
+});
+
+test("the rc.8 release notes state the capability contract and sealed profile handoff", async () => {
+  const releaseNotes = await readFile(releaseNotesPath, "utf8");
+  const rc7Offset = releaseNotes.indexOf("# intranet-script-core 0.1.0-rc.7");
+  assert.notEqual(rc7Offset, -1);
+  const rc8Notes = releaseNotes.slice(0, rc7Offset).replace(/\s+/gu, " ");
+
+  assert.match(rc8Notes, /explicit OpenCode capability contract/u);
+  assert.match(rc8Notes, /OpenCode 1\.18\.9 as verified-reference provenance/u);
+  assert.match(rc8Notes, /native executable, required CLI argument shapes, JSON\/JSONL events/u);
+  assert.match(rc8Notes, /isolated session export and cleanup/u);
+  assert.match(rc8Notes, /validates every declared runtime environment reference before it spawns the detached service/u);
+  assert.match(rc8Notes, /missing sealed Generation profile fails closed with only symbolic reference names and an exact recovery action/u);
+  assert.match(rc8Notes, /profile handoff\/load state/u);
+  assert.match(rc8Notes, /model-off refresh actions/u);
+  assert.match(
+    rc8Notes,
+    /Real OpenCode\/provider\/model interoperability, external SUTs, external ticketing systems, OS canary, and target deployment were not run/u,
+  );
+  assert.doesNotMatch(rc8Notes, /Jira/iu);
 });
 
 test("the rc.7 release notes state the implemented network-policy binding contract", async () => {
