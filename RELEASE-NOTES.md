@@ -1,12 +1,15 @@
-# intranet-script-core 0.1.0-rc.11
+# intranet-script-core 0.1.0-rc.12
 
-`0.1.0-rc.11` preserves the validated post-rc.8 product and source-closure
-remediations while repairing the Windows long-path lifecycle validation that
-failed rc.10 after its local build. The evidence root remains deliberately long;
-the validation now distinguishes a long-path-aware physical installed-dispatcher
-check from the documented payload-dispatcher command entry point. The core
-remains limited to automation script generation and its deterministic lifecycle
-for an external OpenCode host validated by the shipped capability contract.
+`0.1.0-rc.12` preserves the validated post-rc.8 product and source-closure
+remediations while repairing the release-validation mechanism that failed rc.11
+after its local builds. Cross-version install and rollback now use a canonical,
+repository-controlled transition plan instead of a copied external state machine.
+The candidate is built and lifecycle-tested in a remote-free local mirror; only
+after every gate is green is the exact same annotated tag object promoted to the
+authoritative repository. A failed rehearsal can therefore be repaired without
+moving a tag or consuming another authoritative version identity. The core remains
+limited to automation script generation and its deterministic lifecycle for an
+external OpenCode host validated by the shipped capability contract.
 
 Highlights:
 
@@ -23,25 +26,35 @@ Highlights:
   switching, session-scoped neutral-loopback target updates, and type-preserving
   dataset editing without silent AutomationTask rebinding.
 - Customer documentation preserves the cross-process HMAC and every declared
-  environment-reference boundary, and provides a real rc.8-to-rc.11 upgrade with
-  exact-digest rc.11-to-rc.8 rollback.
-- Windows long-path lifecycle validation keeps the original deep install root,
-  verifies the installed dispatcher as a physical file using a long-path-aware
-  API, and invokes each lifecycle command through the matching payload
-  dispatcher required by the public operator contract.
+  environment-reference boundary, and provides a real rc.8-to-rc.12 upgrade with
+  exact-digest rc.12-to-rc.8 rollback.
+- Windows long-path transition validation keeps a path longer than 260 characters,
+  proves both installed dispatchers through a long-path-aware API, and enforces
+  `rc.8 install PASS → rc.8 install NOOP → rc.12 install PASS → rc.12↔rc.8
+  rollback PASS/NOOP` against the real PowerShell dispatcher.
+- The canonical transition runner writes an atomic PASS/FAIL receipt even if its
+  caller disconnects, and records a stable step identifier instead of hiding the
+  failing transition behind a generic lifecycle result.
+- Release-candidate preparation clones locally with no remote and preserves the
+  frozen historical tags. Promotion uses one ref transaction that verifies the
+  authoritative `main` commit while creating the absent tag, cannot overwrite a
+  tag, and promotes the already tested annotated tag object byte-for-byte.
+- Publication verification re-runs the local release verifier against the exact
+  downloaded ZIP, checksum sidecar, and build receipt, so matching remote bytes
+  cannot substitute a malformed or source-unbound rc.12 asset set.
 
 Download exactly these three custom assets from the matching prerelease:
 
-- `intranet-script-core-0.1.0-rc.11.zip`
-- `intranet-script-core-0.1.0-rc.11.zip.sha256`
-- `intranet-script-core-0.1.0-rc.11.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.12.zip`
+- `intranet-script-core-0.1.0-rc.12.zip.sha256`
+- `intranet-script-core-0.1.0-rc.12.build-receipt.json`
 
 Customers upgrading from rc.8 must preserve the exact rc.8 release digest,
 backup, Generation profile, HMAC key, and every declared environment reference.
-Install rc.11 into the same managed install root, create fresh rc.11 init/seal
+Install rc.12 into the same managed install root, create fresh rc.12 init/seal
 output roots, and use only an exact verified digest for rollback. The full
 sequence is in
-[rc.8 to rc.11 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc11-升级).
+[rc.8 to rc.12 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc12-升级).
 
 Real OpenCode/provider/model interoperability, external SUTs, external ticketing
 systems, OS canary, and target deployment were not run for this candidate.
@@ -50,6 +63,28 @@ rc.8 remains immutable: commit
 `08cf2a38b6b8480a4caeec8a74c423fdb4eeedbf`, annotated tag object
 `d77cc75cf51f6e479430df7ea0b9caebefa85736`, and release digest
 `b2f0945f883b96ffeb658cb9b13006997523b9e7974cd5a0384d5c003e7b880d`.
+
+## rc.11 local failed candidate
+
+rc.11 is an immutable failed candidate closed by decision
+`RC11-BUILD-LIFECYCLE-FAILED-CLOSED-20260804T2102+0800`. Repository gates,
+source closure, runtime staging, release planning, two fresh builds, and public
+asset verification passed locally. Its model-off lifecycle then stopped after
+the rc.11 install correctly returned `PASS` and atomically made rc.11 current:
+the copied external harness incorrectly asserted that current must still be
+rc.8. Its next transition would also have asked rollback to the already-current
+rc.11 digest to return `PASS`, although that operation is correctly a `NOOP`.
+
+Both installed dispatchers were physically present at 275-character paths and
+matched their payload SHA-256. The remaining Generation, configure, start/stop,
+backup/restore, and bidirectional rollback journey was not completed. rc.11 has
+no GitHub Release or published assets and must not be downloaded or installed.
+The rc.11 frozen local identity is commit
+`4e21ae65318d9e9695a68b9aa6efec3616cad8af`, tree
+`09efe6ea3b5d7cc72592460a7e6eb41670ddc861`, and annotated tag object
+`46dc6cd6f69e8e7f89be265526022e9adaea979e`. Its only parent is the frozen rc.10
+commit. The annotated tag remains unchanged as local audit evidence; rc.12 is a
+new direct child and does not move, delete, rebuild, reuse, or publish rc.11.
 
 ## rc.10 local failed candidate
 
@@ -69,8 +104,9 @@ installed. The rc.10 frozen local identity is commit
 `2c1965768958b2f8b4a78656f8096e49e1259c01`, tree
 `882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03`, and annotated tag object
 `b7db19306174ecd41f4907f680acbacfb2ed89c0`. Its only parent is the frozen rc.9
-commit. The annotated tag remains unchanged as local audit evidence; rc.11 is a
-new direct child and does not move, delete, rebuild, reuse, or publish rc.10.
+commit. The annotated tag remains unchanged as local audit evidence; rc.11 and
+rc.12 are distinct descendants and do not move, delete, rebuild, reuse, or
+publish rc.10.
 
 ## rc.9 local failed candidate
 
@@ -84,9 +120,9 @@ The rc.9 frozen local identity is commit
 `526ed145314c3261e7876567c06b3c90de5afead`, tree
 `134d83408fd263d8e0adf2d129ce173cfb42cb12`, and annotated tag object
 `311d214bd65ed194880630bfff39a458ae7f095f`. Its only parent is the frozen rc.8
-commit. The annotated tag remains unchanged as local audit evidence; rc.10 and
-rc.11 are distinct direct descendants in the preserved audit chain and do not
-move, delete, rebuild, or reuse rc.9.
+commit. The annotated tag remains unchanged as local audit evidence; rc.10,
+rc.11, and rc.12 are distinct descendants in the preserved audit chain and do
+not move, delete, rebuild, or reuse rc.9.
 
 ## Artifact identity and upgrade impact
 
@@ -94,13 +130,13 @@ move, delete, rebuild, or reuse rc.9.
 - `releaseDigest` 用于内容寻址安装目录、current pointer 与精确 digest rollback；它不同于压缩 ZIP 字节的 `archiveSha256`。
 - `purityDigest` 是产品 purity 策略通过后，对规范化 purity receipt（纯度回执）计算的摘要；它证明受审角色、来源身份、内容闭包与 vendor exception 元数据共同通过策略，不是产品版本号。
 - source 源码、config 配置或 docs 文档 closure 闭包发生改变时，purity receipt 的 payload closure 会变化，因此 `purityDigest` 也必须变化。
-- rc.8 与 rc.11 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
+- rc.8 与 rc.12 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
 
 匹配资产名的 `.build-receipt.json` 是下载侧同时读取 `releaseDigest`、`purityDigest` 与
 `archiveSha256` 的权威位置；核验后运行 `install` 或 `verify` 会输出 `RELEASE_DIGEST`，可与
 receipt 交叉检查。解包后的 `release/payload-manifest.json` 绑定 `purityDigest`，安装根的
 current pointer 也携带这项绑定。生产源码不跟踪已发布 receipt，因此这里不复制或猜测当前
-rc.11 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
+rc.12 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
 
 # intranet-script-core 0.1.0-rc.8
 

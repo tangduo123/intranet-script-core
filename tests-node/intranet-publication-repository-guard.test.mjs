@@ -14,6 +14,7 @@ import {
   PRODUCTION_FROZEN_RC8,
   PRODUCTION_FROZEN_RC9,
   PRODUCTION_FROZEN_RC10,
+  PRODUCTION_FROZEN_RC11,
 } from "../scripts/intranet-publication-repository-guard.mjs";
 
 const expectedRc4Tag = "intranet-script-core-0.1.0-rc.4";
@@ -24,6 +25,7 @@ const expectedRc8Tag = "intranet-script-core-0.1.0-rc.8";
 const expectedRc9Tag = "intranet-script-core-0.1.0-rc.9";
 const expectedRc10Tag = "intranet-script-core-0.1.0-rc.10";
 const expectedRc11Tag = "intranet-script-core-0.1.0-rc.11";
+const expectedRc12Tag = "intranet-script-core-0.1.0-rc.12";
 const gitIdentity = [
   "-c", "user.name=AIAutoTest Guard",
   "-c", "user.email=guard@example.invalid",
@@ -32,6 +34,7 @@ const frozenRc7ByFixtureRoot = new Map();
 const frozenRc8ByFixtureRoot = new Map();
 const frozenRc9ByFixtureRoot = new Map();
 const frozenRc10ByFixtureRoot = new Map();
+const frozenRc11ByFixtureRoot = new Map();
 
 function guardRepository(root, options = {}) {
   return guardRepositoryImplementation(root, {
@@ -40,6 +43,7 @@ function guardRepository(root, options = {}) {
     frozenRc8: options.frozenRc8 || frozenRc8ByFixtureRoot.get(root),
     frozenRc9: options.frozenRc9 || frozenRc9ByFixtureRoot.get(root),
     frozenRc10: options.frozenRc10 || frozenRc10ByFixtureRoot.get(root),
+    frozenRc11: options.frozenRc11 || frozenRc11ByFixtureRoot.get(root),
   });
 }
 
@@ -196,7 +200,21 @@ async function createRc8ParentDriftHistory() {
     tree: runGit(fixture.root, ["rev-parse", "HEAD^{tree}"]),
   };
   frozenRc10ByFixtureRoot.set(fixture.root, frozenRc10);
-  return { ...fixture, frozenRc8, frozenRc9, frozenRc10, alternateParent };
+  await writeEntry(
+    fixture.root,
+    "README.md",
+    "# Intranet Script Core\n\nrc.11 after wrong rc.8 parent.\n",
+  );
+  runGit(fixture.root, ["add", "."]);
+  runGit(fixture.root, [...gitIdentity, "commit", "-m", "rc.11 after wrong rc.8 parent"]);
+  runGit(fixture.root, [...gitIdentity, "tag", "-a", expectedRc11Tag, "-m", "rc.11 prerelease"]);
+  const frozenRc11 = {
+    commit: runGit(fixture.root, ["rev-parse", "HEAD"]),
+    tagObject: runGit(fixture.root, ["rev-parse", `refs/tags/${expectedRc11Tag}`]),
+    tree: runGit(fixture.root, ["rev-parse", "HEAD^{tree}"]),
+  };
+  frozenRc11ByFixtureRoot.set(fixture.root, frozenRc11);
+  return { ...fixture, frozenRc8, frozenRc9, frozenRc10, frozenRc11, alternateParent };
 }
 
 async function createValidRc9CandidateHistory(rc9Entries = {}) {
@@ -256,24 +274,48 @@ async function createValidRc11CandidateHistory(rc11Entries = {}) {
   runGit(fixture.root, ["add", "."]);
   runGit(fixture.root, [...gitIdentity, "commit", "-m", "rc.11 Windows long-path lifecycle remediation"]);
   runGit(fixture.root, [...gitIdentity, "tag", "-a", expectedRc11Tag, "-m", "rc.11 prerelease"]);
+  const frozenRc11 = {
+    commit: runGit(fixture.root, ["rev-parse", "HEAD"]),
+    tagObject: runGit(fixture.root, ["rev-parse", `refs/tags/${expectedRc11Tag}`]),
+    tree: runGit(fixture.root, ["rev-parse", "HEAD^{tree}"]),
+  };
+  frozenRc11ByFixtureRoot.set(fixture.root, frozenRc11);
+  return { ...fixture, frozenRc11 };
+}
+
+async function createValidRc12CandidateHistory({ sealed = false, entries = {} } = {}) {
+  const fixture = await createValidRc11CandidateHistory();
+  await writeEntry(
+    fixture.root,
+    "README.md",
+    "# Intranet Script Core\n\nrc.12 iterative release remediation.\n",
+  );
+  for (const [relativePath, content] of Object.entries(entries)) {
+    await writeEntry(fixture.root, relativePath, content);
+  }
+  runGit(fixture.root, ["add", "."]);
+  runGit(fixture.root, [...gitIdentity, "commit", "-m", "rc.12 iterative release remediation"]);
+  if (sealed) {
+    runGit(fixture.root, [...gitIdentity, "tag", "-a", expectedRc12Tag, "-m", "rc.12 prerelease"]);
+  }
   return fixture;
 }
 
 async function createRc10HeadDriftHistory() {
-  const fixture = await createValidRc10CandidateHistory();
-  runGit(fixture.root, ["checkout", "--detach", fixture.frozenRc9.commit]);
+  const fixture = await createValidRc11CandidateHistory();
+  runGit(fixture.root, ["checkout", "--detach", fixture.frozenRc10.commit]);
   await writeEntry(
     fixture.root,
     "README.md",
-    "# Intranet Script Core\n\nunauthorized seventh-commit sibling.\n",
+    "# Intranet Script Core\n\nunauthorized eighth-commit sibling.\n",
   );
   runGit(fixture.root, ["add", "."]);
-  runGit(fixture.root, [...gitIdentity, "commit", "-m", "unauthorized seventh-commit sibling"]);
+  runGit(fixture.root, [...gitIdentity, "commit", "-m", "unauthorized eighth-commit sibling"]);
   return { ...fixture, alternateHead: runGit(fixture.root, ["rev-parse", "HEAD"]) };
 }
 
 async function withCandidateFixture(entries, action) {
-  const fixture = await createValidRc10CandidateHistory(entries);
+  const fixture = await createValidRc11CandidateHistory(entries);
   try {
     await action(fixture);
   } finally {
@@ -281,6 +323,7 @@ async function withCandidateFixture(entries, action) {
     frozenRc8ByFixtureRoot.delete(fixture.root);
     frozenRc9ByFixtureRoot.delete(fixture.root);
     frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -294,6 +337,7 @@ async function withRc8ParentDriftFixture(action) {
     frozenRc8ByFixtureRoot.delete(fixture.root);
     frozenRc9ByFixtureRoot.delete(fixture.root);
     frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -311,7 +355,7 @@ async function withRc9CandidateFixture(rc9Entries, action) {
 }
 
 async function withRc10CandidateFixture(rc10Entries, action) {
-  const fixture = await createValidRc10CandidateHistory(rc10Entries);
+  const fixture = await createValidRc11CandidateHistory(rc10Entries);
   try {
     await action(fixture);
   } finally {
@@ -319,6 +363,7 @@ async function withRc10CandidateFixture(rc10Entries, action) {
     frozenRc8ByFixtureRoot.delete(fixture.root);
     frozenRc9ByFixtureRoot.delete(fixture.root);
     frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -332,6 +377,21 @@ async function withRc11CandidateFixture(rc11Entries, action) {
     frozenRc8ByFixtureRoot.delete(fixture.root);
     frozenRc9ByFixtureRoot.delete(fixture.root);
     frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
+    await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function withRc12CandidateFixture(options, action) {
+  const fixture = await createValidRc12CandidateHistory(options);
+  try {
+    await action(fixture);
+  } finally {
+    frozenRc7ByFixtureRoot.delete(fixture.root);
+    frozenRc8ByFixtureRoot.delete(fixture.root);
+    frozenRc9ByFixtureRoot.delete(fixture.root);
+    frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -345,6 +405,7 @@ async function withRc10HeadDriftFixture(action) {
     frozenRc8ByFixtureRoot.delete(fixture.root);
     frozenRc9ByFixtureRoot.delete(fixture.root);
     frozenRc10ByFixtureRoot.delete(fixture.root);
+    frozenRc11ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -353,7 +414,7 @@ function violationCodes(report) {
   return report.violations.map(({ code }) => code);
 }
 
-test("the production policy freezes rc.4 through failed rc.10 identities", () => {
+test("the production policy freezes rc.4 through failed rc.11 identities", () => {
   assert.deepEqual(PRODUCTION_FROZEN_RC4, {
     commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
     tagObject: "d26e41a66313ccaba65b011a650597fb1fcb9e38",
@@ -389,9 +450,133 @@ test("the production policy freezes rc.4 through failed rc.10 identities", () =>
     tagObject: "b7db19306174ecd41f4907f680acbacfb2ed89c0",
     tree: "882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03",
   });
+  assert.deepEqual(PRODUCTION_FROZEN_RC11, {
+    commit: "4e21ae65318d9e9695a68b9aa6efec3616cad8af",
+    tagObject: "46dc6cd6f69e8e7f89be265526022e9adaea979e",
+    tree: "09efe6ea3b5d7cc72592460a7e6eb41670ddc861",
+  });
 });
 
-test("the repository guard preserves the exact rc.4 through rc.10 ancestry", async () => {
+test("the repository guard accepts frozen failed rc.11 as the pre-candidate state", async () => {
+  await withRc11CandidateFixture({}, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc11,
+  }) => {
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc11 });
+    assert.equal(report.ok, true, JSON.stringify(report.violations));
+    assert.equal(report.repository.stage, "pre-candidate");
+    assert.equal(report.repository.head, frozenRc11.commit);
+    assert.equal(report.repository.commitCount, 8);
+    assert.deepEqual(report.repository.tags.map(({ name }) => name), [
+      expectedRc4Tag,
+      expectedRc5Tag,
+      expectedRc6Tag,
+      expectedRc7Tag,
+      expectedRc8Tag,
+      expectedRc9Tag,
+      expectedRc10Tag,
+      expectedRc11Tag,
+    ]);
+  });
+});
+
+test("the repository guard accepts an untagged ninth rc.12 commit as candidate-draft", async () => {
+  await withRc12CandidateFixture({ sealed: false }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc11,
+  }) => {
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc11 });
+    assert.equal(report.ok, true, JSON.stringify(report.violations));
+    assert.equal(report.repository.stage, "candidate-draft");
+    assert.deepEqual(report.repository.headParents, [frozenRc11.commit]);
+    assert.deepEqual(report.repository.currentRc12, {
+      commit: report.repository.head,
+      parents: [frozenRc11.commit],
+      tag: null,
+    });
+    assert.equal(report.repository.tags.some(({ name }) => name === expectedRc12Tag), false);
+  });
+});
+
+test("the repository guard accepts the same ninth rc.12 commit with an exact annotated tag as candidate-sealed", async () => {
+  await withRc12CandidateFixture({ sealed: true }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc11,
+  }) => {
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc11 });
+    assert.equal(report.ok, true, JSON.stringify(report.violations));
+    assert.equal(report.repository.stage, "candidate-sealed");
+    const rc12Tag = report.repository.tags.find(({ name }) => name === expectedRc12Tag);
+    assert.deepEqual(report.repository.currentRc12, {
+      commit: report.repository.head,
+      parents: [frozenRc11.commit],
+      tag: rc12Tag,
+    });
+    assert.equal(rc12Tag.objectType, "tag");
+    assert.equal(rc12Tag.embeddedTagName, expectedRc12Tag);
+    assert.equal(rc12Tag.targetObjectType, "commit");
+    assert.equal(rc12Tag.targetObjectId, report.repository.head);
+  });
+});
+
+test("the repository guard rejects drift in the frozen rc.11 tree identity", async () => {
+  await withRc11CandidateFixture({}, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc11,
+  }) => {
+    const expectedTree = "0".repeat(40);
+    const report = guardRepository(root, {
+      frozenRc4,
+      frozenRc5,
+      frozenRc6,
+      frozenRc11: { ...frozenRc11, tree: expectedTree },
+    });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "RC11_TREE_MISMATCH",
+      expected: expectedTree,
+      actual: frozenRc11.tree,
+    }]);
+  });
+});
+
+test("the repository guard rejects a recreated frozen rc.11 annotated tag object", async () => {
+  await withRc11CandidateFixture({}, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc11,
+  }) => {
+    runGit(root, [
+      ...gitIdentity,
+      "tag", "-f", "-a", expectedRc11Tag, frozenRc11.commit, "-m", "recreated frozen rc.11 tag",
+    ]);
+    const recreatedTagObject = runGit(root, ["rev-parse", `refs/tags/${expectedRc11Tag}`]);
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc11 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "RC11_TAG_OBJECT_MISMATCH",
+      tag: expectedRc11Tag,
+      expected: frozenRc11.tagObject,
+      actual: recreatedTagObject,
+    }]);
+  });
+});
+
+test("the repository guard preserves the exact rc.4 through frozen rc.11 ancestry", async () => {
   await withCandidateFixture({}, async ({
     root,
     frozenRc4,
@@ -400,11 +585,14 @@ test("the repository guard preserves the exact rc.4 through rc.10 ancestry", asy
     frozenRc7,
     frozenRc8,
     frozenRc9,
+    frozenRc10,
+    frozenRc11,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
-    assert.equal(report.ok, true);
+    assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.root, root);
-    assert.equal(report.repository.commitCount, 7);
+    assert.equal(report.repository.stage, "pre-candidate");
+    assert.equal(report.repository.commitCount, 8);
     assert.equal(report.repository.rootCommit, frozenRc4.commit);
     assert.equal(report.repository.rootTree, frozenRc4.tree);
     assert.deepEqual(report.repository.frozenRc5Parents, [frozenRc4.commit]);
@@ -412,115 +600,10 @@ test("the repository guard preserves the exact rc.4 through rc.10 ancestry", asy
     assert.deepEqual(report.repository.frozenRc7Parents, [frozenRc6.commit]);
     assert.deepEqual(report.repository.frozenRc8Parents, [frozenRc7.commit]);
     assert.deepEqual(report.repository.frozenRc9Parents, [frozenRc8.commit]);
-    assert.deepEqual(report.repository.headParents, [frozenRc9.commit]);
-    assert.deepEqual(
-      report.repository.tags.map(({ name }) => name),
-      [
-        expectedRc4Tag,
-        expectedRc5Tag,
-        expectedRc6Tag,
-        expectedRc7Tag,
-        expectedRc8Tag,
-        expectedRc9Tag,
-        expectedRc10Tag,
-      ],
-    );
-    assert.deepEqual(report.violations, []);
-  });
-});
-
-test("the repository guard preserves frozen rc.8 beneath the seven-commit rc.10 pre-candidate history", async () => {
-  await withCandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6, frozenRc7, frozenRc8, frozenRc9 }) => {
-    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc7 });
-    assert.equal(report.ok, true, JSON.stringify(report.violations));
-    assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.commitCount, 7);
-    assert.deepEqual(report.repository.headParents, [frozenRc9.commit]);
-    assert.equal(report.repository.frozenRc8Exists, true);
-    assert.deepEqual(report.repository.frozenRc8Parents, [frozenRc7.commit]);
-    assert.equal(report.repository.frozenRc8Tree, report.policy.frozenRc8.tree);
-    assert.deepEqual(report.policy.frozenRc8, frozenRc8);
-    assert.deepEqual(
-      report.repository.tags.map(({ name }) => name),
-      [
-        expectedRc4Tag,
-        expectedRc5Tag,
-        expectedRc6Tag,
-        expectedRc7Tag,
-        expectedRc8Tag,
-        expectedRc9Tag,
-        expectedRc10Tag,
-      ],
-    );
-    assert.deepEqual(report.violations, []);
-  });
-});
-
-test("the repository guard preserves frozen failed rc.9 beneath frozen failed rc.10", async () => {
-  await withRc10CandidateFixture({}, async ({
-    root,
-    frozenRc4,
-    frozenRc5,
-    frozenRc6,
-    frozenRc7,
-    frozenRc8,
-    frozenRc9,
-  }) => {
-    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc7, frozenRc8 });
-    assert.equal(report.ok, true, JSON.stringify(report.violations));
-    assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.commitCount, 7);
-    assert.deepEqual(report.repository.headParents, [frozenRc9.commit]);
-    assert.equal(report.repository.frozenRc9Exists, true);
-    assert.deepEqual(report.repository.frozenRc9Parents, [frozenRc8.commit]);
-    assert.equal(report.repository.frozenRc9Tree, frozenRc9.tree);
-    assert.deepEqual(report.policy.frozenRc9, frozenRc9);
-    assert.equal(report.repository.currentRc11, null);
-    assert.deepEqual(
-      report.repository.tags.map(({ name }) => name),
-      [
-        expectedRc4Tag,
-        expectedRc5Tag,
-        expectedRc6Tag,
-        expectedRc7Tag,
-        expectedRc8Tag,
-        expectedRc9Tag,
-        expectedRc10Tag,
-      ],
-    );
-    assert.deepEqual(report.violations, []);
-  });
-});
-
-test("the repository guard accepts frozen failed rc.10 as the seventh product-only pre-candidate commit", async () => {
-  await withRc10CandidateFixture({}, async ({
-    root,
-    frozenRc4,
-    frozenRc5,
-    frozenRc6,
-    frozenRc7,
-    frozenRc8,
-    frozenRc9,
-    frozenRc10,
-  }) => {
-    const report = guardRepository(root, {
-      frozenRc4,
-      frozenRc5,
-      frozenRc6,
-      frozenRc7,
-      frozenRc8,
-      frozenRc9,
-      frozenRc10,
-    });
-    assert.equal(report.ok, true, JSON.stringify(report.violations));
-    assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.commitCount, 7);
-    assert.deepEqual(report.repository.headParents, [frozenRc9.commit]);
-    assert.equal(report.repository.frozenRc10Exists, true);
     assert.deepEqual(report.repository.frozenRc10Parents, [frozenRc9.commit]);
-    assert.equal(report.repository.frozenRc10Tree, frozenRc10.tree);
-    assert.deepEqual(report.policy.frozenRc10, frozenRc10);
-    assert.equal(report.repository.currentRc11, null);
+    assert.deepEqual(report.repository.frozenRc11Parents, [frozenRc10.commit]);
+    assert.deepEqual(report.repository.headParents, [frozenRc10.commit]);
+    assert.equal(report.repository.head, frozenRc11.commit);
     assert.deepEqual(
       report.repository.tags.map(({ name }) => name),
       [
@@ -531,73 +614,35 @@ test("the repository guard accepts frozen failed rc.10 as the seventh product-on
         expectedRc8Tag,
         expectedRc9Tag,
         expectedRc10Tag,
+        expectedRc11Tag,
       ],
     );
     assert.deepEqual(report.violations, []);
   });
 });
 
-test("the repository guard accepts rc.11 as the eighth product-only commit directly after frozen rc.10", async () => {
+test("the repository guard rejects rc.12 unless frozen rc.11 is its direct parent", async () => {
   await withRc11CandidateFixture({}, async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc7,
-    frozenRc8,
-    frozenRc9,
     frozenRc10,
+    frozenRc11,
   }) => {
-    const report = guardRepository(root, {
-      frozenRc4,
-      frozenRc5,
-      frozenRc6,
-      frozenRc7,
-      frozenRc8,
-      frozenRc9,
-      frozenRc10,
-    });
-    assert.equal(report.ok, true, JSON.stringify(report.violations));
-    assert.equal(report.repository.stage, "candidate");
-    assert.equal(report.repository.commitCount, 8);
-    assert.deepEqual(report.repository.headParents, [frozenRc10.commit]);
-    const rc11Tag = report.repository.tags.find(({ name }) => name === expectedRc11Tag);
-    assert.deepEqual(report.repository.currentRc11, {
-      commit: report.repository.head,
-      parents: [frozenRc10.commit],
-      tag: rc11Tag,
-    });
-    assert.deepEqual(report.policy.currentRc11, {
-      expectedParent: frozenRc10.commit,
-      expectedTag: expectedRc11Tag,
-    });
-    assert.deepEqual(report.violations, []);
-  });
-});
-
-test("the repository guard rejects rc.11 unless frozen rc.10 is its direct parent", async () => {
-  await withRc10CandidateFixture({}, async ({
-    root,
-    frozenRc4,
-    frozenRc5,
-    frozenRc6,
-    frozenRc9,
-    frozenRc10,
-  }) => {
-    runGit(root, ["checkout", "--detach", frozenRc9.commit]);
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nalternate rc.10 sibling.\n");
+    runGit(root, ["checkout", "--detach", frozenRc10.commit]);
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nalternate rc.11 sibling.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "alternate rc.10 sibling"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "alternate rc.11 sibling"]);
     const alternateParent = runGit(root, ["rev-parse", "HEAD"]);
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nrc.11 with wrong direct parent.\n");
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nrc.12 with wrong direct parent.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "rc.11 with wrong direct parent"]);
-    runGit(root, [...gitIdentity, "tag", "-a", expectedRc11Tag, "-m", "rc.11 prerelease"]);
-    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
+    runGit(root, [...gitIdentity, "commit", "-m", "rc.12 with wrong direct parent"]);
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6, frozenRc11 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_PARENT_COMMIT_MISMATCH",
-      expected: frozenRc10.commit,
+      code: "RC12_PARENT_COMMIT_MISMATCH",
+      expected: frozenRc11.commit,
       actual: alternateParent,
     }]);
   });
@@ -651,35 +696,21 @@ test("the repository guard rejects drift in the frozen rc.9 tag direct commit ta
   });
 });
 
-test("the repository guard rejects an rc.11 commit without its exact annotated tag", async () => {
-  await withRc10CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nrc.11 without tag.\n");
-    runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "rc.11 without tag"]);
-    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
-    assert.equal(report.ok, false);
-    assert.deepEqual(report.violations, [{
-      code: "RC11_TAG_MISSING",
-      expected: expectedRc11Tag,
-    }]);
-  });
-});
-
-test("the repository guard reports a seven-commit rc.10 HEAD drift as pre-candidate", async () => {
+test("the repository guard reports an eight-commit rc.11 HEAD drift as pre-candidate", async () => {
   await withRc10HeadDriftFixture(async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc10,
+    frozenRc11,
     alternateHead,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.repository.stage, "pre-candidate");
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC10_PRE_CANDIDATE_HEAD_MISMATCH",
-      expected: frozenRc10.commit,
+      code: "RC11_PRE_CANDIDATE_HEAD_MISMATCH",
+      expected: frozenRc11.commit,
       actual: alternateHead,
     }]);
   });
@@ -695,10 +726,17 @@ test("the repository guard rejects drift in the frozen rc.10 commit identity", a
       frozenRc10: { ...frozenRc10, commit: missingCommit },
     });
     assert.equal(report.ok, false);
-    assert.deepEqual(report.violations, [{
-      code: "RC10_COMMIT_MISSING",
-      expected: missingCommit,
-    }]);
+    assert.deepEqual(report.violations, [
+      {
+        code: "RC10_COMMIT_MISSING",
+        expected: missingCommit,
+      },
+      {
+        code: "RC11_PARENT_COMMIT_MISMATCH",
+        expected: [missingCommit],
+        actual: [frozenRc10.commit],
+      },
+    ]);
   });
 });
 
@@ -885,8 +923,8 @@ test("the repository guard rejects a missing rc.4 tag", async () => {
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
       code: "TAG_SET_MISMATCH",
-      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
-      actual: [expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
+      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
+      actual: [expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
     }]);
   });
 });
@@ -907,8 +945,8 @@ test("the repository guard rejects a missing frozen rc.5 tag", async () => {
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
       code: "TAG_SET_MISMATCH",
-      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
-      actual: [expectedRc4Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
+      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
+      actual: [expectedRc4Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
     }]);
   });
 });
@@ -939,8 +977,8 @@ test("the repository guard rejects a missing frozen rc.6 tag", async () => {
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
       code: "TAG_SET_MISMATCH",
-      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
-      actual: [expectedRc4Tag, expectedRc5Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag],
+      expected: [expectedRc4Tag, expectedRc5Tag, expectedRc6Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
+      actual: [expectedRc4Tag, expectedRc5Tag, expectedRc7Tag, expectedRc8Tag, expectedRc9Tag, expectedRc10Tag, expectedRc11Tag],
     }]);
   });
 });
@@ -1081,13 +1119,13 @@ test("the repository guard rejects a moved recreation of the frozen rc.7 tag", a
   });
 });
 
-test("the repository guard rejects an rc.11 tag without its eighth commit", async () => {
-  await withCandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    runGit(root, [...gitIdentity, "tag", "-a", expectedRc11Tag, "-m", "rc.11 without commit"]);
+test("the repository guard rejects an rc.12 tag without its ninth commit", async () => {
+  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+    runGit(root, [...gitIdentity, "tag", "-a", expectedRc12Tag, "-m", "rc.12 without commit"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC10_PRE_CANDIDATE_TAG_SET_MISMATCH",
+      code: "RC11_PRE_CANDIDATE_TAG_SET_MISMATCH",
       expected: [
         expectedRc4Tag,
         expectedRc5Tag,
@@ -1096,6 +1134,7 @@ test("the repository guard rejects an rc.11 tag without its eighth commit", asyn
         expectedRc8Tag,
         expectedRc9Tag,
         expectedRc10Tag,
+        expectedRc11Tag,
       ],
       actual: [
         expectedRc4Tag,
@@ -1106,52 +1145,53 @@ test("the repository guard rejects an rc.11 tag without its eighth commit", asyn
         expectedRc9Tag,
         expectedRc10Tag,
         expectedRc11Tag,
+        expectedRc12Tag,
       ],
     }]);
   });
 });
 
-test("the repository guard rejects a lightweight rc.11 tag", async () => {
-  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    runGit(root, ["tag", "-d", expectedRc11Tag]);
-    runGit(root, ["tag", expectedRc11Tag, "HEAD"]);
+test("the repository guard rejects a lightweight rc.12 tag", async () => {
+  await withRc12CandidateFixture({ sealed: true }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+    runGit(root, ["tag", "-d", expectedRc12Tag]);
+    runGit(root, ["tag", expectedRc12Tag, "HEAD"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
-    assert.deepEqual(report.violations, [{ code: "RC11_TAG_NOT_ANNOTATED", tag: expectedRc11Tag }]);
+    assert.deepEqual(report.violations, [{ code: "RC12_TAG_NOT_ANNOTATED", tag: expectedRc12Tag }]);
   });
 });
 
-test("the repository guard rejects an rc.11 ref whose annotated object embeds another name", async () => {
-  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    const wrongTagName = "wrong-rc11-object-name";
-    runGit(root, [...gitIdentity, "tag", "-a", wrongTagName, "-m", "wrong rc.11 embedded name"]);
+test("the repository guard rejects an rc.12 ref whose annotated object embeds another name", async () => {
+  await withRc12CandidateFixture({ sealed: true }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+    const wrongTagName = "wrong-rc12-object-name";
+    runGit(root, [...gitIdentity, "tag", "-a", wrongTagName, "-m", "wrong rc.12 embedded name"]);
     const wrongTagObject = runGit(root, ["rev-parse", `refs/tags/${wrongTagName}`]);
-    runGit(root, ["update-ref", `refs/tags/${expectedRc11Tag}`, wrongTagObject]);
+    runGit(root, ["update-ref", `refs/tags/${expectedRc12Tag}`, wrongTagObject]);
     runGit(root, ["tag", "-d", wrongTagName]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_TAG_NAME_MISMATCH",
-      tag: expectedRc11Tag,
-      expected: expectedRc11Tag,
+      code: "RC12_TAG_NAME_MISMATCH",
+      tag: expectedRc12Tag,
+      expected: expectedRc12Tag,
       actual: wrongTagName,
     }]);
   });
 });
 
-test("the repository guard rejects an rc.11 annotated tag that directly targets another tag", async () => {
-  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+test("the repository guard rejects an rc.12 annotated tag that directly targets another tag", async () => {
+  await withRc12CandidateFixture({ sealed: true }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
     const head = runGit(root, ["rev-parse", "HEAD"]);
-    const innerTagName = "rc11-inner-tag";
-    runGit(root, [...gitIdentity, "tag", "-a", innerTagName, "-m", "inner rc.11 target"]);
+    const innerTagName = "rc12-inner-tag";
+    runGit(root, [...gitIdentity, "tag", "-a", innerTagName, "-m", "inner rc.12 target"]);
     const innerTagObject = runGit(root, ["rev-parse", `refs/tags/${innerTagName}`]);
-    runGit(root, [...gitIdentity, "tag", "-f", "-a", expectedRc11Tag, innerTagName, "-m", "nested rc.11 tag"]);
+    runGit(root, [...gitIdentity, "tag", "-f", "-a", expectedRc12Tag, innerTagName, "-m", "nested rc.12 tag"]);
     runGit(root, ["tag", "-d", innerTagName]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_TAG_TARGET_MISMATCH",
-      tag: expectedRc11Tag,
+      code: "RC12_TAG_TARGET_MISMATCH",
+      tag: expectedRc12Tag,
       expectedType: "commit",
       actualType: "tag",
       expectedObject: head,
@@ -1160,52 +1200,52 @@ test("the repository guard rejects an rc.11 annotated tag that directly targets 
   });
 });
 
-test("the repository guard rejects an rc.11 annotated tag moved away from HEAD", async () => {
-  await withRc11CandidateFixture({}, async ({
+test("the repository guard rejects an rc.12 annotated tag moved away from HEAD", async () => {
+  await withRc12CandidateFixture({ sealed: true }, async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc10,
+    frozenRc11,
   }) => {
     const head = runGit(root, ["rev-parse", "HEAD"]);
     runGit(root, [
       ...gitIdentity,
-      "tag", "-f", "-a", expectedRc11Tag, frozenRc10.commit, "-m", "moved rc.11 tag",
+      "tag", "-f", "-a", expectedRc12Tag, frozenRc11.commit, "-m", "moved rc.12 tag",
     ]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_TAG_COMMIT_MISMATCH",
-      tag: expectedRc11Tag,
+      code: "RC12_TAG_COMMIT_MISMATCH",
+      tag: expectedRc12Tag,
       expected: head,
-      actual: frozenRc10.commit,
+      actual: frozenRc11.commit,
     }]);
   });
 });
 
-test("the repository guard rejects an extra ninth commit after rc.11", async () => {
-  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized ninth commit.\n");
+test("the repository guard rejects an extra tenth commit after rc.12", async () => {
+  await withRc12CandidateFixture({ sealed: false }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized tenth commit.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized ninth commit"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized tenth commit"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_EXTRA_COMMIT",
-      expected: 8,
-      actual: 9,
+      code: "RC12_EXTRA_COMMIT",
+      expected: 9,
+      actual: 10,
     }]);
   });
 });
 
-test("the repository guard rejects any tag outside the exact rc.4 through rc.11 candidate set", async () => {
-  await withRc11CandidateFixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
+test("the repository guard rejects any tag outside the exact rc.12 candidate-draft set", async () => {
+  await withRc12CandidateFixture({ sealed: false }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
     runGit(root, [...gitIdentity, "tag", "-a", "unexpected-tag", "-m", "unexpected"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC11_TAG_SET_MISMATCH",
+      code: "RC12_TAG_SET_MISMATCH",
       expected: [
         expectedRc4Tag,
         expectedRc5Tag,

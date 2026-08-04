@@ -3,12 +3,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyReleaseArtifacts } from "./intranet-release-cli.mjs";
 
 const EXPECTED_DESCRIPTION = "MVP1 standalone automation-script generation core for an external OpenCode host validated by the shipped capability contract.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.11";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.11";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.12";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.12";
 const EXPECTED_RELEASE_TARGET = "main";
 const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
 const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
@@ -51,6 +53,12 @@ const FAILED_RC10 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.10",
   tagObject: "b7db19306174ecd41f4907f680acbacfb2ed89c0",
   tree: "882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03",
+});
+const FAILED_RC11 = Object.freeze({
+  commit: "4e21ae65318d9e9695a68b9aa6efec3616cad8af",
+  tag: "intranet-script-core-0.1.0-rc.11",
+  tagObject: "46dc6cd6f69e8e7f89be265526022e9adaea979e",
+  tree: "09efe6ea3b5d7cc72592460a7e6eb41670ddc861",
 });
 const FROZEN_RC4_PUBLICATION = Object.freeze({
   id: 363705657,
@@ -599,6 +607,7 @@ async function verify(argv, fetchImpl) {
     mainRef,
     headRefs,
     commitObject,
+    failedRc11CommitObject,
     failedRc10CommitObject,
     failedRc9CommitObject,
     frozenRc8CommitObject,
@@ -616,12 +625,14 @@ async function verify(argv, fetchImpl) {
     failedRc6Release,
     failedRc9Release,
     failedRc10Release,
+    failedRc11Release,
     notes,
   ] = await Promise.all([
     getJson(apiUrl(repositoryPath)),
     getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC11.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC10.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC9.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC8.commit}`)),
@@ -639,6 +650,7 @@ async function verify(argv, fetchImpl) {
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC6.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC9.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC10.tag)}`)),
+    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC11.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
@@ -651,6 +663,7 @@ async function verify(argv, fetchImpl) {
   const failedRc6TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC6.tag}`);
   const failedRc9TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC9.tag}`);
   const failedRc10TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC10.tag}`);
+  const failedRc11TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC11.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
     : null;
@@ -739,11 +752,30 @@ async function verify(argv, fetchImpl) {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC10.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC11.commit) {
     violations.push({
-      code: "REMOTE_RC11_PARENT_MISMATCH",
-      expected: [FAILED_RC10.commit],
+      code: "REMOTE_RC12_PARENT_MISMATCH",
+      expected: [FAILED_RC11.commit],
       actual: currentParents,
+    });
+  }
+  const failedRc11Parents = Array.isArray(failedRc11CommitObject.parents)
+    ? failedRc11CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(failedRc11CommitObject.sha ?? "").toLowerCase() !== FAILED_RC11.commit
+    || String(failedRc11CommitObject.tree?.sha ?? "").toLowerCase() !== FAILED_RC11.tree
+    || failedRc11Parents.length !== 1
+    || failedRc11Parents[0] !== FAILED_RC10.commit
+  ) {
+    violations.push({
+      code: "FAILED_RC11_COMMIT_MISMATCH",
+      expected: { commit: FAILED_RC11.commit, tree: FAILED_RC11.tree, parents: [FAILED_RC10.commit] },
+      actual: {
+        commit: String(failedRc11CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(failedRc11CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: failedRc11Parents,
+      },
     });
   }
   const failedRc10Parents = Array.isArray(failedRc10CommitObject.parents)
@@ -931,6 +963,14 @@ async function verify(argv, fetchImpl) {
       objectSha: failedRc10TagRef.object?.sha ?? null,
     });
   }
+  if (failedRc11TagRef) {
+    violations.push({
+      code: "FAILED_RC11_TAG_PUBLISHED",
+      tag: FAILED_RC11.tag,
+      objectType: failedRc11TagRef.object?.type ?? null,
+      objectSha: failedRc11TagRef.object?.sha ?? null,
+    });
+  }
   if (!expectedTagRef) {
     violations.push({ code: "EXPECTED_TAG_MISSING", tag: expectedTag });
   } else if (expectedTagRef.object?.type !== "tag") {
@@ -1098,11 +1138,13 @@ async function verify(argv, fetchImpl) {
     violations.push({ code: "LOCAL_ASSET_SET_MISMATCH", expected: expectedAssetNames, actual: localAssetNames });
   }
   const assets = [];
+  const downloadedAssetBodies = new Map();
   for (const name of expectedAssetNames) {
     const asset = releaseAssets.find((candidate) => candidate.name === name);
     if (!asset) continue;
     const localBody = await fs.readFile(path.join(assetsRoot, asset.name));
     const downloadedBody = await downloadAsset(asset);
+    downloadedAssetBodies.set(asset.name, downloadedBody);
     const verifiedAsset = {
       name: asset.name,
       apiSize: asset.size,
@@ -1134,6 +1176,83 @@ async function verify(argv, fetchImpl) {
         localSha256: verifiedAsset.localSha256,
         downloadedSha256: verifiedAsset.downloadedSha256,
       });
+    }
+  }
+  let releaseArtifactVerification = null;
+  let releaseArtifactReceipt = null;
+  let releaseArtifactSourceBindingVerified = false;
+  let releaseArtifactTreeBindingVerified = false;
+  let releaseArtifactAnnotatedTagBindingVerified = false;
+  if (
+    JSON.stringify(remoteAssetNames) === JSON.stringify(expectedAssetNames)
+    && JSON.stringify(localAssetNames) === JSON.stringify(expectedAssetNames)
+    && assets.length === expectedAssetNames.length
+    && assets.every(({ byteIdentical }) => byteIdentical)
+  ) {
+    let verificationRoot = null;
+    try {
+      verificationRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-publication-assets-"));
+      await Promise.all(expectedAssetNames.map((name) => fs.writeFile(
+        path.join(verificationRoot, name),
+        downloadedAssetBodies.get(name),
+        { flag: "wx" },
+      )));
+      releaseArtifactVerification = await verifyReleaseArtifacts({
+        archivePath: path.join(verificationRoot, `${expectedTag}.zip`),
+        checksumPath: path.join(verificationRoot, `${expectedTag}.zip.sha256`),
+        receiptPath: path.join(verificationRoot, `${expectedTag}.build-receipt.json`),
+      });
+      releaseArtifactReceipt = JSON.parse(
+        downloadedAssetBodies.get(`${expectedTag}.build-receipt.json`).toString("utf8"),
+      );
+      const expectedSourceBinding = {
+        product: { id: "intranet-script-core", version: "0.1.0-rc.12" },
+        commit: expectedCommit,
+        tag: { name: expectedTag, objectId: localTagObject, targetCommit: expectedCommit },
+      };
+      const actualSourceBinding = {
+        product: releaseArtifactVerification.product,
+        commit: releaseArtifactReceipt.sourceIdentity.commit,
+        tag: releaseArtifactReceipt.sourceIdentity.tag,
+      };
+      releaseArtifactSourceBindingVerified = (
+        actualSourceBinding.product?.id === expectedSourceBinding.product.id
+        && actualSourceBinding.product?.version === expectedSourceBinding.product.version
+        && actualSourceBinding.commit === expectedSourceBinding.commit
+        && actualSourceBinding.tag?.name === expectedSourceBinding.tag.name
+        && actualSourceBinding.tag?.objectId === expectedSourceBinding.tag.objectId
+        && actualSourceBinding.tag?.targetCommit === expectedSourceBinding.tag.targetCommit
+      );
+      releaseArtifactTreeBindingVerified = (
+        String(commitObject.sha ?? "").toLowerCase() === expectedCommit
+        && String(remoteTree.sha ?? "").toLowerCase() === commitTreeSha
+        && remoteTree.truncated === false
+        && remoteTreeDigest === localTreeDigest
+      );
+      releaseArtifactAnnotatedTagBindingVerified = (
+        expectedTagRef?.object?.type === "tag"
+        && String(expectedTagRef.object.sha ?? "").toLowerCase() === localTagObject
+        && String(tagObject?.sha ?? "").toLowerCase() === localTagObject
+        && tagObject?.tag === expectedTag
+        && tagObject?.object?.type === "commit"
+        && String(tagObject.object.sha ?? "").toLowerCase() === expectedCommit
+      );
+      if (!releaseArtifactSourceBindingVerified) {
+        violations.push({
+          code: "RELEASE_ASSET_SOURCE_BINDING_MISMATCH",
+          expected: expectedSourceBinding,
+          actual: actualSourceBinding,
+        });
+      }
+    } catch (error) {
+      violations.push({
+        code: "RELEASE_ASSET_VERIFICATION_FAILED",
+        verificationCode: typeof error?.code === "string" ? error.code : "RELEASE_VERIFY_FAILED",
+      });
+    } finally {
+      if (verificationRoot !== null) {
+        await fs.rm(verificationRoot, { recursive: true, force: false });
+      }
     }
   }
   const normalizedNotes = normalizeLf(notes);
@@ -1196,6 +1315,13 @@ async function verify(argv, fetchImpl) {
       releaseId: failedRc10Release.value?.id ?? null,
     });
   }
+  if (failedRc11Release.exists) {
+    violations.push({
+      code: "FAILED_RC11_RELEASE_PUBLISHED",
+      tag: FAILED_RC11.tag,
+      releaseId: failedRc11Release.value?.id ?? null,
+    });
+  }
 
   const frozenRc4Publication = await verifyFrozenPublication({
     codePrefix: "FROZEN_RC4",
@@ -1241,7 +1367,7 @@ async function verify(argv, fetchImpl) {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FAILED_RC10.commit,
+      expectedParent: FAILED_RC11.commit,
       remoteParents: currentParents,
     },
     heads: {
@@ -1351,6 +1477,18 @@ async function verify(argv, fetchImpl) {
       releasePublished: failedRc10Release.exists,
       releaseId: failedRc10Release.value?.id ?? null,
     },
+    failedRc11: {
+      commit: FAILED_RC11.commit,
+      remoteCommit: String(failedRc11CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FAILED_RC11.tree,
+      remoteTree: String(failedRc11CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: failedRc11Parents,
+      tag: FAILED_RC11.tag,
+      tagObject: FAILED_RC11.tagObject,
+      tagPublished: Boolean(failedRc11TagRef),
+      releasePublished: failedRc11Release.exists,
+      releaseId: failedRc11Release.value?.id ?? null,
+    },
     release: {
       id: release.id,
       name: release.name ?? null,
@@ -1364,6 +1502,31 @@ async function verify(argv, fetchImpl) {
       bodySha256: bodyDigest,
     },
     assets,
+    releaseArtifact: {
+      verified: releaseArtifactVerification !== null
+        && releaseArtifactSourceBindingVerified
+        && releaseArtifactTreeBindingVerified
+        && releaseArtifactAnnotatedTagBindingVerified,
+      contractVerified: releaseArtifactVerification !== null,
+      sourceBindingVerified: releaseArtifactSourceBindingVerified,
+      treeBindingVerified: releaseArtifactTreeBindingVerified,
+      annotatedTagBindingVerified: releaseArtifactAnnotatedTagBindingVerified,
+      product: releaseArtifactVerification?.product ?? null,
+      archive: releaseArtifactVerification ? {
+        name: releaseArtifactVerification.archiveName,
+        sha256: releaseArtifactVerification.archiveSha256,
+        payloadFileCount: releaseArtifactVerification.payloadFileCount,
+      } : null,
+      releaseDigest: releaseArtifactVerification?.releaseDigest ?? null,
+      source: releaseArtifactReceipt ? {
+        commit: releaseArtifactReceipt.sourceIdentity.commit,
+        tree: commitTreeSha,
+        tag: {
+          ...releaseArtifactReceipt.sourceIdentity.tag,
+          annotated: expectedTagRef?.object?.type === "tag",
+        },
+      } : null,
+    },
     sourceArchives: {
       verified: false,
       reason: "GitHub API commits, annotated tags, and the current recursive tree are bound; automatic source archives are not downloaded or treated as release assets.",

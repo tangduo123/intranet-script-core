@@ -19,10 +19,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createOfflineLifecycleTransitionPlan } from "../scripts/lib/intranet-offline-lifecycle-transition-plan.mjs";
 import { verifyIntranetReleasePurity } from "../scripts/intranet-release-purity.mjs";
 
 const cliPath = fileURLToPath(
   new URL("../scripts/intranet-lifecycle-cli.mjs", import.meta.url),
+);
+const offlineTransitionCliPath = fileURLToPath(
+  new URL("../scripts/intranet-offline-lifecycle-transition-cli.mjs", import.meta.url),
 );
 const dispatcherPath = fileURLToPath(
   new URL("../release/AIAutoTest.ps1", import.meta.url),
@@ -92,6 +96,15 @@ function runCli(args, cwd, options = {}) {
     env: args[0] === "start" && !options.omitRuntimeEnvironmentDefaults
       ? { ...process.env, ...fixtureRuntimeEnvironment, ...(options.env || {}) }
       : (options.env || process.env),
+    windowsHide: true,
+  });
+}
+
+function runOfflineTransitionCli(args, cwd, options = {}) {
+  return spawnSync(process.execPath, [offlineTransitionCliPath, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: options.env || process.env,
     windowsHide: true,
   });
 }
@@ -557,7 +570,7 @@ async function createDispatcherPayload(root, options = {}) {
     },
     {
       path: "release/AIAutoTest.ps1",
-      bytes: await readFile(dispatcherPath),
+      bytes: options.dispatcherBytes || await readFile(dispatcherPath),
       sourceId: "lifecycle-powershell",
     },
     ...await createReleaseGovernanceFixtureFiles(),
@@ -600,7 +613,20 @@ async function createDispatcherPayload(root, options = {}) {
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await writeFile(absolutePath, file.bytes);
   }
-  return writePayloadManifest(payloadRoot, files);
+  return writePayloadManifest(payloadRoot, files, options);
+}
+
+async function createDispatcherIdentityBytes(identity, beforeExitScript = "") {
+  const source = await readFile(dispatcherPath, "utf8");
+  const exitStatement = "exit ([int]$childExitCode)";
+  assert.equal(source.endsWith(`${exitStatement}\r\n`) || source.endsWith(`${exitStatement}\n`), true);
+  return Buffer.from(source.replace(
+    exitStatement,
+    `${beforeExitScript}\r\n[System.IO.File]::AppendAllText(`
+      + `[string]$env:INTRANET_TRANSITION_DISPATCHER_TRACE, `
+      + `"${identity}|" + [string]$selectedCommand + [Environment]::NewLine, `
+      + `(New-Object Text.UTF8Encoding($false)))\r\n${exitStatement}`,
+  ), "utf8");
 }
 
 async function createProductionControlCenterFixtureFiles() {
@@ -2177,6 +2203,73 @@ test("rollback selects only an exact installed release digest and is idempotent"
   assert.equal(outputValue(repeated.stdout, "ROLLBACK_RECEIPT_PATH"), receiptPath);
 });
 
+test("offline lifecycle transitions keep the newly installed release current and prove both rollback directions", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-transition-plan-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const baseline = await createPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-baseline",
+    additionalFiles: [{
+      path: "release/build-identity.txt",
+      bytes: Buffer.from("baseline\n", "utf8"),
+      sourceId: "build-identity",
+      role: "operator-doc",
+    }],
+  });
+  const candidate = await createPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-candidate",
+    additionalFiles: [{
+      path: "release/build-identity.txt",
+      bytes: Buffer.from("candidate\n", "utf8"),
+      sourceId: "build-identity",
+      role: "operator-doc",
+    }],
+  });
+  const releases = { baseline, candidate };
+  const installRoot = path.join(fixtureRoot, "install");
+  const plan = createOfflineLifecycleTransitionPlan({
+    baselineReleaseDigest: baseline.releaseDigest,
+    candidateReleaseDigest: candidate.releaseDigest,
+  });
+
+  assert.deepEqual(plan.map(({ id }) => id), [
+    "install-baseline-pass",
+    "install-baseline-noop",
+    "install-candidate-pass",
+    "rollback-candidate-to-baseline-pass",
+    "rollback-baseline-noop",
+    "rollback-baseline-to-candidate-pass",
+    "rollback-candidate-noop",
+  ]);
+  assert.deepEqual(plan.map(({ executor }) => executor), [
+    "baseline",
+    "baseline",
+    "candidate",
+    "candidate",
+    "baseline",
+    "baseline",
+    "candidate",
+  ]);
+
+  for (const step of plan) {
+    const target = releases[step.target];
+    const args = step.command === "install"
+      ? ["install", "--payload-root", target.payloadRoot, "--install-root", installRoot]
+      : ["rollback", "--install-root", installRoot, "--release-id", target.releaseDigest];
+    const result = runCli(args, fixtureRoot);
+    assert.equal(result.status, 0, `${step.id}: ${result.stdout || result.stderr}`);
+    assert.match(
+      result.stdout,
+      new RegExp(`^INTRANET_LIFECYCLE=${step.expectedOutcome}$`, "m"),
+      step.id,
+    );
+    assert.equal(
+      (await readJson(path.join(installRoot, "current-release.json"))).releaseDigest,
+      step.expectedCurrentReleaseDigest,
+      step.id,
+    );
+  }
+});
+
 test("rollback restores the previous pointer after an injected publication failure", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-rollback-fault-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
@@ -3140,65 +3233,407 @@ test("install refuses to switch the current release while an owned service is ru
   startedPid = null;
 });
 
-test("the PowerShell 5.1 dispatcher installs through its bundled Node lifecycle CLI", async (t) => {
+test("the canonical offline runner proves two long-path dispatchers and both rollback directions", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatcher-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
-  const fixture = await createDispatcherPayload(fixtureRoot);
+  const dispatcherTracePath = path.join(fixtureRoot, "dispatcher-trace.txt");
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.8",
+    dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.12",
+    dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
+    additionalFiles: [{
+      path: "release/build-identity.txt",
+      bytes: Buffer.from("candidate\n", "utf8"),
+      sourceId: "build-identity",
+      role: "operator-doc",
+    }],
+  });
   const longInstallParent = path.join(
     fixtureRoot,
     `long-install-parent-${"a".repeat(120)}`,
   );
   await mkdir(longInstallParent);
   const installRoot = path.join(longInstallParent, "install-fresh");
-  const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
-
-  const result = runDispatcher(packagedDispatcher, [
-    "install",
-    "-InstallRoot", installRoot,
-  ], fixtureRoot);
+  const receiptPath = path.join(fixtureRoot, "offline-transition-receipt.json");
+  const result = runOfflineTransitionCli([
+    "run",
+    "--baseline-payload-root", baseline.payloadRoot,
+    "--baseline-release-digest", baseline.releaseDigest,
+    "--candidate-payload-root", candidate.payloadRoot,
+    "--candidate-release-digest", candidate.releaseDigest,
+    "--install-root", installRoot,
+    "--minimum-installed-dispatcher-path-length", "261",
+    "--receipt", receiptPath,
+  ], fixtureRoot, {
+    env: {
+      ...process.env,
+      INTRANET_TRANSITION_DISPATCHER_TRACE: dispatcherTracePath,
+    },
+  });
 
   assert.equal(result.status, 0, result.stdout || result.stderr);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
-  assert.match(result.stdout, /^COMMAND=install$/m);
+  const summary = JSON.parse(result.stdout);
+  assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), summary);
+  assert.equal(summary.schemaVersion, "intranet-offline-lifecycle-transitions.v1");
+  assert.equal(summary.result, "PASS");
+  assert.equal(summary.runnerSha256, sha256(await readFile(offlineTransitionCliPath)));
+  assert.equal(summary.dispatcherExecutionMode, "payload-dispatcher-only");
+  assert.deepEqual(summary.steps.map(({ id, outcome }) => ({ id, outcome })), [
+    { id: "install-baseline-pass", outcome: "PASS" },
+    { id: "install-baseline-noop", outcome: "NOOP" },
+    { id: "install-candidate-pass", outcome: "PASS" },
+    { id: "rollback-candidate-to-baseline-pass", outcome: "PASS" },
+    { id: "rollback-baseline-noop", outcome: "NOOP" },
+    { id: "rollback-baseline-to-candidate-pass", outcome: "PASS" },
+    { id: "rollback-candidate-noop", outcome: "NOOP" },
+  ]);
+  assert.deepEqual(summary.steps.map(({ id, executor }) => ({ id, executor })), [
+    { id: "install-baseline-pass", executor: "baseline" },
+    { id: "install-baseline-noop", executor: "baseline" },
+    { id: "install-candidate-pass", executor: "candidate" },
+    { id: "rollback-candidate-to-baseline-pass", executor: "candidate" },
+    { id: "rollback-baseline-noop", executor: "baseline" },
+    { id: "rollback-baseline-to-candidate-pass", executor: "baseline" },
+    { id: "rollback-candidate-noop", executor: "candidate" },
+  ]);
+  assert.deepEqual(
+    summary.installedReleaseDigests,
+    [baseline.releaseDigest, candidate.releaseDigest].sort(),
+  );
+  assert.deepEqual(
+    (await readFile(dispatcherTracePath, "utf8")).trim().split(/\r?\n/u),
+    [
+      "baseline|install",
+      "baseline|verify",
+      "baseline|install",
+      "baseline|verify",
+      "candidate|install",
+      "candidate|verify",
+      "candidate|rollback",
+      "baseline|verify",
+      "baseline|rollback",
+      "baseline|verify",
+      "baseline|rollback",
+      "candidate|verify",
+      "candidate|rollback",
+      "candidate|verify",
+    ],
+  );
   const pointer = await readJson(path.join(installRoot, "current-release.json"));
-  assert.equal(pointer.releaseDigest, fixture.releaseDigest);
-  assert.deepEqual(pointer.product, fixture.payloadManifest.product);
-  const installedDispatcher = path.join(
-    installRoot,
-    ...pointer.releasePath.split("/"),
-    "release",
-    "AIAutoTest.ps1",
+  assert.equal(pointer.releaseDigest, candidate.releaseDigest);
+  for (const [name, release] of Object.entries({ baseline, candidate })) {
+    const evidence = summary[name].installedDispatcher;
+    assert.equal(
+      summary[name].payloadManifestSha256,
+      sha256(await readFile(path.join(release.payloadRoot, "release", "payload-manifest.json"))),
+      name,
+    );
+    assert.equal(
+      summary[name].payloadDispatcherSha256,
+      sha256(await readFile(path.join(release.payloadRoot, "release", "AIAutoTest.ps1"))),
+      name,
+    );
+    assert.ok(evidence.pathLength > 260, `${name}: ${evidence.pathLength}`);
+    const namespacedDispatcher = path.toNamespacedPath(evidence.path);
+    const stats = await lstat(namespacedDispatcher);
+    assert.equal(stats.isFile(), true, name);
+    assert.equal(stats.isSymbolicLink(), false, name);
+    assert.equal(
+      sha256(await readFile(namespacedDispatcher)),
+      sha256(await readFile(path.join(release.payloadRoot, "release", "AIAutoTest.ps1"))),
+      name,
+    );
+  }
+});
+
+test("the canonical offline runner atomically records a safe failure before lifecycle mutation", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-transition-failure-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.8",
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.12",
+  });
+  const installRoot = path.join(fixtureRoot, "install-must-not-exist");
+  const receiptPath = path.join(fixtureRoot, "offline-transition-failure.json");
+
+  const result = runOfflineTransitionCli([
+    "run",
+    "--baseline-payload-root", baseline.payloadRoot,
+    "--baseline-release-digest", baseline.releaseDigest,
+    "--candidate-payload-root", candidate.payloadRoot,
+    "--candidate-release-digest", "not-a-release-digest",
+    "--install-root", installRoot,
+    "--minimum-installed-dispatcher-path-length", "261",
+    "--receipt", receiptPath,
+  ], fixtureRoot);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  const failure = JSON.parse(result.stdout);
+  assert.deepEqual(failure, {
+    schemaVersion: "intranet-offline-lifecycle-transitions.v1",
+    result: "FAIL",
+    code: "OFFLINE_TRANSITION_RELEASE_DIGEST_INVALID",
+    detail: "candidate",
+    childCode: null,
+    receiptPath,
+  });
+  assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), failure);
+  await assert.rejects(readFile(path.join(installRoot, "current-release.json")), { code: "ENOENT" });
+});
+
+test("the canonical offline runner rejects every unsafe receipt destination before lifecycle mutation", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-transition-receipt-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.8",
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.12",
+  });
+  const longInstallParent = path.join(fixtureRoot, `long-install-parent-${"r".repeat(120)}`);
+  await mkdir(longInstallParent);
+  const existingReceiptPath = path.join(fixtureRoot, "existing-receipt.json");
+  await writeFile(existingReceiptPath, "existing receipt must be preserved\n", "utf8");
+  const cases = [
+    {
+      name: "inside-baseline-input",
+      receiptPath: path.join(baseline.payloadRoot, "unsafe-receipt.json"),
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_OVERLAP",
+      expectedReceipt: null,
+    },
+    {
+      name: "inside-candidate-input",
+      receiptPath: path.join(candidate.payloadRoot, "unsafe-receipt.json"),
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_OVERLAP",
+      expectedReceipt: null,
+    },
+    {
+      name: "equal-to-install-root",
+      receiptPath: null,
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_OVERLAP",
+      expectedReceipt: null,
+    },
+    {
+      name: "relative",
+      receiptPath: "relative-receipt.json",
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_INVALID",
+      expectedReceipt: null,
+    },
+    {
+      name: "missing-parent",
+      receiptPath: path.join(fixtureRoot, "missing-parent", "receipt.json"),
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_INVALID",
+      expectedReceipt: null,
+    },
+    {
+      name: "already-exists",
+      receiptPath: existingReceiptPath,
+      expectedCode: "OFFLINE_TRANSITION_RECEIPT_NOT_FRESH",
+      expectedReceipt: "existing receipt must be preserved\n",
+    },
+  ];
+
+  for (const receiptCase of cases) {
+    const installRoot = path.join(longInstallParent, `install-${receiptCase.name}`);
+    const receiptPath = receiptCase.receiptPath ?? installRoot;
+    const result = runOfflineTransitionCli([
+      "run",
+      "--baseline-payload-root", baseline.payloadRoot,
+      "--baseline-release-digest", baseline.releaseDigest,
+      "--candidate-payload-root", candidate.payloadRoot,
+      "--candidate-release-digest", candidate.releaseDigest,
+      "--install-root", installRoot,
+      "--minimum-installed-dispatcher-path-length", "261",
+      "--receipt", receiptPath,
+    ], fixtureRoot);
+
+    assert.equal(result.status, 1, `${receiptCase.name}: ${result.stdout || result.stderr}`);
+    assert.equal(result.stderr, "", receiptCase.name);
+    assert.equal(JSON.parse(result.stdout).code, receiptCase.expectedCode, receiptCase.name);
+    await assert.rejects(
+      readFile(path.join(installRoot, "current-release.json")),
+      { code: "ENOENT" },
+      receiptCase.name,
+    );
+    if (receiptCase.expectedReceipt === null) {
+      const absoluteReceiptPath = path.isAbsolute(receiptPath)
+        ? receiptPath
+        : path.join(fixtureRoot, receiptPath);
+      await assert.rejects(readFile(absoluteReceiptPath), { code: "ENOENT" }, receiptCase.name);
+    } else {
+      assert.equal(
+        await readFile(receiptPath, "utf8"),
+        receiptCase.expectedReceipt,
+        receiptCase.name,
+      );
+    }
+  }
+});
+
+test("the canonical offline runner rejects non-disjoint physical root topology before lifecycle mutation", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-transition-topology-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.8",
+    dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.12",
+    dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
+  });
+  const nestedBaseline = await createDispatcherPayload(path.join(fixtureRoot, "nested-baseline"), {
+    version: "0.1.0-rc.8-nested",
+    dispatcherBytes: await createDispatcherIdentityBytes("nested-baseline"),
+  });
+  const nestedCandidate = await createDispatcherPayload(
+    path.join(nestedBaseline.payloadRoot, "candidate-child"),
+    {
+      version: "0.1.0-rc.12-nested",
+      dispatcherBytes: await createDispatcherIdentityBytes("nested-candidate"),
+    },
   );
-  assert.ok(
-    installedDispatcher.length > 260,
-    `expected an installed dispatcher path longer than 260 characters, got ${installedDispatcher.length}`,
+  const installJunction = path.join(fixtureRoot, "install-junction-into-baseline");
+  await symlink(baseline.payloadRoot, installJunction, "junction");
+  const cases = [
+    {
+      name: "same-payload-root",
+      baseline,
+      candidate: { ...baseline, releaseDigest: "f".repeat(64) },
+      installRoot: path.join(fixtureRoot, "same-root-install"),
+      expectedDetail: "baseline:candidate",
+    },
+    {
+      name: "candidate-nested-in-baseline",
+      baseline: nestedBaseline,
+      candidate: nestedCandidate,
+      installRoot: path.join(fixtureRoot, "nested-root-install"),
+      expectedDetail: "baseline:candidate",
+    },
+    {
+      name: "install-nested-in-baseline",
+      baseline,
+      candidate,
+      installRoot: path.join(baseline.payloadRoot, "install-must-not-be-created"),
+      expectedDetail: "baseline:install",
+    },
+    {
+      name: "install-junction-into-baseline",
+      baseline,
+      candidate,
+      installRoot: path.join(installJunction, "install-must-not-be-created"),
+      expectedDetail: "baseline:install",
+    },
+  ];
+
+  for (const topologyCase of cases) {
+    const receiptPath = path.join(fixtureRoot, `${topologyCase.name}-receipt.json`);
+    const dispatcherTracePath = path.join(fixtureRoot, `${topologyCase.name}-trace.txt`);
+    const result = runOfflineTransitionCli([
+      "run",
+      "--baseline-payload-root", topologyCase.baseline.payloadRoot,
+      "--baseline-release-digest", topologyCase.baseline.releaseDigest,
+      "--candidate-payload-root", topologyCase.candidate.payloadRoot,
+      "--candidate-release-digest", topologyCase.candidate.releaseDigest,
+      "--install-root", topologyCase.installRoot,
+      "--minimum-installed-dispatcher-path-length", "261",
+      "--receipt", receiptPath,
+    ], fixtureRoot, {
+      env: {
+        ...process.env,
+        INTRANET_TRANSITION_DISPATCHER_TRACE: dispatcherTracePath,
+      },
+    });
+
+    assert.equal(result.status, 1, `${topologyCase.name}: ${result.stdout || result.stderr}`);
+    assert.equal(result.stderr, "", topologyCase.name);
+    const failure = JSON.parse(result.stdout);
+    assert.equal(failure.code, "OFFLINE_TRANSITION_TOPOLOGY_OVERLAP", topologyCase.name);
+    assert.equal(failure.detail, topologyCase.expectedDetail, topologyCase.name);
+    assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), failure, topologyCase.name);
+    await assert.rejects(readFile(dispatcherTracePath), { code: "ENOENT" }, topologyCase.name);
+    await assert.rejects(
+      readFile(path.join(topologyCase.installRoot, "current-release.json")),
+      { code: "ENOENT" },
+      topologyCase.name,
+    );
+  }
+});
+
+test("the canonical offline runner rejects an extra installed release from its final inventory", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-transition-inventory-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const dispatcherTracePath = path.join(fixtureRoot, "dispatcher-trace.txt");
+  const extraReleaseDigest = "e".repeat(64);
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.8",
+    dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.12",
+    dispatcherBytes: await createDispatcherIdentityBytes(
+      "candidate",
+      `if ($selectedCommand -ceq "rollback") {\r\n`
+        + `    $extraReleasePath = [System.IO.Path]::Combine(`
+        + `$InstallRoot, "releases", "${extraReleaseDigest}")\r\n`
+        + `    & $runtimeNode "-e" `
+        + `"require('node:fs').mkdirSync(process.argv[1], { recursive: true });" `
+        + `$extraReleasePath\r\n`
+        + `}`,
+    ),
+  });
+  assert.notEqual(extraReleaseDigest, baseline.releaseDigest);
+  assert.notEqual(extraReleaseDigest, candidate.releaseDigest);
+  const longInstallParent = path.join(
+    fixtureRoot,
+    `long-install-parent-${"i".repeat(120)}`,
   );
-  const installedDispatcherStats = await lstat(installedDispatcher);
-  assert.equal(installedDispatcherStats.isFile(), true);
-  assert.equal(installedDispatcherStats.isSymbolicLink(), false);
+  await mkdir(longInstallParent);
+  const installRoot = path.join(longInstallParent, "install-fresh");
+  const receiptPath = path.join(fixtureRoot, "inventory-failure-receipt.json");
+
+  const result = runOfflineTransitionCli([
+    "run",
+    "--baseline-payload-root", baseline.payloadRoot,
+    "--baseline-release-digest", baseline.releaseDigest,
+    "--candidate-payload-root", candidate.payloadRoot,
+    "--candidate-release-digest", candidate.releaseDigest,
+    "--install-root", installRoot,
+    "--minimum-installed-dispatcher-path-length", "261",
+    "--receipt", receiptPath,
+  ], fixtureRoot, {
+    env: {
+      ...process.env,
+      INTRANET_TRANSITION_DISPATCHER_TRACE: dispatcherTracePath,
+    },
+  });
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  const failure = JSON.parse(result.stdout);
+  assert.equal(failure.result, "FAIL");
   assert.equal(
-    sha256(await readFile(installedDispatcher)),
-    sha256(await readFile(packagedDispatcher)),
+    failure.code,
+    "OFFLINE_TRANSITION_INSTALLED_INVENTORY_MISMATCH",
+    JSON.stringify(failure),
   );
-
-  const repeated = runDispatcher(packagedDispatcher, [
-    "install",
-    "-InstallRoot", installRoot,
-  ], fixtureRoot);
-  assert.equal(repeated.status, 0, repeated.stdout || repeated.stderr);
-  assert.equal(repeated.stderr, "");
-  assert.match(repeated.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
-  assert.match(repeated.stdout, /^COMMAND=install$/m);
-
-  const verified = runDispatcher(packagedDispatcher, [
-    "verify",
-    "-InstallRoot", installRoot,
-  ], fixtureRoot);
-  assert.equal(verified.status, 0, verified.stdout || verified.stderr);
-  assert.equal(verified.stderr, "");
-  assert.match(verified.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
-  assert.match(verified.stdout, /^COMMAND=verify$/m);
+  assert.equal(failure.detail, extraReleaseDigest);
+  assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), failure);
+  assert.equal(
+    (await readJson(path.join(installRoot, "current-release.json"))).releaseDigest,
+    candidate.releaseDigest,
+  );
+  assert.equal(
+    (await lstat(path.toNamespacedPath(path.join(installRoot, "releases", extraReleaseDigest))))
+      .isDirectory(),
+    true,
+  );
 });
 
 test("the installed PowerShell dispatcher initializes a model-off Generation plan from non-secret choices", async (t) => {
