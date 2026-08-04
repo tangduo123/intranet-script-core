@@ -51,15 +51,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.10";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.11";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-04T06:51:25Z";
+const EXPECTED_SBOM_CREATED = "2026-08-04T10:17:34Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.10 candidate declares one product identity, records failed rc.9, and preserves published rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.10";
+test("the rc.11 candidate declares one product identity, records failed rc.9 and rc.10, and preserves published rc.8 notes", async () => {
+  const expectedVersion = "0.1.0-rc.11";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -94,16 +94,16 @@ test("the rc.10 candidate declares one product identity, records failed rc.9, an
   );
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.10.zip",
-    "intranet-script-core-0.1.0-rc.10.zip.sha256",
-    "intranet-script-core-0.1.0-rc.10.build-receipt.json",
+    "intranet-script-core-0.1.0-rc.11.zip",
+    "intranet-script-core-0.1.0-rc.11.zip.sha256",
+    "intranet-script-core-0.1.0-rc.11.build-receipt.json",
   ]) {
     assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
   }
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.10（Windows prerelease）$/mu);
+  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.11（Windows prerelease）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.10",
+    "# intranet-script-core 0.1.0-rc.11",
   );
 
   const rc8Heading = Buffer.from("# intranet-script-core 0.1.0-rc.8", "utf8");
@@ -116,21 +116,27 @@ test("the rc.10 candidate declares one product identity, records failed rc.9, an
     "a9ffd931c17c704b336e8e77260508e6f26c8db59f58f3d318c9362063682cd1",
   );
 
-  const rc10Notes = releaseNotes.subarray(0, rc8Offset).toString("utf8").replace(/\s+/gu, " ");
+  const currentNotes = releaseNotes.subarray(0, rc8Offset).toString("utf8").replace(/\s+/gu, " ");
   assert.doesNotMatch(
-    rc10Notes,
+    currentNotes,
     /https:\/\/opencode\.ai\/docs\/go\//u,
     "the one allowed documentation URL literal must not escape the packaged user guide",
   );
-  assert.match(rc10Notes, /rc\.9.*immutable failed candidate/iu);
+  assert.match(currentNotes, /rc\.9.*immutable failed candidate/iu);
   assert.match(
-    rc10Notes,
+    currentNotes,
     /rc\.9 frozen local identity is commit `526ed145314c3261e7876567c06b3c90de5afead`, tree `134d83408fd263d8e0adf2d129ce173cfb42cb12`, and annotated tag object `311d214bd65ed194880630bfff39a458ae7f095f`\./u,
   );
-  assert.match(rc10Notes, /rc\.9 has no GitHub Release, published assets, or installable release digest\./u);
+  assert.match(currentNotes, /rc\.9 has no GitHub Release, published assets, or installable release digest\./u);
+  assert.match(currentNotes, /rc\.10.*immutable failed candidate/iu);
+  assert.match(
+    currentNotes,
+    /rc\.10 frozen local identity is commit `2c1965768958b2f8b4a78656f8096e49e1259c01`, tree `882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03`, and annotated tag object `b7db19306174ecd41f4907f680acbacfb2ed89c0`\./u,
+  );
+  assert.match(currentNotes, /rc\.10 has no GitHub Release or published assets and must not be downloaded or installed\./u);
 });
 
-test("the source and distributable metadata declare one rc.10 product identity", async () => {
+test("the source and distributable metadata declare one rc.11 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -152,7 +158,7 @@ test("the source and distributable metadata declare one rc.10 product identity",
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
 });
 
-test("the public release surfaces declare rc.10 assets and preserve rc.8, rc.7, and failed-candidate audit truth", async () => {
+test("the public release surfaces declare rc.11 assets and preserve rc.8, rc.7, and failed-candidate audit truth", async () => {
   const [rootReadme, releaseReadme, releaseNotes] = await Promise.all([
     readFile(rootReadmePath, "utf8"),
     readFile(releaseReadmePath, "utf8"),
@@ -161,18 +167,18 @@ test("the public release surfaces declare rc.10 assets and preserve rc.8, rc.7, 
   const normalizedReleaseNotes = releaseNotes.replace(/\s+/gu, " ");
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.10.zip",
-    "intranet-script-core-0.1.0-rc.10.zip.sha256",
-    "intranet-script-core-0.1.0-rc.10.build-receipt.json",
+    "intranet-script-core-0.1.0-rc.11.zip",
+    "intranet-script-core-0.1.0-rc.11.zip.sha256",
+    "intranet-script-core-0.1.0-rc.11.build-receipt.json",
   ]) {
     assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
   }
   assert.doesNotMatch(
     rootReadme,
-    /intranet-script-core-0\.1\.0-rc\.(?:5|6|9)\.(?:zip|build-receipt\.json)/u,
+    /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10)\.(?:zip|build-receipt\.json)/u,
   );
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.10（Windows prerelease）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.10");
+  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.11（Windows prerelease）$/mu);
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.11");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.8$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.7$/mu);
   assert.match(
@@ -214,6 +220,15 @@ test("the public release surfaces declare rc.10 assets and preserve rc.8, rc.7, 
   assert.match(
     normalizedReleaseNotes,
     /rc\.9 has no GitHub Release, published assets, or installable release digest\./u,
+  );
+  assert.match(normalizedReleaseNotes, /rc\.10.*RC10-BUILD-LIFECYCLE-FAILED-CLOSED-20260804T1658\+0800/isu);
+  assert.match(
+    normalizedReleaseNotes,
+    /rc\.10 frozen local identity is commit `2c1965768958b2f8b4a78656f8096e49e1259c01`, tree `882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03`, and annotated tag object `b7db19306174ecd41f4907f680acbacfb2ed89c0`\./u,
+  );
+  assert.match(
+    normalizedReleaseNotes,
+    /rc\.10 has no GitHub Release or published assets and must not be downloaded or installed\./u,
   );
 });
 

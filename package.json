@@ -1,6 +1,6 @@
 {
   "name": "intranet-script-core",
-  "version": "0.1.0-rc.10",
+  "version": "0.1.0-rc.11",
   "private": true,
   "description": "MVP1 standalone automation-script generation core for an external OpenCode host validated by a capability contract.",
   "license": "Apache-2.0",

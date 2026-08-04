@@ -16,21 +16,22 @@ OpenCode provenance and provider/model discovery without a model call, guided
 Generation onboarding, local sealing, start, and the exact point where the
 customer may choose to hand off to the first real Generation preflight.
 
-Already running rc.8? Follow the packaged [rc.8 to rc.10 upgrade
-path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc10-升级); it preserves the old
+Already running rc.8? Follow the packaged [rc.8 to rc.11 upgrade
+path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc11-升级); it preserves the old
 content digest for rollback and recreates, rather than silently reusing, the
 release-bound Generation profile.
 
-rc.9 was an immutable local failed candidate. It was never published and must
-not be downloaded or installed.
+rc.9 and rc.10 are immutable local failed candidates. Neither was published;
+neither may be downloaded or installed. rc.11 is a distinct remediation
+candidate and does not rewrite, move, delete, rebuild, or reuse either identity.
 
 ## Install the prerelease
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.10.zip`
-- `intranet-script-core-0.1.0-rc.10.zip.sha256`
-- `intranet-script-core-0.1.0-rc.10.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.11.zip`
+- `intranet-script-core-0.1.0-rc.11.zip.sha256`
+- `intranet-script-core-0.1.0-rc.11.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
 receipt, extract the ZIP to a fresh directory, then follow the ordered customer
@@ -71,8 +72,8 @@ This repository contains the complete product source, tests, release builder,
 legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
 history is the frozen product-only rc.4 root, the retained failed rc.5 and rc.6
 audit commits, the immutable rc.7 customer-self-service release, the immutable
-rc.8 capability/profile release, the immutable failed rc.9 audit commit, and its
-single product-only rc.10 remediation child.
+rc.8 capability/profile release, the immutable failed rc.9 and rc.10 audit
+commits, and the single product-only rc.11 remediation child of rc.10.
 
 ```powershell
 npm test

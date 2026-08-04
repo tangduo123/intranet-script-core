@@ -3144,7 +3144,12 @@ test("the PowerShell 5.1 dispatcher installs through its bundled Node lifecycle 
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatcher-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
   const fixture = await createDispatcherPayload(fixtureRoot);
-  const installRoot = path.join(fixtureRoot, "install");
+  const longInstallParent = path.join(
+    fixtureRoot,
+    `long-install-parent-${"a".repeat(120)}`,
+  );
+  await mkdir(longInstallParent);
+  const installRoot = path.join(longInstallParent, "install-fresh");
   const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
 
   const result = runDispatcher(packagedDispatcher, [
@@ -3165,7 +3170,28 @@ test("the PowerShell 5.1 dispatcher installs through its bundled Node lifecycle 
     "release",
     "AIAutoTest.ps1",
   );
-  const verified = runDispatcher(installedDispatcher, [
+  assert.ok(
+    installedDispatcher.length > 260,
+    `expected an installed dispatcher path longer than 260 characters, got ${installedDispatcher.length}`,
+  );
+  const installedDispatcherStats = await lstat(installedDispatcher);
+  assert.equal(installedDispatcherStats.isFile(), true);
+  assert.equal(installedDispatcherStats.isSymbolicLink(), false);
+  assert.equal(
+    sha256(await readFile(installedDispatcher)),
+    sha256(await readFile(packagedDispatcher)),
+  );
+
+  const repeated = runDispatcher(packagedDispatcher, [
+    "install",
+    "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(repeated.status, 0, repeated.stdout || repeated.stderr);
+  assert.equal(repeated.stderr, "");
+  assert.match(repeated.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(repeated.stdout, /^COMMAND=install$/m);
+
+  const verified = runDispatcher(packagedDispatcher, [
     "verify",
     "-InstallRoot", installRoot,
   ], fixtureRoot);
