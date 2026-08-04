@@ -270,6 +270,107 @@ const reviewedLegalMaterialPaths = new Set([
   "release/legal/winldd-1007-NOTICE",
 ]);
 
+function normalizeUrlEntities(text) {
+  return text
+    .replace(/&#(?:(\d+)|x([a-f0-9]+));?/giu, (entity, decimal, hexadecimal) => {
+      const codePoint = Number.parseInt(decimal ?? hexadecimal, decimal ? 10 : 16);
+      return codePoint >= 0x20 && codePoint <= 0x7e
+        ? String.fromCodePoint(codePoint)
+        : entity;
+    })
+    .replace(/&colon;?(?![a-z0-9])/giu, ":")
+    .replace(/&sol;?(?![a-z0-9])/giu, "/");
+}
+
+function normalizeJsonUrlEscapes(text, repoPath) {
+  const normalizedPath = normalizeRepoPath(repoPath).toLowerCase();
+  if (!normalizedPath.endsWith(".json") && !normalizedPath.endsWith(".json.template")) {
+    return text;
+  }
+  return text
+    .replace(/\\u([a-f0-9]{4})/giu, (escape, hexadecimal) => {
+      const codePoint = Number.parseInt(hexadecimal, 16);
+      return codePoint >= 0x20 && codePoint <= 0x7e
+        ? String.fromCodePoint(codePoint)
+        : escape;
+    })
+    .replace(/\\\//gu, "/");
+}
+
+function urlReferencesForLine(text, repoPath = "") {
+  const normalizedText = normalizeJsonUrlEscapes(normalizeUrlEntities(text), repoPath);
+  const references = new Set(
+    normalizedText.match(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]+/giu) || [],
+  );
+  for (const networkReference of (
+    normalizedText.match(/\b(?:https?|ftps?|wss?):[^\s"'`<>]+/giu) || []
+  )) {
+    references.add(networkReference);
+  }
+  for (const fileReference of (
+    normalizedText.match(/\bfile:(?:[\\/]+|[a-z]:[\\/])[^\s"'`<>]+/giu) || []
+  )) {
+    references.add(fileReference);
+  }
+  for (const protocolRelativeReference of (
+    normalizedText.match(/(?<![:/\\])\/\/[^\s"'`<>]+/giu) || []
+  )) {
+    references.add(protocolRelativeReference);
+  }
+  for (const escapedNetworkReference of normalizedText.matchAll(
+    /(?:\]\(\s*<?|\[[^\]]+\]:\s*|(?:href|src|srcset|action|formaction|poster|data|ping)\s*=\s*["']?|(?:url|fetch|new\s+URL)\(\s*["']?|@import\s+["']|url\s*=\s*)((?:[\\/]|\\+(?:x2f|u0*02f|u\{0*2f\}|0{0,4}2f\s?)){2,}[a-z0-9][^\s"'`<>]*)/giu,
+  )) {
+    references.add(escapedNetworkReference[1]);
+  }
+  for (const multiValueReference of normalizedText.matchAll(
+    /\b(?:srcset|ping)\s*=\s*["'][^"']*?((?:[\\/]|\\+(?:x2f|u0*02f|u\{0*2f\}|0{0,4}2f\s?)){2,}[a-z0-9][^\s"'`<>]*)/giu,
+  )) {
+    references.add(multiValueReference[1]);
+  }
+  return [...references];
+}
+
+function stripMarkdownClosingParenthesis(text, url) {
+  return url.endsWith(")") && text.includes(`](${url}`) ? url.slice(0, -1) : url;
+}
+
+function hasNestedUrlReference(candidate) {
+  const authorityStart = candidate.indexOf("://") + 3;
+  if (authorityStart < 3) return false;
+  const boundaryOffset = candidate.slice(authorityStart).search(/[/?#]/u);
+  if (boundaryOffset < 0) return false;
+  const tail = candidate.slice(authorityStart + boundaryOffset);
+  return tail.includes("%") || urlReferencesForLine(tail).length > 0;
+}
+
+function isFullyDynamicAuthorityReference({ text, url }) {
+  const candidate = stripMarkdownClosingParenthesis(text, url);
+  return (
+    /^https?:\/\/\$\{[a-z_][a-z0-9_.]*\}(?::\$\{[a-z_][a-z0-9_.]*\})?(?:\/[^\s"'`<>]*)?$/iu.test(
+      candidate,
+    ) && !hasNestedUrlReference(candidate)
+  );
+}
+
+function isExactLoopbackHttpReference({ text, url }) {
+  const candidate = stripMarkdownClosingParenthesis(text, url);
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/iu.test(candidate)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(candidate);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+      !hasNestedUrlReference(candidate)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function domainRulesForLine(text, repoPath) {
   if (reviewedLegalMaterialPaths.has(normalizeRepoPath(repoPath))) return [];
   const rules = new Set();
@@ -277,13 +378,14 @@ function domainRulesForLine(text, repoPath) {
     if (pattern.test(text)) rules.add(rule);
   }
 
-  const urls = text.match(/https?:\/\/[^\s"'`<>]+/giu) || [];
+  const urls = urlReferencesForLine(text, repoPath);
   if (
     urls.some(
       (url) =>
-        !url.includes("${") &&
-        !/^https?:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/iu.test(url) &&
-        !isExactOpenCodeSchemaMetadata({ repoPath, text, url })
+        !isFullyDynamicAuthorityReference({ text, url }) &&
+        !isExactLoopbackHttpReference({ text, url }) &&
+        !isExactOpenCodeSchemaMetadata({ repoPath, text, url }) &&
+        !isExactOpenCodeGoDocumentationReference({ repoPath, text, url })
     )
   ) {
     rules.add("EXTERNAL_URL");
@@ -312,6 +414,16 @@ function isExactOpenCodeSchemaMetadata({ repoPath, text, url }) {
       "config/intranet-opencode/opencode.json.template" &&
     url === "https://opencode.ai/config.json" &&
     /^\s*"\$schema"\s*:\s*"https:\/\/opencode\.ai\/config\.json"\s*,?\s*$/u.test(text)
+  );
+}
+
+function isExactOpenCodeGoDocumentationReference({ repoPath, text, url }) {
+  const exactUrl = "https://opencode.ai/docs/go/";
+  const isExactMarkdownTarget =
+    url === `${exactUrl})` && text.includes(`](${exactUrl})`);
+  return (
+    normalizeRepoPath(repoPath) === "release/docs/USER-GUIDE.zh-CN.md" &&
+    isExactMarkdownTarget
   );
 }
 

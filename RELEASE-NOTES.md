@@ -1,43 +1,40 @@
-# intranet-script-core 0.1.0-rc.9
+# intranet-script-core 0.1.0-rc.10
 
-`0.1.0-rc.9` freezes the validated post-rc.8 remediation as a distinct,
-product-only release identity. The core remains limited to automation script
-generation and its deterministic lifecycle for an external OpenCode host
-validated by the shipped capability contract.
+`0.1.0-rc.10` repairs the sole source-closure failure in the immutable rc.9
+candidate while preserving its validated post-rc.8 product changes. The core
+remains limited to automation script generation and its deterministic lifecycle
+for an external OpenCode host validated by the shipped capability contract.
 
 Highlights:
 
-- Native OpenCode discovery now admits the standard two-package hard-link
-  topology only after both package manifests, directory topology, file identity,
-  and stability checks pass. Third links, external peers, redirected package
-  directories, and version drift still fail closed.
-- Native executable SHA-256 uses bounded, chunked, two-pass reads while checking
-  the same file identity and hard-link topology before, during, and after hashing.
-- The workbench derives Generation-capable projects from the loaded sealed
-  profiles, preserves existing project assets, and requires an explicit user
-  project switch instead of presenting a fixed placeholder as production truth.
-- A `neutral-loopback` SUT URL can be updated for the current model-off service
-  session. The change invalidates an earlier Generation preflight;
-  `reviewed-intranet` still requires deployment review and resealing.
-- Dataset editing now provides a type-preserving form by default while retaining
-  advanced JSON. Version preconditions protect saves, and a save never silently
-  rebinds an AutomationTask.
-- Customer documentation defines the cross-process HMAC and environment-reference
-  boundary, authoritative model-endpoint discovery, exact receipt digest semantics,
-  and a real rc.8-to-rc.9 upgrade and exact-digest rollback path.
+- Source closure permits only the exact authoritative Docs → Go reference in
+  `release/docs/USER-GUIDE.zh-CN.md`. HTTP, userinfo, ports, query, fragment,
+  other paths, similar domains, subdomains, redirects, and every other external
+  URL remain fail closed.
+- The documentation exception is citation-only. It is not a fixed customer/SUT
+  URL, provider endpoint, environment binding, or authorization for runtime
+  network access.
+- Native OpenCode discovery retains the reviewed two-package hard-link topology,
+  bounded two-pass executable hashing, and file/topology stability checks.
+- The workbench retains profile-derived Generation projects, explicit project
+  switching, session-scoped neutral-loopback target updates, and type-preserving
+  dataset editing without silent AutomationTask rebinding.
+- Customer documentation preserves the cross-process HMAC and every declared
+  environment-reference boundary, and provides a real rc.8-to-rc.10 upgrade with
+  exact-digest rc.10-to-rc.8 rollback.
 
 Download exactly these three custom assets from the matching prerelease:
 
-- `intranet-script-core-0.1.0-rc.9.zip`
-- `intranet-script-core-0.1.0-rc.9.zip.sha256`
-- `intranet-script-core-0.1.0-rc.9.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.10.zip`
+- `intranet-script-core-0.1.0-rc.10.zip.sha256`
+- `intranet-script-core-0.1.0-rc.10.build-receipt.json`
 
 Customers upgrading from rc.8 must preserve the exact rc.8 release digest,
 backup, Generation profile, HMAC key, and every declared environment reference.
-Install rc.9 into the same managed install root, create fresh rc.9 init/seal
+Install rc.10 into the same managed install root, create fresh rc.10 init/seal
 output roots, and use only an exact verified digest for rollback. The full
 sequence is in
-[rc.8 to rc.9 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc9-升级).
+[rc.8 to rc.10 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc10-升级).
 
 Real OpenCode/provider/model interoperability, external SUTs, external ticketing
 systems, OS canary, and target deployment were not run for this candidate.
@@ -47,19 +44,34 @@ rc.8 remains immutable: commit
 `d77cc75cf51f6e479430df7ea0b9caebefa85736`, and release digest
 `b2f0945f883b96ffeb658cb9b13006997523b9e7974cd5a0384d5c003e7b880d`.
 
+## rc.9 local failed candidate
+
+rc.9 is an immutable failed candidate with audit status
+`LOCAL_FAILED_POST_TAG_SOURCE_CLOSURE`. Its fresh tag-bound source closure
+stopped on the OpenCode official product-documentation reference before runtime
+staging, release planning, build, public verification, lifecycle, or rollback.
+rc.9 has no GitHub Release, published assets, or installable release digest.
+It was never public and must not be downloaded or installed.
+The rc.9 frozen local identity is commit
+`526ed145314c3261e7876567c06b3c90de5afead`, tree
+`134d83408fd263d8e0adf2d129ce173cfb42cb12`, and annotated tag object
+`311d214bd65ed194880630bfff39a458ae7f095f`. Its only parent is the frozen rc.8
+commit. The annotated tag remains unchanged as local audit evidence; rc.10 is a
+new direct child and does not move, delete, rebuild, or reuse rc.9.
+
 ## Artifact identity and upgrade impact
 
 - `releaseDigest` 是对最终 payload 中每个条目的规范路径、SHA-256 与字节 size 列表计算的内容身份（其中也包含 payload manifest 条目）。
 - `releaseDigest` 用于内容寻址安装目录、current pointer 与精确 digest rollback；它不同于压缩 ZIP 字节的 `archiveSha256`。
 - `purityDigest` 是产品 purity 策略通过后，对规范化 purity receipt（纯度回执）计算的摘要；它证明受审角色、来源身份、内容闭包与 vendor exception 元数据共同通过策略，不是产品版本号。
 - source 源码、config 配置或 docs 文档 closure 闭包发生改变时，purity receipt 的 payload closure 会变化，因此 `purityDigest` 也必须变化。
-- rc.8 与 rc.9 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
+- rc.8 与 rc.10 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
 
 匹配资产名的 `.build-receipt.json` 是下载侧同时读取 `releaseDigest`、`purityDigest` 与
 `archiveSha256` 的权威位置；核验后运行 `install` 或 `verify` 会输出 `RELEASE_DIGEST`，可与
 receipt 交叉检查。解包后的 `release/payload-manifest.json` 绑定 `purityDigest`，安装根的
 current pointer 也携带这项绑定。生产源码不跟踪已发布 receipt，因此这里不复制或猜测当前
-rc.9 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
+rc.10 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
 
 # intranet-script-core 0.1.0-rc.8
 

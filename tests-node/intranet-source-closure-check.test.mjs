@@ -306,7 +306,21 @@ test("策略校验后的动态 URL 构造不会被误报为固定外部端点", 
   await writeRepoFile(
     fixture.repoRoot,
     relativePath,
-    'export const runtimeUrl = (host) => `https://${host}`;\n',
+    [
+      'export const runtimeUrl = (host) => `https://${host}`;',
+      'export const loopbackUrl = (urlHost, port) => `http://${urlHost}:${port}`;',
+      'export const controlUrl = (urlHost, boundPort) => `http://${urlHost}:${boundPort}/intranet`;',
+      'export const inlineUrlPattern = /https?:\\/\\//i;',
+      'export const drivePathPattern = /^[a-zA-Z]:\\//;',
+      'export const fileMetadata = "file:config/intranet.json";',
+      'export const dynamicFileMetadata = `file:${relativePath}`;',
+      'export const fileLabel = "**File:**";',
+      String.raw`export const windowsRoot = "C:\\Windows";`,
+      String.raw`export const regexToken = /\\p/;`,
+      String.raw`export const slashEscapePattern = /\x2f/;`,
+      String.raw`export const batchPath = "\\node_modules";`,
+      "",
+    ].join("\n"),
   );
   const allowlistPath = await writeAllowlist(fixture);
 
@@ -314,6 +328,83 @@ test("策略校验后的动态 URL 构造不会被误报为固定外部端点", 
 
   assert.equal(result.status, 0, result.stdout);
   assert.doesNotMatch(result.stdout, /EXTERNAL_URL/);
+});
+
+test("URL consumer 拒绝 JS 与 CSS 转义后的外部网络分隔符", async (t) => {
+  const fixture = await createFixture(t);
+  const relativePath = "web/assets/intranet-workbench.js";
+  const rejectedConsumers = [
+    String.raw`fetch("\x2f\x2fattacker.invalid/api");` + "\n",
+    String.raw`fetch("\u002f\u002fattacker.invalid/api");` + "\n",
+    String.raw`fetch("\u{2f}\u{2f}attacker.invalid/api");` + "\n",
+    String.raw`.hero { background: url(\2f \2f attacker.invalid/p.png); }` + "\n",
+    String.raw`.hero { background: url(\00002f \00002f attacker.invalid/p.png); }` + "\n",
+    String.raw`.hero { background: url(\00002F\00002Fattacker.invalid/p.png); }` + "\n",
+  ];
+  for (const source of rejectedConsumers) {
+    await writeRepoFile(fixture.repoRoot, relativePath, source);
+    const allowlistPath = await writeAllowlist(fixture, {
+      allowedChangedPaths: [relativePath],
+      productionScanPaths: [relativePath],
+      productionEntrypoints: [relativePath],
+      productionModulePaths: [relativePath],
+    });
+    const result = check(fixture.repoRoot, allowlistPath);
+    assert.notEqual(result.status, 0, `unexpectedly accepted escaped URL consumer: ${source}`);
+    assert.match(
+      result.stdout,
+      /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=web\/assets\/intranet-workbench\.js;line=1/u,
+    );
+  }
+});
+
+test("多 URL HTML 属性拒绝非首项中的转义外部网络地址", async (t) => {
+  const fixture = await createFixture(t);
+  const relativePath = "web/intranet-workbench.html";
+  const rejectedLists = [
+    String.raw`<img srcset="/local.png 1x, \\attacker.invalid/a.png 2x" alt="">` + "\n",
+    String.raw`<a href="/local" ping="/audit \\attacker.invalid/ping">local</a>` + "\n",
+  ];
+  for (const source of rejectedLists) {
+    await writeRepoFile(fixture.repoRoot, relativePath, source);
+    const allowlistPath = await writeAllowlist(fixture, {
+      allowedChangedPaths: [relativePath],
+      productionScanPaths: [relativePath],
+      productionEntrypoints: [relativePath],
+      productionModulePaths: [relativePath],
+    });
+    const result = check(fixture.repoRoot, allowlistPath);
+    assert.notEqual(result.status, 0, `unexpectedly accepted multi-URL attribute: ${source}`);
+    assert.match(
+      result.stdout,
+      /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=web\/intranet-workbench\.html;line=1/u,
+    );
+  }
+});
+
+test("JSON 生产配置拒绝转义后形成的外部网络地址", async (t) => {
+  const fixture = await createFixture(t);
+  const relativePath = "config/intranet-opencode-supported-combinations.json";
+  const rejectedJson = [
+    String.raw`{"endpoint":"\u002f\u002fattacker.invalid/api"}` + "\n",
+    String.raw`{"endpoint":"https:\/\/attacker.invalid/api"}` + "\n",
+    String.raw`{"endpoint":"\u0068\u0074\u0074\u0070\u0073\u003a\u002f\u002fattacker.invalid/api"}` + "\n",
+  ];
+  for (const source of rejectedJson) {
+    await writeRepoFile(fixture.repoRoot, relativePath, source);
+    const allowlistPath = await writeAllowlist(fixture, {
+      allowedChangedPaths: [relativePath],
+      productionScanPaths: [relativePath],
+      productionEntrypoints: [relativePath],
+      productionModulePaths: [relativePath],
+    });
+    const result = check(fixture.repoRoot, allowlistPath);
+    assert.notEqual(result.status, 0, `unexpectedly accepted JSON-escaped URL: ${source}`);
+    assert.match(
+      result.stdout,
+      /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=config\/intranet-opencode-supported-combinations\.json;line=1/u,
+    );
+  }
 });
 
 test("MVP1 的入口、模块与资产集合不能由允许清单自行缩减", async (t) => {
@@ -451,6 +542,132 @@ test("OpenCode schema 元数据例外不放行同一模板中的其它外部端�
     new RegExp(`DOMAIN_BINDING\\|rule=EXTERNAL_URL;path=${relativePath.replaceAll(".", "\\.")};line=2`),
   );
   assert.doesNotMatch(result.stdout, /service\.example\.invalid/);
+});
+
+test("用户指南只允许精确 OpenCode Go 官方文档链接并拒绝任一 URL 变体", async (t) => {
+  const fixture = await createFixture(t);
+  const relativePath = "release/docs/USER-GUIDE.zh-CN.md";
+  const exactUrl = "https://opencode.ai/docs/go/";
+  const writeGuide = async (url) => {
+    await writeRepoFile(
+      fixture.repoRoot,
+      relativePath,
+      `权威产品文档：[Docs → Go](${url})\n`,
+    );
+    return writeAllowlist(fixture, {
+      allowedChangedPaths: [relativePath],
+      productionScanPaths: [relativePath],
+      productionEntrypoints: [relativePath],
+      productionModulePaths: [relativePath],
+    });
+  };
+
+  const exact = check(fixture.repoRoot, await writeGuide(exactUrl));
+  assert.equal(exact.status, 0, exact.stdout || exact.stderr);
+  assert.match(exact.stdout, /^INTRA_SOURCE_CLOSURE=PASS$/m);
+
+  const rejectedVariants = [
+    "http://opencode.ai/docs/go/",
+    "//opencode.ai/docs/go/",
+    "https&#58;//opencode.ai/docs/go/",
+    "https&#58//opencode.ai/docs/go/",
+    "https&#x3a//opencode.ai/docs/go/",
+    "https&colon;//opencode.ai/docs/go/",
+    "https&colon;&sol;&sol;opencode.ai/docs/go/",
+    "http:\\\\attacker.invalid\\path",
+    "http:attacker.invalid/path",
+    "ftp://opencode.ai/docs/go/",
+    "ws://example.invalid/socket",
+    "file:///C:/sensitive.txt",
+    "file:/C:/sensitive.txt",
+    "file:C:/sensitive.txt",
+    "https://reader@opencode.ai/docs/go/",
+    "http://127.0.0.1:80@attacker.invalid/path",
+    "http://localhost:secret@attacker.invalid/path",
+    "http://localhost/redirect?url=https://attacker.invalid/path",
+    "http://127.0.0.1/#https://attacker.invalid/path",
+    "http://localhost/%ZZ?next=https%3A%2F%2Fattacker.invalid/path",
+    "http://localhost/redirect?next=https%252525253A%252525252F%252525252Fattacker.invalid/path",
+    "https://attacker.invalid/${path}",
+    "https://opencode.ai/docs/go/?source=${source}",
+    "https://opencode.ai:8443/docs/go/",
+    "https://opencode.ai/docs/go/?source=guide",
+    "https://opencode.ai/docs/go/#endpoint",
+    "https://opencode.ai/docs/",
+    "https://opencode-ai.example/docs/go/",
+    "https://docs.opencode.ai/docs/go/",
+    "https://opencode.ai/redirect?url=https%3A%2F%2Fopencode.ai%2Fdocs%2Fgo%2F",
+    "https://example.invalid/opencode/docs/go/",
+  ];
+  for (const variant of rejectedVariants) {
+    const result = check(fixture.repoRoot, await writeGuide(variant));
+    assert.notEqual(result.status, 0, `unexpectedly accepted ${variant}`);
+    assert.match(
+      result.stdout,
+      /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=release\/docs\/USER-GUIDE\.zh-CN\.md;line=1/u,
+    );
+    assert.doesNotMatch(result.stdout, new RegExp(variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+  }
+
+  const rejectedContexts = [
+    `curl ${exactUrl}\n`,
+    `runtimeEndpoint: ${exactUrl}\n`,
+    `$env:OPENCODE_ENDPOINT = "${exactUrl}"\n`,
+    '<a href="//attacker.invalid/path">external</a>\n',
+    '<img src="//attacker.invalid/pixel.png" alt="">\n',
+    '<form action=//attacker.invalid/submit></form>\n',
+    '<a href="https&#58//attacker.invalid/path">external</a>\n',
+    '<a href="https&#x3a//attacker.invalid/path">external</a>\n',
+    '.hero { background: url(//attacker.invalid/p.png); }\n',
+    '@import "//attacker.invalid/theme.css";\n',
+    '<meta http-equiv="refresh" content="0;url=//attacker.invalid/path">\n',
+    '<img srcset="//attacker.invalid/a.png 1x" alt="">\n',
+    '[target]: //attacker.invalid/reference\n',
+    '[x](<//attacker.invalid/inline>)\n',
+    'fetch("//attacker.invalid/api")\n',
+    '<a href="https&#58;&#47;&#47;attacker.invalid/path">external</a>\n',
+    '<a href="&#47;&#47;attacker.invalid/path">external</a>\n',
+    '<a href="htt&#112;://attacker.invalid/path">external</a>\n',
+    '<a href="http&#115;://attacker.invalid/path">external</a>\n',
+    '<a href="&#104;&#116;&#116;&#112;&#115;&#58;&#47;&#47;attacker.invalid/path">external</a>\n',
+    String.raw`<a href="\\attacker.invalid\path">external</a>` + "\n",
+    String.raw`<a href="/\\attacker.invalid/path">external</a>` + "\n",
+    String.raw`<a href="\\/attacker.invalid/path">external</a>` + "\n",
+  ];
+  for (const context of rejectedContexts) {
+    await writeRepoFile(fixture.repoRoot, relativePath, context);
+    const contextAllowlist = await writeAllowlist(fixture, {
+      allowedChangedPaths: [relativePath],
+      productionScanPaths: [relativePath],
+      productionEntrypoints: [relativePath],
+      productionModulePaths: [relativePath],
+    });
+    const result = check(fixture.repoRoot, contextAllowlist);
+    assert.notEqual(result.status, 0, `unexpectedly accepted non-citation context: ${context}`);
+    assert.match(
+      result.stdout,
+      /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=release\/docs\/USER-GUIDE\.zh-CN\.md;line=1/u,
+    );
+  }
+
+  const otherPath = "release/docs/SECURITY-AND-OFFLINE.zh-CN.md";
+  await writeRepoFile(
+    fixture.repoRoot,
+    otherPath,
+    `权威产品文档：[Docs → Go](${exactUrl})\n`,
+  );
+  const otherPathAllowlist = await writeAllowlist(fixture, {
+    allowedChangedPaths: [relativePath, otherPath],
+    productionScanPaths: [relativePath, otherPath],
+    productionEntrypoints: [relativePath, otherPath],
+    productionModulePaths: [relativePath, otherPath],
+  });
+  const otherPathResult = check(fixture.repoRoot, otherPathAllowlist);
+  assert.notEqual(otherPathResult.status, 0, "the exact URL escaped its one allowed path");
+  assert.match(
+    otherPathResult.stdout,
+    /DOMAIN_BINDING\|rule=EXTERNAL_URL;path=release\/docs\/SECURITY-AND-OFFLINE\.zh-CN\.md;line=1/u,
+  );
 });
 
 test("生产闭包只对精确 legal material 路径豁免正文扫描且仍绑定其字节", async (t) => {
