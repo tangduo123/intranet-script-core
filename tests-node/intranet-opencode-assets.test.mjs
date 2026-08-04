@@ -527,7 +527,7 @@ test("the customer guide extracts the verified archive into a fresh payload root
   assert.ok(installCommand > dispatcherCheck, "the dispatcher file check must precede install");
 });
 
-test("public collateral gives rc.8 customers one exact-digest rc.12 upgrade path and rejects unpublished rc.9 through rc.11", async () => {
+test("public collateral gives rc.8 customers one exact-digest rc.13 upgrade path and rejects unpublished rc.9 through rc.12", async () => {
   const [rootReadme, packagedReadme, guide, installation, releaseNotes] = await Promise.all([
     fs.readFile(path.join(root, "README.md"), "utf8"),
     fs.readFile(path.join(root, "release", "README.md"), "utf8"),
@@ -536,13 +536,13 @@ test("public collateral gives rc.8 customers one exact-digest rc.12 upgrade path
     fs.readFile(path.join(root, "RELEASE-NOTES.md"), "utf8"),
   ]);
 
-  assert.match(rootReadme, /\[[^\]]*rc\.8[^\]]*rc\.12[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc12-升级\)/u);
-  assert.match(packagedReadme, /\[[^\]]*rc\.8[^\]]*rc\.12[^\]]*\]\(docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc12-升级\)/u);
-  assert.match(guide, /\[[^\]]*rc\.8[^\]]*rc\.12[^\]]*\]\(INSTALLATION\.zh-CN\.md#rc8-到-rc12-升级\)/u);
-  assert.match(releaseNotes, /\[[^\]]*rc\.8[^\]]*rc\.12[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc12-升级\)/u);
+  assert.match(rootReadme, /\[[^\]]*rc\.8[^\]]*rc\.13[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc13-升级\)/u);
+  assert.match(packagedReadme, /\[[^\]]*rc\.8[^\]]*rc\.13[^\]]*\]\(docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc13-升级\)/u);
+  assert.match(guide, /\[[^\]]*rc\.8[^\]]*rc\.13[^\]]*\]\(INSTALLATION\.zh-CN\.md#rc8-到-rc13-升级\)/u);
+  assert.match(releaseNotes, /\[[^\]]*rc\.8[^\]]*rc\.13[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc13-升级\)/u);
 
-  const upgrade = installation.match(/## rc\.8 到 rc\.12 升级[\s\S]*?(?=\r?\n## (?!#)|$)/u)?.[0];
-  assert.ok(upgrade, "the packaged installation reference must contain the rc.8 to rc.12 procedure");
+  const upgrade = installation.match(/## rc\.8 到 rc\.13 升级[\s\S]*?(?=\r?\n## (?!#)|$)/u)?.[0];
+  assert.ok(upgrade, "the packaged installation reference must contain the rc.8 to rc.13 procedure");
   const orderedUpgrade = [
     /三个[^。\r\n]*(?:资产|文件)[^。\r\n]*(?:SHA-256|receipt|核验)/iu,
     /\bverify\b/u,
@@ -563,41 +563,41 @@ test("public collateral gives rc.8 customers one exact-digest rc.12 upgrade path
   let cursor = 0;
   for (const expected of orderedUpgrade) {
     const match = expected.exec(upgrade.slice(cursor));
-    assert.ok(match, `missing or out-of-order rc.12 upgrade step: ${expected}`);
+    assert.ok(match, `missing or out-of-order rc.13 upgrade step: ${expected}`);
     cursor += match.index + match[0].length;
   }
 
   assert.match(upgrade, /\$Rc8ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
-  assert.match(upgrade, /\$Rc12ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
-  assert.match(upgrade, /\$Rc12ReleaseDigest[^\r\n]*-eq\s+\$Rc8ReleaseDigest/u);
+  assert.match(upgrade, /\$Rc13ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
+  assert.match(upgrade, /\$Rc13ReleaseDigest[^\r\n]*-eq\s+\$Rc8ReleaseDigest/u);
   assert.match(upgrade, /\$Rc8RollbackOutput\s*=\s*powershell\.exe[^\r\n]*\brollback\b[^\r\n]*-ReleaseId\s+\$Rc8ReleaseDigest/u);
   assert.match(upgrade, /\$Rc8RollbackStatus\s*=\s*\(\(\$Rc8RollbackOutput[^\r\n]*INTRANET_LIFECYCLE/u);
   assert.match(upgrade, /\$Rc8RollbackStatus\s+-cne\s+"PASS"[^\r\n]*首次[^\r\n]*rc\.8[^\r\n]*PASS/u);
   assert.match(upgrade, /\brestore\b[^\r\n]*-BackupPath\s+\$Rc8BackupPath/u);
-  assert.match(upgrade, /\$Rc12BackupOutput\s*=\s*powershell\.exe[^\r\n]*\bbackup\b/u);
-  assert.match(upgrade, /\$Rc12BackupPath\s*=\s*\(\(\$Rc12BackupOutput[^\r\n]*BACKUP_PATH/u);
-  assert.match(upgrade, /IsNullOrWhiteSpace\(\$Rc12BackupPath\)[^\r\n]*Test-Path[^\r\n]*\$Rc12BackupPath/u);
+  assert.match(upgrade, /\$Rc13BackupOutput\s*=\s*powershell\.exe[^\r\n]*\bbackup\b/u);
+  assert.match(upgrade, /\$Rc13BackupPath\s*=\s*\(\(\$Rc13BackupOutput[^\r\n]*BACKUP_PATH/u);
+  assert.match(upgrade, /IsNullOrWhiteSpace\(\$Rc13BackupPath\)[^\r\n]*Test-Path[^\r\n]*\$Rc13BackupPath/u);
 
-  const rc12ReturnRollback = upgrade.indexOf(" rollback -InstallRoot $InstallRoot -ReleaseId $Rc12ReleaseDigest");
-  const rc12ReturnRestore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc12BackupPath", rc12ReturnRollback);
-  const rc12ReturnProfile = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc12GenerationProfilePath", rc12ReturnRestore);
-  const rc12ReturnGenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc12GenerationProfilePath", rc12ReturnProfile);
-  const rc12ReturnVerify = upgrade.indexOf(" verify -InstallRoot $InstallRoot", rc12ReturnGenerationVerify);
-  const rc12ReturnDoctor = upgrade.indexOf(" doctor -InstallRoot $InstallRoot -Scope Platform", rc12ReturnVerify);
-  const rc12ReturnStart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc12ReturnDoctor);
+  const rc13ReturnRollback = upgrade.indexOf(" rollback -InstallRoot $InstallRoot -ReleaseId $Rc13ReleaseDigest");
+  const rc13ReturnRestore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc13BackupPath", rc13ReturnRollback);
+  const rc13ReturnProfile = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc13GenerationProfilePath", rc13ReturnRestore);
+  const rc13ReturnGenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc13GenerationProfilePath", rc13ReturnProfile);
+  const rc13ReturnVerify = upgrade.indexOf(" verify -InstallRoot $InstallRoot", rc13ReturnGenerationVerify);
+  const rc13ReturnDoctor = upgrade.indexOf(" doctor -InstallRoot $InstallRoot -Scope Platform", rc13ReturnVerify);
+  const rc13ReturnStart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc13ReturnDoctor);
   assert.ok(
-    rc12ReturnRollback !== -1
-      && rc12ReturnRollback < rc12ReturnRestore
-      && rc12ReturnRestore < rc12ReturnProfile
-      && rc12ReturnProfile < rc12ReturnGenerationVerify
-      && rc12ReturnGenerationVerify < rc12ReturnVerify
-      && rc12ReturnVerify < rc12ReturnDoctor
-      && rc12ReturnDoctor < rc12ReturnStart,
-    "returning to rc.12 must use the exact digest and backup before restoring its profile and verification boundary",
+    rc13ReturnRollback !== -1
+      && rc13ReturnRollback < rc13ReturnRestore
+      && rc13ReturnRestore < rc13ReturnProfile
+      && rc13ReturnProfile < rc13ReturnGenerationVerify
+      && rc13ReturnGenerationVerify < rc13ReturnVerify
+      && rc13ReturnVerify < rc13ReturnDoctor
+      && rc13ReturnDoctor < rc13ReturnStart,
+    "returning to rc.13 must use the exact digest and backup before restoring its profile and verification boundary",
   );
 
   const rc8ProfileCapture = upgrade.indexOf("$Rc8GenerationProfilePath = $env:INTRANET_GENERATION_PROFILE_PATH");
-  const rc12ProfileInjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc12GenerationProfilePath");
+  const rc13ProfileInjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc13GenerationProfilePath");
   const rc8Restore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc8BackupPath");
   const rc8ProfileReinjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc8GenerationProfilePath", rc8Restore);
   const rc8GenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc8GenerationProfilePath", rc8ProfileReinjection);
@@ -605,8 +605,8 @@ test("public collateral gives rc.8 customers one exact-digest rc.12 upgrade path
   const rc8Doctor = upgrade.indexOf(" doctor -InstallRoot $InstallRoot -Scope Platform", rc8Verify);
   const rc8Restart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc8Doctor);
   assert.ok(
-    rc8ProfileCapture !== -1 && rc8ProfileCapture < rc12ProfileInjection,
-    "the original rc.8 profile path must be captured before rc.12 replaces the process reference",
+    rc8ProfileCapture !== -1 && rc8ProfileCapture < rc13ProfileInjection,
+    "the original rc.8 profile path must be captured before rc.13 replaces the process reference",
   );
   assert.ok(
     rc8Restore !== -1
@@ -637,6 +637,11 @@ test("public collateral gives rc.8 customers one exact-digest rc.12 upgrade path
     upgrade,
     /rc\.11[^。\r\n]*(?:从未公开|未公开)[^。\r\n]*不得[^。\r\n]*(?:下载|取得)[^。\r\n]*安装/iu,
     "the current upgrade path must reject the unpublished rc.11 candidate",
+  );
+  assert.match(
+    upgrade,
+    /rc\.12[^。\r\n]*(?:从未公开|未公开)[^。\r\n]*不得[^。\r\n]*(?:下载|取得)[^。\r\n]*安装/iu,
+    "the current upgrade path must reject the unpublished rc.12 candidate",
   );
   assert.doesNotMatch(upgrade, /post-rc\.8 local remediation candidate/iu);
 });
@@ -717,7 +722,7 @@ test("public collateral preserves the historical exact-digest rc.7 to rc.8 upgra
   assert.match(upgrade, /已发布的 rc\.8 是不可变制品/u);
 });
 
-test("rc.12 release notes distinguish payload identity from purity and explain upgrade impact", async () => {
+test("rc.13 release notes distinguish payload identity from purity and explain upgrade impact", async () => {
   const notes = await fs.readFile(path.join(root, "RELEASE-NOTES.md"), "utf8");
   const identity = notes.match(/## Artifact identity and upgrade impact[\s\S]*?(?=\r?\n# |$)/u)?.[0];
   assert.ok(identity, "release notes must expose the artifact identity contract");
@@ -735,7 +740,7 @@ test("rc.12 release notes distinguish payload identity from purity and explain u
     identity,
     /(?:source|源码)[^。\r\n]*(?:config|配置)[^。\r\n]*(?:docs|文档)[^。\r\n]*(?:closure|闭包)[^。\r\n]*(?:改变|变化)[^。\r\n]*purityDigest/iu,
   );
-  assert.match(identity, /rc\.8[^。\r\n]*rc\.12[^。\r\n]*purityDigest[^。\r\n]*(?:不同|变化)/iu);
+  assert.match(identity, /rc\.8[^。\r\n]*rc\.13[^。\r\n]*purityDigest[^。\r\n]*(?:不同|变化)/iu);
   assert.match(identity, /\.build-receipt\.json[^。\r\n]*(?:releaseDigest|purityDigest)/u);
   assert.match(identity, /(?:install|verify)[^。\r\n]*RELEASE_DIGEST/u);
   assert.match(identity, /release\/payload-manifest\.json[^。\r\n]*purityDigest/u);

@@ -3,11 +3,11 @@
 本指南是普通客户的第一入口。只要拥有正式 GitHub Release 链接，就按本文从上到下执行；不需要任何额外提示词，内部 ID、policy digest、receipt 和 Generation schema 均由产品生成。当前产品边界是 **Windows x64、Windows PowerShell 5.1、本机单用户**。控制服务仍只绑定 loopback；被测 SUT target 可以根据实际 URL 选择 `neutral-loopback` 或受审的 `reviewed-intranet`，两者不是同一个网络边界。
 
 如果同一安装根当前运行 rc.8，不要直接套用下面的全新安装顺序；先按
-[rc.8 到 rc.12 升级](INSTALLATION.zh-CN.md#rc8-到-rc12-升级)保留旧摘要、备份、profile
-与环境引用恢复边界，再回到本文为 rc.12 创建全新的 init/seal 输出根和 Generation profile。
-rc.9、rc.10 与 rc.11 从未公开，也没有可安装资产或 release digest；不得下载或安装任一版本。
+[rc.8 到 rc.13 升级](INSTALLATION.zh-CN.md#rc8-到-rc13-升级)保留旧摘要、备份、profile
+与环境引用恢复边界，再回到本文为 rc.13 创建全新的 init/seal 输出根和 Generation profile。
+rc.9、rc.10、rc.11 与 rc.12 从未公开，也没有可安装资产或 release digest；不得下载或安装任一版本。
 仍从 rc.7 迁移的客户先使用保留的
-[rc.7 到 rc.8 历史升级路径](INSTALLATION.zh-CN.md#rc7-到-rc8-升级)，完成并验证 rc.8 后再升级 rc.12。
+[rc.7 到 rc.8 历史升级路径](INSTALLATION.zh-CN.md#rc7-到-rc8-升级)，完成并验证 rc.8 后再升级 rc.13。
 
 ## 1. 下载并核验三个正式资产
 

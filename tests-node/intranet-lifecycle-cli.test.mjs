@@ -3026,14 +3026,17 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
   assert.equal(health.pid, firstState.pid);
   assert.equal(health.stopping, false);
   const runtime = await (await fetch(`http://127.0.0.1:${port}/__fixture/runtime`)).json();
-  assert.equal(path.resolve(runtime.runtimeNodePath), path.resolve(
-    installRoot,
-    "releases",
-    fixture.releaseDigest,
-    "runtime",
-    "node",
-    "node.exe",
-  ));
+  assert.equal(
+    path.toNamespacedPath(path.resolve(runtime.runtimeNodePath)),
+    path.toNamespacedPath(path.resolve(
+      installRoot,
+      "releases",
+      fixture.releaseDigest,
+      "runtime",
+      "node",
+      "node.exe",
+    )),
+  );
   assert.deepEqual(runtime.forbiddenEnvironment, ["OPENCODE_CLI_PATH"]);
   assert.equal(path.resolve(runtime.playwrightBrowsersPath), path.resolve(
     installRoot,
@@ -3066,6 +3069,90 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
   assert.equal(second.stderr, "");
   assert.match(second.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
   assert.equal((await readJson(statePath)).pid, firstState.pid);
+});
+
+test("start launches the installed bundled Node when its Windows path exceeds MAX_PATH", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-start-long-path-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  let installLeaf = "install";
+  while (path.join(
+    fixtureRoot,
+    installLeaf,
+    "releases",
+    fixture.releaseDigest,
+    "runtime",
+    "node",
+    "node.exe",
+  ).length <= 280) {
+    installLeaf += "x";
+  }
+  const installRoot = path.join(fixtureRoot, installLeaf);
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  let startedPid = null;
+  t.after(async () => {
+    if (startedPid !== null) {
+      const stopped = runCli(["stop", "--install-root", installRoot], fixtureRoot);
+      if (stopped.status !== 0) {
+        try {
+          await terminateFixtureProcess(startedPid);
+        } catch {
+          // A successful stop or failed start may already have closed the process.
+        }
+      }
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+
+  const installed = runCli([
+    "install",
+    "--payload-root", fixture.payloadRoot,
+    "--install-root", installRoot,
+  ], fixtureRoot);
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const runtimeNodePath = path.join(
+    installRoot,
+    "releases",
+    fixture.releaseDigest,
+    "runtime",
+    "node",
+    "node.exe",
+  );
+  assert.ok(runtimeNodePath.length > 260);
+  assert.equal((await lstat(path.toNamespacedPath(runtimeNodePath))).isFile(), true);
+
+  const port = await getFreeLoopbackPort();
+  const configFile = await writeRuntimeConfigurationInput(
+    fixtureRoot,
+    createRuntimeConfiguration({ control: { port } }),
+  );
+  const configured = runCli([
+    "configure",
+    "--install-root", installRoot,
+    "--config-file", configFile,
+  ], fixtureRoot);
+  assert.equal(configured.status, 0, configured.stdout || configured.stderr);
+
+  const started = runCli([
+    "start",
+    "--install-root", installRoot,
+  ], fixtureRoot);
+
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  assert.equal(started.stderr, "");
+  assert.match(started.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  const state = await readJson(statePath);
+  startedPid = state.pid;
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/server/health`)).json();
+  assert.equal(health.ok, true);
+  assert.equal(health.releaseDigest, fixture.releaseDigest);
+  assert.equal(health.pid, startedPid);
+
+  const stopped = runCli(["stop", "--install-root", installRoot], fixtureRoot);
+  assert.equal(stopped.status, 0, stopped.stdout || stopped.stderr);
+  assert.match(stopped.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  startedPid = null;
 });
 
 test("start rejects an explicit port that differs from the bound runtime configuration", async (t) => {
@@ -3242,7 +3329,7 @@ test("the canonical offline runner proves two long-path dispatchers and both rol
     dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.12",
+    version: "0.1.0-rc.13",
     dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
     additionalFiles: [{
       path: "release/build-identity.txt",
@@ -3357,7 +3444,7 @@ test("the canonical offline runner atomically records a safe failure before life
     version: "0.1.0-rc.8",
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.12",
+    version: "0.1.0-rc.13",
   });
   const installRoot = path.join(fixtureRoot, "install-must-not-exist");
   const receiptPath = path.join(fixtureRoot, "offline-transition-failure.json");
@@ -3395,7 +3482,7 @@ test("the canonical offline runner rejects every unsafe receipt destination befo
     version: "0.1.0-rc.8",
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.12",
+    version: "0.1.0-rc.13",
   });
   const longInstallParent = path.join(fixtureRoot, `long-install-parent-${"r".repeat(120)}`);
   await mkdir(longInstallParent);
@@ -3485,7 +3572,7 @@ test("the canonical offline runner rejects non-disjoint physical root topology b
     dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.12",
+    version: "0.1.0-rc.13",
     dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
   });
   const nestedBaseline = await createDispatcherPayload(path.join(fixtureRoot, "nested-baseline"), {
@@ -3495,7 +3582,7 @@ test("the canonical offline runner rejects non-disjoint physical root topology b
   const nestedCandidate = await createDispatcherPayload(
     path.join(nestedBaseline.payloadRoot, "candidate-child"),
     {
-      version: "0.1.0-rc.12-nested",
+      version: "0.1.0-rc.13-nested",
       dispatcherBytes: await createDispatcherIdentityBytes("nested-candidate"),
     },
   );
@@ -3576,7 +3663,7 @@ test("the canonical offline runner rejects an extra installed release from its f
     dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.12",
+    version: "0.1.0-rc.13",
     dispatcherBytes: await createDispatcherIdentityBytes(
       "candidate",
       `if ($selectedCommand -ceq "rollback") {\r\n`

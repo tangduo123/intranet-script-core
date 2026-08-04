@@ -1353,8 +1353,9 @@ async function startInstallationUnlocked({ installRoot, port }) {
   });
   const runtimeNodePath = path.join(verified.releaseRoot, "runtime", "node", "node.exe");
   const entryPath = path.join(verified.releaseRoot, "scripts", "intranet-control-center.mjs");
-  const child = spawn(runtimeNodePath, [entryPath], {
-    cwd: verified.releaseRoot,
+  // Win32 needs namespaced launch paths beyond MAX_PATH, but Node requires an ordinary .mjs argv path.
+  const child = spawn(path.toNamespacedPath(runtimeNodePath), [entryPath], {
+    cwd: path.toNamespacedPath(verified.releaseRoot),
     detached: true,
     env: createServerEnvironment({
       instanceRoot,

@@ -73,9 +73,9 @@ current pointer；中途失败不得留下可被误认成当前版本的半安�
 
 完整命令见 [配置](CONFIGURATION.zh-CN.md) 与 [日常运维](OPERATIONS.zh-CN.md)。
 
-## rc.8 到 rc.12 升级
+## rc.8 到 rc.13 升级
 
-rc.9、rc.10 与 rc.11 从未公开，也没有可安装资产或 release digest；不得下载或安装任一版本。只取得同一 rc.12
+rc.9、rc.10、rc.11 与 rc.12 从未公开，也没有可安装资产或 release digest；不得下载或安装任一版本。只取得同一 rc.13
 Release 的三个发布方自定义资产，并按本文开头的方法核验 ZIP SHA-256、
 sidecar 和 build receipt。不要使用 Source code archive。在仍指向 rc.8 的同一
 `InstallRoot` 中，先保存当前精确内容身份、Generation profile 路径与恢复边界，再停止服务并
@@ -87,7 +87,7 @@ $InstallRoot = "<当前 rc.8 安装根绝对路径>"
 $BackupRoot = "<安装根与 payload 之外的备份根绝对路径>"
 $CustomerConfigRoot = "<客户配置与审核制品根绝对路径>"
 $Rc8PayloadRoot = "<已核验的 rc.8 payload 根绝对路径>"
-$Rc12PayloadRoot = "<已核验并全新解包的 rc.12 payload 根绝对路径>"
+$Rc13PayloadRoot = "<已核验并全新解包的 rc.13 payload 根绝对路径>"
 $Rc8GenerationProfilePath = $env:INTRANET_GENERATION_PROFILE_PATH
 if ([string]::IsNullOrWhiteSpace($Rc8GenerationProfilePath) -or -not (Test-Path -LiteralPath $Rc8GenerationProfilePath -PathType Leaf)) {
   throw "升级前必须保留当前 rc.8 Generation profile 的精确路径"
@@ -106,95 +106,95 @@ $Rc8BackupPath = (($Rc8BackupOutput | Where-Object { $_ -match '^BACKUP_PATH=' }
 if ([string]::IsNullOrWhiteSpace($Rc8BackupPath)) { throw "没有取得 rc.8 backup path" }
 ```
 
-把核验并解包的 rc.12 payload 安装到**同一个** `$InstallRoot`；不要创建第二个安装根，也不要
+把核验并解包的 rc.13 payload 安装到**同一个** `$InstallRoot`；不要创建第二个安装根，也不要
 删除 `releases/<rc8-releaseDigest>`：
 
 ```powershell
-$Rc12InstallOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" install -PayloadRoot $Rc12PayloadRoot -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 install 失败" }
-$Rc12ReleaseDigest = (($Rc12InstallOutput | Where-Object { $_ -match '^RELEASE_DIGEST=' }) -replace '^RELEASE_DIGEST=', '').Trim()
-if ($Rc12ReleaseDigest -notmatch '^[a-f0-9]{64}$' -or $Rc12ReleaseDigest -eq $Rc8ReleaseDigest) { throw "rc.12 内容身份无效或没有发生跨版本切换" }
+$Rc13InstallOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" install -PayloadRoot $Rc13PayloadRoot -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 install 失败" }
+$Rc13ReleaseDigest = (($Rc13InstallOutput | Where-Object { $_ -match '^RELEASE_DIGEST=' }) -replace '^RELEASE_DIGEST=', '').Trim()
+if ($Rc13ReleaseDigest -notmatch '^[a-f0-9]{64}$' -or $Rc13ReleaseDigest -eq $Rc8ReleaseDigest) { throw "rc.13 内容身份无效或没有发生跨版本切换" }
 ```
 
 rc.8 profile 绑定旧 release、toolchain、policy、环境引用清单与审核摘要，**不得复用 rc.8
 Generation profile**，也不得只改其中的版本字段。按[用户操作指南](USER-GUIDE.zh-CN.md)
-重新确认 provider/model/target 和环境引用，为 rc.12 准备全新的 `generation-init` OutputRoot。
-另为 rc.12 准备全新的 `generation-seal` OutputRoot：
+重新确认 provider/model/target 和环境引用，为 rc.13 准备全新的 `generation-init` OutputRoot。
+另为 rc.13 准备全新的 `generation-seal` OutputRoot：
 不得复用 rc.8 Generation profile 或它的任何输出根。
 
 ```powershell
-$Rc12GenerationRoot = Join-Path $CustomerConfigRoot "rc12-generation-init"
-$Rc12GenerationSealRoot = Join-Path $CustomerConfigRoot "rc12-generation-seal"
-if ((Test-Path -LiteralPath $Rc12GenerationRoot) -or (Test-Path -LiteralPath $Rc12GenerationSealRoot)) {
-  throw "rc.12 generation-init/seal 输出根必须全新"
+$Rc13GenerationRoot = Join-Path $CustomerConfigRoot "rc13-generation-init"
+$Rc13GenerationSealRoot = Join-Path $CustomerConfigRoot "rc13-generation-seal"
+if ((Test-Path -LiteralPath $Rc13GenerationRoot) -or (Test-Path -LiteralPath $Rc13GenerationSealRoot)) {
+  throw "rc.13 generation-init/seal 输出根必须全新"
 }
 
-# 使用用户指南第 3 至 5 节在当前受控 PowerShell 进程确认输入并注入 rc.12 环境引用。
-$Rc12InitOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" generation-init -InstallRoot $InstallRoot -OutputRoot $Rc12GenerationRoot -Provider $Provider -Model $Model -ProjectId $ProjectId -TargetClass $TargetClass
-if ($LASTEXITCODE -ne 0) { throw "rc.12 generation-init 失败" }
-$Rc12Init = @{}
-foreach ($Line in $Rc12InitOutput) {
-  if ($Line -match '^([A-Z0-9_]+)=(.*)$') { $Rc12Init[$Matches[1]] = $Matches[2] }
+# 使用用户指南第 3 至 5 节在当前受控 PowerShell 进程确认输入并注入 rc.13 环境引用。
+$Rc13InitOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" generation-init -InstallRoot $InstallRoot -OutputRoot $Rc13GenerationRoot -Provider $Provider -Model $Model -ProjectId $ProjectId -TargetClass $TargetClass
+if ($LASTEXITCODE -ne 0) { throw "rc.13 generation-init 失败" }
+$Rc13Init = @{}
+foreach ($Line in $Rc13InitOutput) {
+  if ($Line -match '^([A-Z0-9_]+)=(.*)$') { $Rc13Init[$Matches[1]] = $Matches[2] }
 }
-$Rc12RuntimeConfigPath = $Rc12Init["RUNTIME_CONFIG_PATH"]
-$Rc12PlanPath = $Rc12Init["GENERATION_PLAN_PATH"]
-$Rc12ReviewDigest = $Rc12Init["REVIEW_DIGEST"]
-if ([string]::IsNullOrWhiteSpace($Rc12RuntimeConfigPath) -or [string]::IsNullOrWhiteSpace($Rc12PlanPath) -or [string]::IsNullOrWhiteSpace($Rc12ReviewDigest)) {
-  throw "rc.12 generation-init 缺少必需输出"
+$Rc13RuntimeConfigPath = $Rc13Init["RUNTIME_CONFIG_PATH"]
+$Rc13PlanPath = $Rc13Init["GENERATION_PLAN_PATH"]
+$Rc13ReviewDigest = $Rc13Init["REVIEW_DIGEST"]
+if ([string]::IsNullOrWhiteSpace($Rc13RuntimeConfigPath) -or [string]::IsNullOrWhiteSpace($Rc13PlanPath) -or [string]::IsNullOrWhiteSpace($Rc13ReviewDigest)) {
+  throw "rc.13 generation-init 缺少必需输出"
 }
 
 # 严格按用户指南第 6 节核验并审阅新 policy、plan 和 REVIEW_DIGEST 后才可 seal。
-$Rc12SealOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" generation-seal -InstallRoot $InstallRoot -PlanFile $Rc12PlanPath -ConfirmReviewDigest $Rc12ReviewDigest -OutputRoot $Rc12GenerationSealRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 generation-seal 失败" }
-$Rc12Seal = @{}
-foreach ($Line in $Rc12SealOutput) {
-  if ($Line -match '^([A-Z0-9_]+)=(.*)$') { $Rc12Seal[$Matches[1]] = $Matches[2] }
+$Rc13SealOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" generation-seal -InstallRoot $InstallRoot -PlanFile $Rc13PlanPath -ConfirmReviewDigest $Rc13ReviewDigest -OutputRoot $Rc13GenerationSealRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 generation-seal 失败" }
+$Rc13Seal = @{}
+foreach ($Line in $Rc13SealOutput) {
+  if ($Line -match '^([A-Z0-9_]+)=(.*)$') { $Rc13Seal[$Matches[1]] = $Matches[2] }
 }
-$Rc12GenerationProfilePath = $Rc12Seal["GENERATION_PROFILE_PATH"]
-if ([string]::IsNullOrWhiteSpace($Rc12GenerationProfilePath)) { throw "rc.12 seal 未返回 profile" }
-$env:INTRANET_GENERATION_PROFILE_PATH = $Rc12GenerationProfilePath
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc12GenerationProfilePath
-if ($LASTEXITCODE -ne 0) { throw "rc.12 generation-verify 失败" }
+$Rc13GenerationProfilePath = $Rc13Seal["GENERATION_PROFILE_PATH"]
+if ([string]::IsNullOrWhiteSpace($Rc13GenerationProfilePath)) { throw "rc.13 seal 未返回 profile" }
+$env:INTRANET_GENERATION_PROFILE_PATH = $Rc13GenerationProfilePath
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc13GenerationProfilePath
+if ($LASTEXITCODE -ne 0) { throw "rc.13 generation-verify 失败" }
 ```
 
-确认 rc.12 的 HMAC key 与所有声明环境引用已经由受控进程或 secret manager 注入，并且新的
-`INTRANET_GENERATION_PROFILE_PATH` 已在同一受控进程生效，再依次进入 rc.12。只有最后由用户
+确认 rc.13 的 HMAC key 与所有声明环境引用已经由受控进程或 secret manager 注入，并且新的
+`INTRANET_GENERATION_PROFILE_PATH` 已在同一受控进程生效，再依次进入 rc.13。只有最后由用户
 明确点击 Generation 预检时才会调用 OpenCode/模型：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" configure -InstallRoot $InstallRoot -ConfigFile $Rc12RuntimeConfigPath
-if ($LASTEXITCODE -ne 0) { throw "rc.12 configure 失败" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" doctor -InstallRoot $InstallRoot -Scope Platform
-if ($LASTEXITCODE -ne 0) { throw "rc.12 Platform doctor 失败" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" verify -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 verify 失败" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 start 失败" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" configure -InstallRoot $InstallRoot -ConfigFile $Rc13RuntimeConfigPath
+if ($LASTEXITCODE -ne 0) { throw "rc.13 configure 失败" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" doctor -InstallRoot $InstallRoot -Scope Platform
+if ($LASTEXITCODE -ne 0) { throw "rc.13 Platform doctor 失败" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" verify -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 verify 失败" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 start 失败" }
 ```
 
 启动后先刷新 model-off 状态，再由用户决定是否运行页面中的“Generation 预检”。不要把
 Platform doctor 或页面可打开误报为真实 provider/model 已验证。
 
-需要回到 rc.8 时，先受控 `stop` 并为当前 rc.12 实例另做一次 backup。`rollback` 只切换程序
+需要回到 rc.8 时，先受控 `stop` 并为当前 rc.13 实例另做一次 backup。`rollback` 只切换程序
 内容指针，不会把 instance 配置或数据自动回退；必须使用前面保存的精确 rc.8
 `RELEASE_DIGEST` 与对应 `$Rc8BackupPath`，不得按版本名、“previous”或当前摘要做 NOOP 来冒充
 跨版本回滚。
 
 回滚前必须确认组织 secret manager 能重新注入原始 rc.8 Generation profile 声明的**全部环境
 引用**，包括原 `INTRANET_BINDING_MAC_KEY`（HMAC key）、OpenCode auth、target、endpoint、CLI
-路径，以及部署审核增加的 proxy/CA 等引用。不得复用 rc.12 值，也不得把任一实际值写入变量
-转储、临时文件、命令行或日志。缺少任一原始 rc.8 引用值时停止并保持 rc.12 停止状态。
+路径，以及部署审核增加的 proxy/CA 等引用。不得复用 rc.13 值，也不得把任一实际值写入变量
+转储、临时文件、命令行或日志。缺少任一原始 rc.8 引用值时停止并保持 rc.13 停止状态。
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" stop -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 stop 失败" }
-$Rc12BackupOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" backup -InstallRoot $InstallRoot -BackupRoot $BackupRoot
-if ($LASTEXITCODE -ne 0) { throw "rc.12 回滚前 backup 失败" }
-$Rc12BackupPath = (($Rc12BackupOutput | Where-Object { $_ -match '^BACKUP_PATH=' }) -replace '^BACKUP_PATH=', '').Trim()
-if ([string]::IsNullOrWhiteSpace($Rc12BackupPath) -or -not (Test-Path -LiteralPath $Rc12BackupPath -PathType Container)) {
-  throw "没有取得可验证的 rc.12 backup path；停止回滚"
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" stop -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 stop 失败" }
+$Rc13BackupOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" backup -InstallRoot $InstallRoot -BackupRoot $BackupRoot
+if ($LASTEXITCODE -ne 0) { throw "rc.13 回滚前 backup 失败" }
+$Rc13BackupPath = (($Rc13BackupOutput | Where-Object { $_ -match '^BACKUP_PATH=' }) -replace '^BACKUP_PATH=', '').Trim()
+if ([string]::IsNullOrWhiteSpace($Rc13BackupPath) -or -not (Test-Path -LiteralPath $Rc13BackupPath -PathType Container)) {
+  throw "没有取得可验证的 rc.13 backup path；停止回滚"
 }
-$Rc8RollbackOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" rollback -InstallRoot $InstallRoot -ReleaseId $Rc8ReleaseDigest
+$Rc8RollbackOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" rollback -InstallRoot $InstallRoot -ReleaseId $Rc8ReleaseDigest
 if ($LASTEXITCODE -ne 0) { throw "按 rc.8 精确摘要 rollback 失败" }
 $Rc8RollbackStatus = (($Rc8RollbackOutput | Where-Object { $_ -match '^INTRANET_LIFECYCLE=' }) -replace '^INTRANET_LIFECYCLE=', '').Trim()
 if ($Rc8RollbackStatus -cne "PASS") { throw "首次切换到 rc.8 必须发生状态变化并返回 PASS" }
@@ -202,7 +202,7 @@ powershell.exe -NoProfile -NonInteractive -File "$Rc8PayloadRoot\release\AIAutoT
 if ($LASTEXITCODE -ne 0) { throw "rc.8 instance restore 失败" }
 
 # 在此由组织 secret manager 重新注入原始 rc.8 INTRANET_BINDING_MAC_KEY（HMAC）
-# 以及 rc.8 profile 声明的全部环境引用；不得继续沿用 rc.12 值，也不得回显实际值。
+# 以及 rc.8 profile 声明的全部环境引用；不得继续沿用 rc.13 值，也不得回显实际值。
 $env:INTRANET_GENERATION_PROFILE_PATH = $Rc8GenerationProfilePath
 if ($env:INTRANET_GENERATION_PROFILE_PATH -cne $Rc8GenerationProfilePath) { throw "rc.8 profile 引用恢复失败" }
 powershell.exe -NoProfile -NonInteractive -File "$Rc8PayloadRoot\release\AIAutoTest.ps1" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc8GenerationProfilePath
@@ -218,43 +218,43 @@ if ($LASTEXITCODE -ne 0) { throw "rc.8 rollback 后 start 失败；保持停止�
 若 rc.8 内容摘要、backup、profile 或其 HMAC/环境引用恢复边界任一缺失，停止回滚；不得手工改
 current pointer、receipt、profile 或 installed release tree。
 
-若之后需要从 rc.8 返回 rc.12，必须明确接受：恢复 `$Rc12BackupPath` 会把 instance 数据恢复到
-rc.12 回滚前的精确备份，rc.8 临时运行期间的新数据不会被合并。先确认 secret manager 能重新
-注入原始 rc.12 HMAC key 与 profile 声明的全部环境引用，再执行以下完整序列；不得按目录时间、
+若之后需要从 rc.8 返回 rc.13，必须明确接受：恢复 `$Rc13BackupPath` 会把 instance 数据恢复到
+rc.13 回滚前的精确备份，rc.8 临时运行期间的新数据不会被合并。先确认 secret manager 能重新
+注入原始 rc.13 HMAC key 与 profile 声明的全部环境引用，再执行以下完整序列；不得按目录时间、
 版本名或“最新备份”猜测：
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "$Rc8PayloadRoot\release\AIAutoTest.ps1" stop -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "返回 rc.12 前停止 rc.8 失败" }
-$Rc12RollbackOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc8PayloadRoot\release\AIAutoTest.ps1" rollback -InstallRoot $InstallRoot -ReleaseId $Rc12ReleaseDigest
-if ($LASTEXITCODE -ne 0) { throw "按 rc.12 精确摘要 rollback 失败" }
-$Rc12RollbackStatus = (($Rc12RollbackOutput | Where-Object { $_ -match '^INTRANET_LIFECYCLE=' }) -replace '^INTRANET_LIFECYCLE=', '').Trim()
-if ($Rc12RollbackStatus -cne "PASS") { throw "首次返回 rc.12 必须发生状态变化并返回 PASS" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" restore -InstallRoot $InstallRoot -BackupPath $Rc12BackupPath
-if ($LASTEXITCODE -ne 0) { throw "rc.12 instance restore 失败" }
+if ($LASTEXITCODE -ne 0) { throw "返回 rc.13 前停止 rc.8 失败" }
+$Rc13RollbackOutput = powershell.exe -NoProfile -NonInteractive -File "$Rc8PayloadRoot\release\AIAutoTest.ps1" rollback -InstallRoot $InstallRoot -ReleaseId $Rc13ReleaseDigest
+if ($LASTEXITCODE -ne 0) { throw "按 rc.13 精确摘要 rollback 失败" }
+$Rc13RollbackStatus = (($Rc13RollbackOutput | Where-Object { $_ -match '^INTRANET_LIFECYCLE=' }) -replace '^INTRANET_LIFECYCLE=', '').Trim()
+if ($Rc13RollbackStatus -cne "PASS") { throw "首次返回 rc.13 必须发生状态变化并返回 PASS" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" restore -InstallRoot $InstallRoot -BackupPath $Rc13BackupPath
+if ($LASTEXITCODE -ne 0) { throw "rc.13 instance restore 失败" }
 
-# 在此由组织 secret manager 重新注入原始 rc.12 INTRANET_BINDING_MAC_KEY（HMAC）
-# 以及 rc.12 profile 声明的全部环境引用；不得继续沿用 rc.8 值，也不得回显实际值。
-$env:INTRANET_GENERATION_PROFILE_PATH = $Rc12GenerationProfilePath
-if ($env:INTRANET_GENERATION_PROFILE_PATH -cne $Rc12GenerationProfilePath) { throw "rc.12 profile 引用恢复失败" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc12GenerationProfilePath
-if ($LASTEXITCODE -ne 0) { throw "rc.12 原始 profile/HMAC/环境引用复验失败；保持停止状态" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" verify -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "返回 rc.12 后 verify 失败；保持停止状态" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" doctor -InstallRoot $InstallRoot -Scope Platform
-if ($LASTEXITCODE -ne 0) { throw "返回 rc.12 后 Platform doctor 失败；保持停止状态" }
-powershell.exe -NoProfile -NonInteractive -File "$Rc12PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "返回 rc.12 后 start 失败；保持停止状态" }
+# 在此由组织 secret manager 重新注入原始 rc.13 INTRANET_BINDING_MAC_KEY（HMAC）
+# 以及 rc.13 profile 声明的全部环境引用；不得继续沿用 rc.8 值，也不得回显实际值。
+$env:INTRANET_GENERATION_PROFILE_PATH = $Rc13GenerationProfilePath
+if ($env:INTRANET_GENERATION_PROFILE_PATH -cne $Rc13GenerationProfilePath) { throw "rc.13 profile 引用恢复失败" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc13GenerationProfilePath
+if ($LASTEXITCODE -ne 0) { throw "rc.13 原始 profile/HMAC/环境引用复验失败；保持停止状态" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" verify -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "返回 rc.13 后 verify 失败；保持停止状态" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" doctor -InstallRoot $InstallRoot -Scope Platform
+if ($LASTEXITCODE -ne 0) { throw "返回 rc.13 后 Platform doctor 失败；保持停止状态" }
+powershell.exe -NoProfile -NonInteractive -File "$Rc13PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "返回 rc.13 后 start 失败；保持停止状态" }
 ```
 
-上述首次 rc.12→rc.8 与 rc.8→rc.12 切换都必须返回 `PASS`；只有 current pointer 已经指向同一
+上述首次 rc.13→rc.8 与 rc.8→rc.13 切换都必须返回 `PASS`；只有 current pointer 已经指向同一
 精确摘要时，重复相同 rollback 才允许返回 `NOOP`。
 
 ## rc.7 到 rc.8 升级
 
 已发布的 rc.8 是不可变制品；本节保留 rc.7 到 rc.8 的历史客户路径，不表示 rc.8 的 ZIP、
-receipt、tag 或 Release 已被修改。当前从 rc.8 升级的客户应使用上一节绑定 rc.12 三项资产的
-新路径，不得把本历史路径中的 rc.8 payload 当作 rc.12。
+receipt、tag 或 Release 已被修改。当前从 rc.8 升级的客户应使用上一节绑定 rc.13 三项资产的
+新路径，不得把本历史路径中的 rc.8 payload 当作 rc.13。
 
 先取得同一 rc.8 Release 的三个自定义资产，并按本文开头的方法核验 ZIP SHA-256、sidecar
 和 build receipt。不要使用 Source code archive。在仍指向 rc.7 的同一 `InstallRoot` 中，
