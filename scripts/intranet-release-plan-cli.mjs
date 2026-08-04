@@ -20,6 +20,22 @@ const WINDOWS_DEVICE_SEGMENT_PATTERN = /^(?:con|prn|aux|nul|clock\$|conin\$|cono
 const MAX_PATH_SEGMENT_LENGTH = 255;
 const MAX_LOGICAL_PATH_BYTES = 4096;
 const TEST_BARRIER_SCHEMA = "intranet-release-plan-test-barrier.v1";
+const PRODUCT_ASSET_CONTRACTS = Object.freeze([
+  Object.freeze({
+    id: "asset-supported-combinations",
+    sourcePath: "config/intranet-opencode-supported-combinations.json",
+  }),
+  Object.freeze({
+    id: "asset-playwright-mcp-launcher",
+    sourcePath: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+    digestField: "mcpLauncherDigest",
+  }),
+  Object.freeze({
+    id: "asset-test-data-loader",
+    sourcePath: "src/data/testData.ts",
+    digestField: "dataLoaderDigest",
+  }),
+]);
 
 export async function createReleasePlan({
   sourceRoot,
@@ -113,6 +129,7 @@ export async function createReleasePlan({
   if (canonicalJson(inputs) !== canonicalJson(firstSnapshot.inputs)) {
     throw planError("RELEASE_PLAN_INPUT_DRIFT");
   }
+  await verifyProductAssetContract({ policy, sourceRoot: source });
   await assertStableBinding({
     sourceRoot: source,
     expectedRepository: initialRepository,
@@ -158,6 +175,7 @@ export async function createReleasePlan({
     if (canonicalJson(publicationSnapshot.inputs) !== canonicalJson(inputs)) {
       throw planError("RELEASE_PLAN_INPUT_DRIFT");
     }
+    await verifyProductAssetContract({ policy, sourceRoot: source });
     await assertStableBinding({
       sourceRoot: source,
       expectedRepository: initialRepository,
@@ -318,6 +336,60 @@ async function verifyExactRuntimeClosure(runtimeRoot, runtimeInputs) {
     }
   };
   await visit();
+}
+
+async function verifyProductAssetContract({ policy, sourceRoot }) {
+  const descriptors = new Map(policy.requiredInputs.map((input) => [input.id, input]));
+  const declaredContracts = PRODUCT_ASSET_CONTRACTS.filter(({ id }) => descriptors.has(id));
+  if (declaredContracts.length !== PRODUCT_ASSET_CONTRACTS.length) {
+    throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+  }
+
+  const bytesById = new Map();
+  for (const contract of PRODUCT_ASSET_CONTRACTS) {
+    const descriptor = descriptors.get(contract.id);
+    if (
+      descriptor.role !== "product-asset"
+      || descriptor.root !== "source"
+      || descriptor.kind !== "file"
+      || descriptor.sourcePath !== contract.sourcePath
+      || descriptor.targetPath !== contract.sourcePath
+    ) {
+      throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+    }
+    verifyTrackedSourceFile(sourceRoot, contract.sourcePath);
+    const bytes = await readStableFile(
+      resolveInside(sourceRoot, contract.sourcePath),
+      "RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID",
+    );
+    verifyTrackedSourceFile(sourceRoot, contract.sourcePath);
+    bytesById.set(contract.id, bytes);
+  }
+
+  const manifest = parseJsonObject(
+    bytesById.get("asset-supported-combinations"),
+    "RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID",
+  );
+  if (
+    manifest.schemaVersion !== "intranet-opencode-supported-combinations.v1"
+    || !Array.isArray(manifest.combinations)
+    || manifest.combinations.length !== 1
+    || !isPlainObject(manifest.combinations[0])
+  ) {
+    throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+  }
+  const [combination] = manifest.combinations;
+  for (const contract of PRODUCT_ASSET_CONTRACTS.filter(({ digestField }) => digestField)) {
+    const bytes = bytesById.get(contract.id);
+    const expectedDigest = combination[contract.digestField];
+    if (
+      bytes.includes(0x0d)
+      || !SHA256_PATTERN.test(String(expectedDigest || ""))
+      || sha256(bytes) !== expectedDigest
+    ) {
+      throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+    }
+  }
 }
 
 async function verifyDependencyManifestBinding({

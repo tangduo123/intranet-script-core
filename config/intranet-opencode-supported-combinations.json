@@ -16,7 +16,7 @@
       "roleContractVersion": "playwright-1.61.0-official-pgh-v5",
       "agentToolContractVersion": "playwright-1.61.0-opencode-exact-official-v1",
       "agentToolContractDigest": "da5d173356eb88e8e616be81fae2d9d8dbcc5850be944e2d2260b02cf1683ca7",
-      "dataLoaderDigest": "826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a",
+      "dataLoaderDigest": "51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831",
       "mcpLauncherDigest": "72cf5782f807ba61119409c0cfa700f751e49a4ff802bb9a8246f4276795a3de",
       "promptPolicyVersion": "mvp1-target-independent-official-v3",
       "configDigest": "022574ab55cc816a798d0fa2204cb13930f1e34e23fc65f185acbf300356d8ed",

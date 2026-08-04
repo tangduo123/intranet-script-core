@@ -4116,14 +4116,15 @@ test("a customer can install initialize seal configure and run the reviewed-intr
 
 test("the public dispatcher validates and forwards the sealed Generation profile to the production service", { timeout: 75_000 }, async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-production-generation-"));
-  const installRoot = path.join(fixtureRoot, "install");
+  let installRoot = path.join(fixtureRoot, "install");
   const onboardingRoot = path.join(fixtureRoot, "customer-onboarding");
   const sealRoot = path.join(fixtureRoot, "customer-sealed-profile");
   let installedDispatcher = null;
+  let commandDispatcher = null;
   let startedPid = null;
   t.after(async () => {
-    if (installedDispatcher !== null) {
-      const cleanupStop = runDispatcher(installedDispatcher, ["stop", "-InstallRoot", installRoot], fixtureRoot);
+    if (commandDispatcher !== null) {
+      const cleanupStop = runDispatcher(commandDispatcher, ["stop", "-InstallRoot", installRoot], fixtureRoot);
       if (cleanupStop.status === 0) startedPid = null;
     }
     if (startedPid !== null) await terminateFixtureProcess(startedPid);
@@ -4137,6 +4138,21 @@ test("the public dispatcher validates and forwards the sealed Generation profile
     ),
     additionalFiles: productionFiles,
   });
+  if (process.platform === "win32") {
+    let installLeaf = "install";
+    while (path.join(
+      fixtureRoot,
+      installLeaf,
+      "releases",
+      fixture.releaseDigest,
+      "runtime",
+      "node",
+      "node.exe",
+    ).length <= 280) {
+      installLeaf += "x";
+    }
+    installRoot = path.join(fixtureRoot, installLeaf);
+  }
   const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
   const installed = runDispatcher(packagedDispatcher, ["install", "-InstallRoot", installRoot], fixtureRoot);
   assert.equal(installed.status, 0, "public dispatcher install failed");
@@ -4147,6 +4163,7 @@ test("the public dispatcher validates and forwards the sealed Generation profile
     "release",
     "AIAutoTest.ps1",
   );
+  commandDispatcher = process.platform === "win32" ? packagedDispatcher : installedDispatcher;
 
   const nativeOpenCode = path.join(fixtureRoot, "opencode.exe");
   await copyFile(process.execPath, nativeOpenCode);
@@ -4163,7 +4180,7 @@ test("the public dispatcher validates and forwards the sealed Generation profile
     OPENCODE_CLI_PATH: nativeOpenCode,
   };
   const invoke = (args, env = baseEnvironment) => {
-    const result = runDispatcher(installedDispatcher, args, fixtureRoot, { env });
+    const result = runDispatcher(commandDispatcher, args, fixtureRoot, { env });
     assert.equal(result.status, 0, result.stdout || result.stderr);
     assert.equal(result.stderr, "", "public dispatcher wrote unexpected stderr");
     return result;
@@ -4206,7 +4223,7 @@ test("the public dispatcher validates and forwards the sealed Generation profile
     const missingProfileEnvironment = { ...runtimeEnvironment };
     delete missingProfileEnvironment.INTRANET_GENERATION_PROFILE_PATH;
     const rejected = runDispatcher(
-      installedDispatcher,
+      commandDispatcher,
       ["start", "-InstallRoot", installRoot],
       fixtureRoot,
       { env: missingProfileEnvironment, omitRuntimeEnvironmentDefaults: true },
@@ -4270,12 +4287,23 @@ test("the public dispatcher validates and forwards the sealed Generation profile
   const readiness = await response.json();
   const sealedProfile = await readJson(profilePath);
   const receivedProfile = readiness.profiles?.find(({ id }) => id === sealedProfile.generationProfile.id);
+  assert.deepEqual(readiness.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
   assert.equal(readiness.blockers.includes("GENERATION_PROFILE_PATH_MISSING"), false);
   assert.equal(readiness.blockers.includes("EXECUTION_PROFILE_NOT_READY"), false);
   assert.equal(receivedProfile?.digest, sealedProfile.generationProfile.digest);
   assert.equal(receivedProfile?.version, sealedProfile.generationProfile.version);
   assert.equal(readiness.combination?.provider, "synthetic-provider");
   assert.equal(readiness.combination?.model, "synthetic-provider/synthetic-model");
+  if (process.platform === "win32") {
+    assert.ok(path.join(
+      installRoot,
+      "releases",
+      fixture.releaseDigest,
+      "runtime",
+      "node",
+      "node.exe",
+    ).length > 280);
+  }
 
   const configuration = await readJson(runtimeConfigPath);
   const { receiptDigest } = runtimeConfigurationReceiptIdentity(configuration, fixture.releaseDigest);

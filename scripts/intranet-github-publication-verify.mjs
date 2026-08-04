@@ -9,8 +9,8 @@ import { pathToFileURL } from "node:url";
 import { verifyReleaseArtifacts } from "./intranet-release-cli.mjs";
 
 const EXPECTED_DESCRIPTION = "MVP1 standalone automation-script generation core for an external OpenCode host validated by the shipped capability contract.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.13";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.13";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.14";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.14";
 const EXPECTED_RELEASE_TARGET = "main";
 const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
 const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
@@ -65,6 +65,12 @@ const FAILED_RC12 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.12",
   candidateMirrorTagObject: "9d8711fb859e06e41f28f309516adfe60f674d50",
   tree: "19eafc1bafe2130c2465f9731865109cf1d5d857",
+});
+const FAILED_RC13 = Object.freeze({
+  commit: "f90958016e2e8c9da7b88843ba9ec2ea911aaa62",
+  tag: "intranet-script-core-0.1.0-rc.13",
+  candidateMirrorTagObject: "885d9c1e81f9517e68ed47efd48de8b8902af71a",
+  tree: "6c54ae04f53377dd36dadbfa16e998ed463114aa",
 });
 const FROZEN_RC4_PUBLICATION = Object.freeze({
   id: 363705657,
@@ -613,6 +619,7 @@ async function verify(argv, fetchImpl) {
     mainRef,
     headRefs,
     commitObject,
+    failedRc13CommitObject,
     failedRc12CommitObject,
     failedRc11CommitObject,
     failedRc10CommitObject,
@@ -634,12 +641,14 @@ async function verify(argv, fetchImpl) {
     failedRc10Release,
     failedRc11Release,
     failedRc12Release,
+    failedRc13Release,
     notes,
   ] = await Promise.all([
     getJson(apiUrl(repositoryPath)),
     getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC13.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC12.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC11.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC10.commit}`)),
@@ -661,6 +670,7 @@ async function verify(argv, fetchImpl) {
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC10.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC11.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC12.tag)}`)),
+    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC13.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
@@ -675,6 +685,7 @@ async function verify(argv, fetchImpl) {
   const failedRc10TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC10.tag}`);
   const failedRc11TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC11.tag}`);
   const failedRc12TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC12.tag}`);
+  const failedRc13TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC13.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
     : null;
@@ -763,11 +774,30 @@ async function verify(argv, fetchImpl) {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC12.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC13.commit) {
     violations.push({
-      code: "REMOTE_RC13_PARENT_MISMATCH",
-      expected: [FAILED_RC12.commit],
+      code: "REMOTE_RC14_PARENT_MISMATCH",
+      expected: [FAILED_RC13.commit],
       actual: currentParents,
+    });
+  }
+  const failedRc13Parents = Array.isArray(failedRc13CommitObject.parents)
+    ? failedRc13CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(failedRc13CommitObject.sha ?? "").toLowerCase() !== FAILED_RC13.commit
+    || String(failedRc13CommitObject.tree?.sha ?? "").toLowerCase() !== FAILED_RC13.tree
+    || failedRc13Parents.length !== 1
+    || failedRc13Parents[0] !== FAILED_RC12.commit
+  ) {
+    violations.push({
+      code: "FAILED_RC13_COMMIT_MISMATCH",
+      expected: { commit: FAILED_RC13.commit, tree: FAILED_RC13.tree, parents: [FAILED_RC12.commit] },
+      actual: {
+        commit: String(failedRc13CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(failedRc13CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: failedRc13Parents,
+      },
     });
   }
   const failedRc12Parents = Array.isArray(failedRc12CommitObject.parents)
@@ -1009,6 +1039,14 @@ async function verify(argv, fetchImpl) {
       objectSha: failedRc12TagRef.object?.sha ?? null,
     });
   }
+  if (failedRc13TagRef) {
+    violations.push({
+      code: "FAILED_RC13_TAG_PUBLISHED",
+      tag: FAILED_RC13.tag,
+      objectType: failedRc13TagRef.object?.type ?? null,
+      objectSha: failedRc13TagRef.object?.sha ?? null,
+    });
+  }
   if (!expectedTagRef) {
     violations.push({ code: "EXPECTED_TAG_MISSING", tag: expectedTag });
   } else if (expectedTagRef.object?.type !== "tag") {
@@ -1244,7 +1282,7 @@ async function verify(argv, fetchImpl) {
         downloadedAssetBodies.get(`${expectedTag}.build-receipt.json`).toString("utf8"),
       );
       const expectedSourceBinding = {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.13" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.14" },
         commit: expectedCommit,
         tag: { name: expectedTag, objectId: localTagObject, targetCommit: expectedCommit },
       };
@@ -1367,6 +1405,13 @@ async function verify(argv, fetchImpl) {
       releaseId: failedRc12Release.value?.id ?? null,
     });
   }
+  if (failedRc13Release.exists) {
+    violations.push({
+      code: "FAILED_RC13_RELEASE_PUBLISHED",
+      tag: FAILED_RC13.tag,
+      releaseId: failedRc13Release.value?.id ?? null,
+    });
+  }
 
   const frozenRc4Publication = await verifyFrozenPublication({
     codePrefix: "FROZEN_RC4",
@@ -1412,7 +1457,7 @@ async function verify(argv, fetchImpl) {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FAILED_RC12.commit,
+      expectedParent: FAILED_RC13.commit,
       remoteParents: currentParents,
     },
     heads: {
@@ -1545,6 +1590,18 @@ async function verify(argv, fetchImpl) {
       tagPublished: Boolean(failedRc12TagRef),
       releasePublished: failedRc12Release.exists,
       releaseId: failedRc12Release.value?.id ?? null,
+    },
+    failedRc13: {
+      commit: FAILED_RC13.commit,
+      remoteCommit: String(failedRc13CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FAILED_RC13.tree,
+      remoteTree: String(failedRc13CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: failedRc13Parents,
+      tag: FAILED_RC13.tag,
+      candidateMirrorTagObject: FAILED_RC13.candidateMirrorTagObject,
+      tagPublished: Boolean(failedRc13TagRef),
+      releasePublished: failedRc13Release.exists,
+      releaseId: failedRc13Release.value?.id ?? null,
     },
     release: {
       id: release.id,

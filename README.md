@@ -16,22 +16,26 @@ OpenCode provenance and provider/model discovery without a model call, guided
 Generation onboarding, local sealing, start, and the exact point where the
 customer may choose to hand off to the first real Generation preflight.
 
-Already running rc.8? Follow the packaged [rc.8 to rc.13 upgrade
-path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc13-升级); it preserves the old
+Already running rc.8? Follow the packaged [rc.8 to rc.14 upgrade
+path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc14-升级); it preserves the old
 content digest for rollback and recreates, rather than silently reusing, the
 release-bound Generation profile.
 
-rc.9, rc.10, rc.11, and rc.12 are immutable local failed candidates. None was
-published; none may be downloaded or installed. rc.13 is the distinct release
+rc.9, rc.10, rc.11, rc.12, and rc.13 are immutable local failed candidates. None
+was published; none may be downloaded or installed. rc.14 is the distinct release
 candidate and does not rewrite, move, delete, rebuild, or reuse any failed identity.
+rc.13 failed closed because its clean-checkout LF data-loader digest
+`51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831`
+did not match the stale CRLF working-tree digest
+`826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a`.
 
 ## Install the prerelease
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.13.zip`
-- `intranet-script-core-0.1.0-rc.13.zip.sha256`
-- `intranet-script-core-0.1.0-rc.13.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.14.zip`
+- `intranet-script-core-0.1.0-rc.14.zip.sha256`
+- `intranet-script-core-0.1.0-rc.14.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
 receipt, extract the ZIP to a fresh directory, then follow the ordered customer
@@ -72,9 +76,8 @@ This repository contains the complete product source, tests, release builder,
 legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
 history is the frozen product-only rc.4 root, the retained failed rc.5 and rc.6
 audit commits, the immutable rc.7 customer-self-service release, the immutable
-rc.8 capability/profile release, the immutable failed rc.9, rc.10, rc.11, and
-rc.12 audit commits, and the single product-only rc.13 release candidate child
-of rc.12.
+rc.8 capability/profile release, the immutable failed rc.9 through rc.13 audit
+commits, and the single product-only rc.14 release candidate child of rc.13.
 
 ```powershell
 npm test

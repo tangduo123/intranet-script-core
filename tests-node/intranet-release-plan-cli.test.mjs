@@ -150,6 +150,15 @@ async function createFixture(t) {
   const outputManifest = path.join(releaseInputRoot, "release-plan.json");
   const appBytes = Buffer.from("export const ready = true;\n", "utf8");
   const nodeBytes = Buffer.from("fixed-node-runtime\n", "utf8");
+  const launcherBytes = Buffer.from("#!/usr/bin/env node\n", "utf8");
+  const dataLoaderBytes = Buffer.from("export const fixture = true;\n", "utf8");
+  const supportedCombinationsBytes = Buffer.from(`${JSON.stringify({
+    schemaVersion: "intranet-opencode-supported-combinations.v1",
+    combinations: [{
+      dataLoaderDigest: sha256(dataLoaderBytes),
+      mcpLauncherDigest: sha256(launcherBytes),
+    }],
+  }, null, 2)}\n`, "utf8");
   const runtimeTreeEntries = [
     { path: "z.txt", bytes: Buffer.from("z\n", "utf8") },
     { path: "é.txt", bytes: Buffer.from("accent\n", "utf8") },
@@ -179,6 +188,30 @@ async function createFixture(t) {
       sourcePath: "node/node.exe",
       targetPath: "runtime/node/node.exe",
     },
+    {
+      id: "asset-supported-combinations",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "config/intranet-opencode-supported-combinations.json",
+      targetPath: "config/intranet-opencode-supported-combinations.json",
+    },
+    {
+      id: "asset-playwright-mcp-launcher",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+      targetPath: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+    },
+    {
+      id: "asset-test-data-loader",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "src/data/testData.ts",
+      targetPath: "src/data/testData.ts",
+    },
   ];
   const policyBytes = Buffer.from(`${JSON.stringify({
     schemaVersion: "intranet-release-policy.v1",
@@ -188,12 +221,22 @@ async function createFixture(t) {
   }, null, 2)}\n`, "utf8");
 
   await mkdir(path.join(sourceRoot, "app"), { recursive: true });
-  await mkdir(path.join(sourceRoot, "config"), { recursive: true });
+  await mkdir(path.join(sourceRoot, "config", "intranet-opencode", "bin"), { recursive: true });
+  await mkdir(path.join(sourceRoot, "src", "data"), { recursive: true });
   await mkdir(path.join(runtimeRoot, "node"), { recursive: true });
   await mkdir(path.join(runtimeRoot, "node_modules", "playwright"), { recursive: true });
   await mkdir(releaseInputRoot, { recursive: true });
   await writeFile(path.join(sourceRoot, "app", "server.mjs"), appBytes);
   await writeFile(path.join(sourceRoot, "config", "intranet-release-policy.json"), policyBytes);
+  await writeFile(
+    path.join(sourceRoot, "config", "intranet-opencode-supported-combinations.json"),
+    supportedCombinationsBytes,
+  );
+  await writeFile(
+    path.join(sourceRoot, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
+    launcherBytes,
+  );
+  await writeFile(path.join(sourceRoot, "src", "data", "testData.ts"), dataLoaderBytes);
   await writeFile(path.join(runtimeRoot, "node", "node.exe"), nodeBytes);
   for (const entry of runtimeTreeEntries) {
     await writeFile(
@@ -245,6 +288,9 @@ async function createFixture(t) {
     requiredInputs,
     appBytes,
     nodeBytes,
+    supportedCombinationsBytes,
+    launcherBytes,
+    dataLoaderBytes,
     runtimeTreeEntries,
     sourceCommit,
     sourceTagObjectId,
@@ -383,6 +429,43 @@ async function bindDependencyManifest(fixture, { includeVendorManifest = false }
   });
 }
 
+async function bindProductAssetContracts(fixture, {
+  dataLoaderBytes,
+  dataLoaderDigest = sha256(dataLoaderBytes),
+}) {
+  const launcherBytes = Buffer.from("#!/usr/bin/env node\n", "utf8");
+  await mkdir(
+    path.join(fixture.sourceRoot, "config", "intranet-opencode", "bin"),
+    { recursive: true },
+  );
+  await mkdir(path.join(fixture.sourceRoot, "src", "data"), { recursive: true });
+  await writeFile(
+    path.join(fixture.sourceRoot, "config", "intranet-opencode-supported-combinations.json"),
+    `${JSON.stringify({
+      schemaVersion: "intranet-opencode-supported-combinations.v1",
+      combinations: [{
+        dataLoaderDigest,
+        mcpLauncherDigest: sha256(launcherBytes),
+      }],
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  await writeFile(
+    path.join(fixture.sourceRoot, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
+    launcherBytes,
+  );
+  await writeFile(
+    path.join(fixture.sourceRoot, "src", "data", "testData.ts"),
+    dataLoaderBytes,
+  );
+  await commitPolicyAndRebindAllowlist(fixture, {
+    schemaVersion: "intranet-release-policy.v1",
+    productId: "intranet-script-core",
+    allowAdditionalInputs: false,
+    requiredInputs: fixture.requiredInputs,
+  });
+}
+
 test("create emits a canonical plan bound to clean source and exact runtime identities", async (t) => {
   const fixture = await createFixture(t);
 
@@ -398,7 +481,7 @@ test("create emits a canonical plan bound to clean source and exact runtime iden
     result.stdout,
     new RegExp(`^SOURCE_TAG_OBJECT=${fixture.sourceTagObjectId}$`, "m"),
   );
-  assert.match(result.stdout, /^INPUT_COUNT=3$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=6$/m);
   const manifestBytes = await readFile(fixture.outputManifest);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   assert.deepEqual(manifest, {
@@ -429,6 +512,18 @@ test("create emits a canonical plan bound to clean source and exact runtime iden
         ...fixture.requiredInputs[2],
         sha256: sha256(fixture.nodeBytes),
       },
+      {
+        ...fixture.requiredInputs[3],
+        sha256: sha256(fixture.supportedCombinationsBytes),
+      },
+      {
+        ...fixture.requiredInputs[4],
+        sha256: sha256(fixture.launcherBytes),
+      },
+      {
+        ...fixture.requiredInputs[5],
+        sha256: sha256(fixture.dataLoaderBytes),
+      },
     ],
   });
   assert.equal(
@@ -440,6 +535,99 @@ test("create emits a canonical plan bound to clean source and exact runtime iden
     (await readdir(fixture.releaseInputRoot)).sort(),
     ["release-plan.json", "source-allowlist.json"],
   );
+});
+
+test("create rejects non-LF or stale support-matrix product asset bindings", async (t) => {
+  for (const scenario of [
+    {
+      name: "CRLF loader bytes",
+      dataLoaderBytes: Buffer.from("export const fixture = true;\r\n", "utf8"),
+    },
+    {
+      name: "stale loader digest",
+      dataLoaderBytes: Buffer.from("export const fixture = true;\n", "utf8"),
+      dataLoaderDigest: "0".repeat(64),
+    },
+  ]) {
+    await t.test(scenario.name, async (subtest) => {
+      const fixture = await createFixture(subtest);
+      await bindProductAssetContracts(fixture, scenario);
+
+      const result = runCli(fixture);
+
+      assert.equal(result.status, 1, result.stdout || result.stderr);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=FAIL$/m);
+      assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+      await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+    });
+  }
+});
+
+test("create accepts canonical LF support-matrix product asset bindings", async (t) => {
+  const fixture = await createFixture(t);
+  await bindProductAssetContracts(fixture, {
+    dataLoaderBytes: Buffer.from("export const fixture = 'canonical';\n", "utf8"),
+  });
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 0, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=PASS$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=6$/m);
+  assert.equal((await readFile(fixture.outputManifest)).length > 0, true);
+});
+
+test("create rejects missing, renamed, or misclassified mandatory product asset contracts", async (t) => {
+  const protectedIds = new Set([
+    "asset-supported-combinations",
+    "asset-playwright-mcp-launcher",
+    "asset-test-data-loader",
+  ]);
+  const scenarios = [
+    {
+      name: "all descriptors missing",
+      mutate: (inputs) => inputs.filter(({ id }) => !protectedIds.has(id)),
+    },
+    {
+      name: "all descriptors renamed",
+      mutate: (inputs) => inputs.map((input) => (
+        protectedIds.has(input.id) ? { ...input, id: `renamed-${input.id}` } : input
+      )),
+    },
+    {
+      name: "one descriptor missing",
+      mutate: (inputs) => inputs.filter(({ id }) => id !== "asset-test-data-loader"),
+    },
+    {
+      name: "one descriptor has the wrong role",
+      mutate: (inputs) => inputs.map((input) => (
+        input.id === "asset-test-data-loader"
+          ? { ...input, role: "configuration-template" }
+          : input
+      )),
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (subtest) => {
+      const fixture = await createFixture(subtest);
+      const policy = JSON.parse(fixture.policyBytes.toString("utf8"));
+      await commitPolicyAndRebindAllowlist(fixture, {
+        ...policy,
+        requiredInputs: scenario.mutate(policy.requiredInputs),
+      });
+
+      const result = runCli(fixture);
+
+      assert.equal(result.status, 1, result.stdout || result.stderr);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=FAIL$/m);
+      assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+      await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+    });
+  }
 });
 
 test("create rejects a missing immutable release tag", async (t) => {
@@ -812,7 +1000,7 @@ test("a matching tracked dependency manifest preserves successful plan creation"
 
   assert.equal(result.status, 0, result.stdout);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /^INPUT_COUNT=4$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=7$/m);
   const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
   assert.equal(manifest.inputs.at(-1).id, "dependency-manifest");
 });
@@ -825,7 +1013,7 @@ test("a secondary reviewed dependency-manifest payload does not replace the comp
 
   assert.equal(result.status, 0, result.stdout);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /^INPUT_COUNT=5$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=8$/m);
   const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
   assert.deepEqual(
     manifest.inputs.slice(-2).map(({ id }) => id),

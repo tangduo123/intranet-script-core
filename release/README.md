@@ -1,4 +1,4 @@
-# intranet-script-core 0.1.0-rc.13（Windows prerelease）
+# intranet-script-core 0.1.0-rc.14（Windows prerelease）
 
 这是一个面向经随附 OpenCode 能力合同验证之外部宿主的 MVP1。核心仅限自动化脚本生成及其确定性生命周期。
 它是领域中立、Windows 原生、loopback 单用户的 Release candidate。
@@ -32,9 +32,12 @@ OS-enforced canary 是状态为 `NOT_REQUESTED` 的独立外部门，不在普�
 以及第一次可能调用模型的 UI Generation 预检均按实际顺序给出。下面其它文档是专项参考，
 不能替代这条完整路径。
 
-已经运行 rc.8 的客户应改用[rc.8 到 rc.13 升级](docs/INSTALLATION.zh-CN.md#rc8-到-rc13-升级)：
-它在同一安装根保留两个内容身份，并要求为 rc.13 重新生成和封存 Generation profile。
-rc.9、rc.10、rc.11 与 rc.12 都是从未公开的不可变本地失败候选，不得下载或安装。
+已经运行 rc.8 的客户应改用[rc.8 到 rc.14 升级](docs/INSTALLATION.zh-CN.md#rc8-到-rc14-升级)：
+它在同一安装根保留两个内容身份，并要求为 rc.14 重新生成和封存 Generation profile。
+rc.9、rc.10、rc.11、rc.12 与 rc.13 都是从未公开的不可变本地失败候选，不得下载或安装。
+rc.13 的全新 checkout 交付 LF data loader（SHA-256
+`51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831`），但支持矩阵仍声明旧的
+CRLF 工作树摘要 `826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a`，因此失败关闭且从未公开。
 
 ## 包内固定运行闭包
 
@@ -85,7 +88,7 @@ backup、restore、rollback 都是 model-off；只有 UI 中带警告的显式 G
 ## 文档导航
 
 - [从公开链接到首次 Generation](docs/USER-GUIDE.zh-CN.md)
-- [rc.8 到 rc.13 升级](docs/INSTALLATION.zh-CN.md#rc8-到-rc13-升级)
+- [rc.8 到 rc.14 升级](docs/INSTALLATION.zh-CN.md#rc8-到-rc14-升级)
 - [rc.7 到 rc.8 历史升级路径](docs/INSTALLATION.zh-CN.md#rc7-到-rc8-升级)
 - [安装](docs/INSTALLATION.zh-CN.md)
 - [配置](docs/CONFIGURATION.zh-CN.md)

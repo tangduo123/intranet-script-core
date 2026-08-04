@@ -1,10 +1,13 @@
-# intranet-script-core 0.1.0-rc.13
+# intranet-script-core 0.1.0-rc.14
 
-`0.1.0-rc.13` preserves the validated post-rc.8 product, source-closure, and
-canonical transition remediations while repairing the Windows long-path runtime
-launch failure exposed by the sealed rc.12 candidate. The installed bundled Node
-executable and working directory now cross the Win32 process-launch boundary as
-namespaced paths, while the `.mjs` entry argument remains an ordinary absolute
+`0.1.0-rc.14` preserves the validated post-rc.8 product, source-closure,
+canonical transition, and Windows long-path runtime-launch remediations while
+fixing the product-asset contract failure exposed by the sealed rc.13 candidate.
+The support matrix now binds the canonical LF bytes shipped by clean release
+checkouts, and release planning independently rejects CRLF bytes or a stale
+data-loader/MCP-launcher digest before build. The installed bundled Node
+executable and working directory still cross the Win32 process-launch boundary
+as namespaced paths, while the `.mjs` entry argument remains an ordinary absolute
 path as required by Node 24. Cross-version install and rollback continue to use
 the repository-controlled transition plan. The candidate is built and
 lifecycle-tested in a remote-free local mirror; only after every gate is green
@@ -28,12 +31,15 @@ Highlights:
 - The workbench retains profile-derived Generation projects, explicit project
   switching, session-scoped neutral-loopback target updates, and type-preserving
   dataset editing without silent AutomationTask rebinding.
+- Canonical LF policy covers the data loader and MCP launcher, the support matrix
+  records their exact shipped-byte SHA-256 values, and release planning verifies
+  the complete product-asset binding in the clean candidate checkout.
 - Customer documentation preserves the cross-process HMAC and every declared
-  environment-reference boundary, and provides a real rc.8-to-rc.13 upgrade with
-  exact-digest rc.13-to-rc.8 rollback.
+  environment-reference boundary, and provides a real rc.8-to-rc.14 upgrade with
+  exact-digest rc.14-to-rc.8 rollback.
 - Windows long-path transition validation keeps a path longer than 260 characters,
   proves both installed dispatchers through a long-path-aware API, and enforces
-  `rc.8 install PASS → rc.8 install NOOP → rc.13 install PASS → rc.13↔rc.8
+  `rc.8 install PASS → rc.8 install NOOP → rc.14 install PASS → rc.14↔rc.8
   rollback PASS/NOOP` against the real PowerShell dispatcher.
 - Windows process launch uses the same long-path contract for the installed
   bundled Node executable and release working directory. A public CLI regression
@@ -48,20 +54,20 @@ Highlights:
   tag, and promotes the already tested annotated tag object byte-for-byte.
 - Publication verification re-runs the local release verifier against the exact
   downloaded ZIP, checksum sidecar, and build receipt, so matching remote bytes
-  cannot substitute a malformed or source-unbound rc.13 asset set.
+  cannot substitute a malformed or source-unbound rc.14 asset set.
 
 Download exactly these three custom assets from the matching prerelease:
 
-- `intranet-script-core-0.1.0-rc.13.zip`
-- `intranet-script-core-0.1.0-rc.13.zip.sha256`
-- `intranet-script-core-0.1.0-rc.13.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.14.zip`
+- `intranet-script-core-0.1.0-rc.14.zip.sha256`
+- `intranet-script-core-0.1.0-rc.14.build-receipt.json`
 
 Customers upgrading from rc.8 must preserve the exact rc.8 release digest,
 backup, Generation profile, HMAC key, and every declared environment reference.
-Install rc.13 into the same managed install root, create fresh rc.13 init/seal
+Install rc.14 into the same managed install root, create fresh rc.14 init/seal
 output roots, and use only an exact verified digest for rollback. The full
 sequence is in
-[rc.8 to rc.13 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc13-升级).
+[rc.8 to rc.14 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc14-升级).
 
 Real OpenCode/provider/model interoperability, external SUTs, external ticketing
 systems, OS canary, and target deployment were not run for this candidate.
@@ -70,6 +76,37 @@ rc.8 remains immutable: commit
 `08cf2a38b6b8480a4caeec8a74c423fdb4eeedbf`, annotated tag object
 `d77cc75cf51f6e479430df7ea0b9caebefa85736`, and release digest
 `b2f0945f883b96ffeb658cb9b13006997523b9e7974cd5a0384d5c003e7b880d`.
+
+## rc.13 local failed candidate
+
+rc.13 is an immutable unpublished failed candidate with audit status
+`LOCAL_FAILED_POST_BUILD_PRODUCT_ASSET_CONTRACT`. Its full repository gate passed
+973/973 tests; source closure, two fresh byte-identical builds, public artifact
+verification, and the canonical rc.8↔rc.13 transition proof also passed locally.
+The separate full model-off lifecycle then failed closed at
+`rc13-initial-running-doctor` with diagnosed blocker
+`GENERATION_OPENCODE_ASSETS_UNSUPPORTED`. Cleanup completed with no residual
+listener.
+
+The root cause was an exact shipped-byte contract mismatch: the fresh candidate
+checkout shipped LF bytes for `src/data/testData.ts` with SHA-256
+`51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831`,
+while the supported-combination manifest retained the stale CRLF working-tree
+digest `826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a`.
+The sealed artifacts remain evidence only: release digest
+`e8b476a92cab9d0d41823c1265fa960e4cd7885cc053a107218ea9e1c8246a7c`
+and archive SHA-256
+`faa567ce83eee90914028433d20fd372ef02200bd1dc2afcb8dfb96326d47485`.
+
+rc.13 has no GitHub tag, Release, or published assets and must not be downloaded
+or installed. Its frozen source identity is commit
+`f90958016e2e8c9da7b88843ba9ec2ea911aaa62`, tree
+`6c54ae04f53377dd36dadbfa16e998ed463114aa`, and sole parent
+`cf3202aadc3226d9f6d09e807c541b9c6fbf1119`. The sealed remote-free candidate
+mirror retains annotated tag object
+`885d9c1e81f9517e68ed47efd48de8b8902af71a`; it was never promoted into the
+authoritative repository and must not be moved, recreated, promoted, or
+published. rc.14 is a new direct child of the frozen rc.13 commit.
 
 ## rc.12 local failed candidate
 
@@ -92,7 +129,8 @@ or installed. Its frozen source identity is commit
 mirror retains annotated tag object
 `9d8711fb859e06e41f28f309516adfe60f674d50`; it was never promoted into the
 authoritative repository and must not be moved, recreated, promoted, or
-published. rc.13 is a new direct child of the frozen rc.12 commit.
+published. rc.13 is the immutable direct child of the frozen rc.12 commit, and
+rc.14 is the distinct fix-forward child of rc.13.
 
 ## rc.11 local failed candidate
 
@@ -113,9 +151,9 @@ The rc.11 frozen local identity is commit
 `4e21ae65318d9e9695a68b9aa6efec3616cad8af`, tree
 `09efe6ea3b5d7cc72592460a7e6eb41670ddc861`, and annotated tag object
 `46dc6cd6f69e8e7f89be265526022e9adaea979e`. Its only parent is the frozen rc.10
-commit. The annotated tag remains unchanged as local audit evidence; rc.12 and
-rc.13 are distinct descendants and do not move, delete, rebuild, reuse, or
-publish rc.11.
+commit. The annotated tag remains unchanged as local audit evidence; rc.12,
+rc.13, and rc.14 are distinct descendants and do not move, delete, rebuild,
+reuse, or publish rc.11.
 
 ## rc.10 local failed candidate
 
@@ -136,8 +174,8 @@ installed. The rc.10 frozen local identity is commit
 `882b7e4e5a4f06d1a0cce9cc0bab6807d88cba03`, and annotated tag object
 `b7db19306174ecd41f4907f680acbacfb2ed89c0`. Its only parent is the frozen rc.9
 commit. The annotated tag remains unchanged as local audit evidence; rc.11,
-rc.12, and rc.13 are distinct descendants and do not move, delete, rebuild,
-reuse, or publish rc.10.
+rc.12, rc.13, and rc.14 are distinct descendants and do not move, delete,
+rebuild, reuse, or publish rc.10.
 
 ## rc.9 local failed candidate
 
@@ -152,8 +190,8 @@ The rc.9 frozen local identity is commit
 `134d83408fd263d8e0adf2d129ce173cfb42cb12`, and annotated tag object
 `311d214bd65ed194880630bfff39a458ae7f095f`. Its only parent is the frozen rc.8
 commit. The annotated tag remains unchanged as local audit evidence; rc.10,
-rc.11, rc.12, and rc.13 are distinct descendants in the preserved audit chain
-and do not move, delete, rebuild, or reuse rc.9.
+rc.11, rc.12, rc.13, and rc.14 are distinct descendants in the preserved audit
+chain and do not move, delete, rebuild, or reuse rc.9.
 
 ## Artifact identity and upgrade impact
 
@@ -161,13 +199,13 @@ and do not move, delete, rebuild, or reuse rc.9.
 - `releaseDigest` 用于内容寻址安装目录、current pointer 与精确 digest rollback；它不同于压缩 ZIP 字节的 `archiveSha256`。
 - `purityDigest` 是产品 purity 策略通过后，对规范化 purity receipt（纯度回执）计算的摘要；它证明受审角色、来源身份、内容闭包与 vendor exception 元数据共同通过策略，不是产品版本号。
 - source 源码、config 配置或 docs 文档 closure 闭包发生改变时，purity receipt 的 payload closure 会变化，因此 `purityDigest` 也必须变化。
-- rc.8 与 rc.13 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
+- rc.8 与 rc.14 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
 
 匹配资产名的 `.build-receipt.json` 是下载侧同时读取 `releaseDigest`、`purityDigest` 与
 `archiveSha256` 的权威位置；核验后运行 `install` 或 `verify` 会输出 `RELEASE_DIGEST`，可与
 receipt 交叉检查。解包后的 `release/payload-manifest.json` 绑定 `purityDigest`，安装根的
 current pointer 也携带这项绑定。生产源码不跟踪已发布 receipt，因此这里不复制或猜测当前
-rc.13 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
+rc.14 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
 
 # intranet-script-core 0.1.0-rc.8
 
