@@ -1024,6 +1024,399 @@ test("Generation readiness exposes only safe compatibility and profile handoff d
   assert.equal(serialized.includes("stderr"), false);
 });
 
+test("Generation readiness distinguishes a loaded profile from a mismatched UI project scope", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-project-scope-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const generationProfile = {
+    id: "PROFILE-000001",
+    projectId: "ai_ui_automation",
+    version: 1,
+    digest: "a".repeat(64),
+    reviewStatus: "approved",
+    targetRef: { kind: "reviewed-target", id: "TARGET-000001" },
+    secretRefs: [],
+  };
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [generationProfile],
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ready: false,
+          blockers: ["GENERATION_OPENCODE_CLI_IDENTITY_INVALID"],
+          compatibility: { status: "revalidation-required" },
+        };
+      },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+
+  const mismatch = await workbench.doctorGeneration({
+    context: { projectId: "project-local", actorId: "local-operator" },
+  });
+  assert.deepEqual(mismatch.blockers, [
+    "GENERATION_OPENCODE_CLI_IDENTITY_INVALID",
+    "GENERATION_PROJECT_SCOPE_MISMATCH",
+  ]);
+  assert.deepEqual(mismatch.profileBinding, { passedToService: true, loaded: true });
+  assert.deepEqual(mismatch.projectBinding, {
+    requestedProjectId: "project-local",
+    availableProjectIds: ["ai_ui_automation"],
+    matched: false,
+    recommendedProjectId: "ai_ui_automation",
+  });
+  assert.deepEqual(mismatch.profiles, []);
+  assert.equal(mismatch.recoveryActions[0].id, "select-generation-project");
+
+  const matched = await workbench.doctorGeneration({
+    context: { projectId: "ai_ui_automation", actorId: "local-operator" },
+  });
+  assert.deepEqual(matched.blockers, ["GENERATION_OPENCODE_CLI_IDENTITY_INVALID"]);
+  assert.deepEqual(matched.projectBinding, {
+    requestedProjectId: "ai_ui_automation",
+    availableProjectIds: ["ai_ui_automation"],
+    matched: true,
+    recommendedProjectId: "ai_ui_automation",
+  });
+  assert.deepEqual(matched.profiles, [{
+    id: generationProfile.id,
+    version: generationProfile.version,
+    digest: generationProfile.digest,
+    reviewStatus: generationProfile.reviewStatus,
+    targetRef: generationProfile.targetRef,
+    secretRefs: [],
+  }]);
+});
+
+test("the workbench exposes and updates a session-scoped neutral-loopback SUT target", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-settings-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let baseUrl = "http://127.0.0.1:4173";
+  let configureCalls = 0;
+  const targetConfiguration = () => ({
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl,
+  });
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "project-local",
+      version: 1,
+      digest: "a".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() {
+        return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] };
+      },
+      async getTargetConfiguration() { return targetConfiguration(); },
+      async configureTarget(input) {
+        configureCalls += 1;
+        baseUrl = input.baseUrl;
+        return targetConfiguration();
+      },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+  const context = { projectId: "project-local", actorId: "local-operator" };
+
+  assert.deepEqual((await workbench.doctorGeneration({ context })).targetConfiguration, targetConfiguration());
+  const updated = await workbench.configureGenerationTarget({
+    context: { ...context, idempotencyKey: "configure-target-1" },
+    baseUrl: "http://localhost:4319/app",
+  });
+  assert.equal(configureCalls, 1);
+  assert.deepEqual(updated.targetConfiguration, targetConfiguration());
+  assert.equal(updated.targetConfiguration.baseUrl, "http://localhost:4319/app");
+});
+
+test("Generation readiness never combines an older target configuration with a newer doctor receipt", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-snapshot-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const profile = {
+    id: "PROFILE-000001",
+    projectId: "project-local",
+    version: 1,
+    digest: "a".repeat(64),
+    reviewStatus: "approved",
+    targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  };
+  const targetA = {
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl: "http://127.0.0.1:4173/a",
+  };
+  const targetB = {
+    ...targetA,
+    baseUrl: "http://127.0.0.1:4173/b",
+  };
+  const capabilityBinding = workbenchFixtureCapabilityBinding({
+    profileDigest: profile.digest,
+    targetRef: profile.targetRef,
+    secretRefs: profile.secretRefs,
+  });
+  capabilityBinding.targetClass = "neutral-loopback";
+  capabilityBinding.baseUrl.valueMac = "9".repeat(64);
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    generationProfileDigest: profile.digest,
+    capabilityBinding,
+    capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
+  };
+  const doctorReceipt = {
+    ...doctorPayload,
+    digest: workbenchFixtureDigest(doctorPayload),
+  };
+  let legacyConfigurationReads = 0;
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [profile],
+    scriptDevelopment: {
+      async getTargetConfiguration() {
+        legacyConfigurationReads += 1;
+        return structuredClone(targetA);
+      },
+      async doctor() {
+        return {
+          ready: true,
+          blockers: [],
+          combination: { model: "fixture/model" },
+          doctorReceipt: structuredClone(doctorReceipt),
+          targetConfiguration: structuredClone(targetB),
+        };
+      },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+
+  const readiness = await workbench.doctorGeneration({
+    context: { projectId: profile.projectId, actorId: "local-operator" },
+  });
+  assert.equal(readiness.ready, true, JSON.stringify(readiness));
+  assert.equal(readiness.targetConfiguration.baseUrl, targetB.baseUrl);
+  assert.equal(readiness.doctorReceipt.digest, doctorReceipt.digest);
+  assert.equal(legacyConfigurationReads, 0);
+});
+
+test("concurrent retries with the same target command run the mutation once and share its response", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-concurrent-retry-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let baseUrl = "http://127.0.0.1:4173";
+  let configureCalls = 0;
+  const targetConfiguration = () => ({
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl,
+  });
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "project-local",
+      version: 1,
+      digest: "a".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() { return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] }; },
+      async getTargetConfiguration() { return targetConfiguration(); },
+      async configureTarget(input) {
+        configureCalls += 1;
+        await new Promise((resolve) => setImmediate(resolve));
+        baseUrl = input.baseUrl;
+        return targetConfiguration();
+      },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+  const command = {
+    context: {
+      projectId: "project-local",
+      actorId: "local-operator",
+      idempotencyKey: "configure-target-concurrent-1",
+    },
+    baseUrl: "http://localhost:4319/app",
+  };
+
+  const [first, retry] = await Promise.all([
+    workbench.configureGenerationTarget(command),
+    workbench.configureGenerationTarget(command),
+  ]);
+
+  assert.equal(configureCalls, 1);
+  assert.deepEqual(retry, first);
+});
+
+test("a concurrent target command rejects different input that reuses the active idempotency key", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-concurrent-conflict-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let releaseConfiguration;
+  const configurationReleased = new Promise((resolve) => { releaseConfiguration = resolve; });
+  let reportConfigurationStarted;
+  const configurationStarted = new Promise((resolve) => { reportConfigurationStarted = resolve; });
+  let baseUrl = "http://127.0.0.1:4173";
+  let configureCalls = 0;
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "project-local",
+      version: 1,
+      digest: "a".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() { return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] }; },
+      async getTargetConfiguration() {
+        return {
+          targetClass: "neutral-loopback",
+          editable: true,
+          persistence: "service-session",
+          baseUrl,
+        };
+      },
+      async configureTarget(input) {
+        configureCalls += 1;
+        reportConfigurationStarted();
+        await configurationReleased;
+        baseUrl = input.baseUrl;
+      },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+  const context = {
+    projectId: "project-local",
+    actorId: "local-operator",
+    idempotencyKey: "configure-target-concurrent-conflict-1",
+  };
+  const first = workbench.configureGenerationTarget({
+    context,
+    baseUrl: "http://localhost:4319/app",
+  });
+  await configurationStarted;
+
+  const conflicting = workbench.configureGenerationTarget({
+    context,
+    baseUrl: "http://localhost:4320/different",
+  });
+  releaseConfiguration();
+
+  await assert.rejects(
+    conflicting,
+    (error) => error?.status === 409 && error?.code === "IDEMPOTENCY_KEY_REUSED",
+  );
+
+  assert.equal(configureCalls, 1);
+  await first;
+});
+
+test("target configuration rejects a project that has no loaded sealed Generation profile", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-project-binding-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let configureCalls = 0;
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "ai_ui_automation",
+      version: 1,
+      digest: "a".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() { return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] }; },
+      async getTargetConfiguration() {
+        return {
+          targetClass: "neutral-loopback",
+          editable: true,
+          persistence: "service-session",
+          baseUrl: "http://127.0.0.1:4173",
+        };
+      },
+      async configureTarget() { configureCalls += 1; },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+
+  await assert.rejects(
+    workbench.configureGenerationTarget({
+      context: {
+        projectId: "project-local",
+        actorId: "local-operator",
+        idempotencyKey: "configure-target-wrong-project-1",
+      },
+      baseUrl: "http://localhost:4319/app",
+    }),
+    (error) => error?.status === 409 && error?.code === "GENERATION_PROJECT_SCOPE_MISMATCH",
+  );
+  assert.equal(configureCalls, 0);
+});
+
+test("target configuration requires baseUrl to be a primitive string", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-string-input-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let configureCalls = 0;
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "project-local",
+      version: 1,
+      digest: "a".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() { return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] }; },
+      async configureTarget() { configureCalls += 1; },
+      async develop() { throw new Error("not exercised"); },
+      async validate() { throw new Error("not exercised"); },
+    },
+  });
+
+  await assert.rejects(
+    workbench.configureGenerationTarget({
+      context: {
+        projectId: "project-local",
+        actorId: "local-operator",
+        idempotencyKey: "configure-target-object-input-1",
+      },
+      baseUrl: { toString: () => "http://localhost:4319/app" },
+    }),
+    (error) => error?.status === 400 && error?.code === "GENERATION_TARGET_INPUT_INVALID",
+  );
+  assert.equal(configureCalls, 0);
+});
+
 test("generation accepts an exact reviewed secret-isolation binding while keeping raw target secrets outside every candidate input", async (t) => {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mvp1-reviewed-secret-boundary-"));
   t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
@@ -1132,6 +1525,94 @@ test("generation accepts an exact reviewed secret-isolation binding while keepin
   assert.equal(persistedState.includes(rawTargetSecret), false);
   assert.equal(stagedCandidate.includes(rawTargetSecret), false);
   assert.equal(generated.scriptVersion.status, "candidate");
+});
+
+test("the candidate commit barrier rejects an ABA target snapshot even when capability bytes match", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-generation-target-aba-barrier-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const profileDigest = "a".repeat(64);
+  const targetRef = { kind: "neutral-target", id: "TARGET-000001" };
+  const capabilityBinding = workbenchFixtureCapabilityBinding({
+    profileDigest,
+    targetRef,
+    secretRefs: [],
+  });
+  capabilityBinding.targetClass = "neutral-loopback";
+  const makeDoctorReceipt = (targetGeneration, targetSnapshotDigest) => {
+    const payload = {
+      schemaVersion: "intranet-opencode-runtime-doctor.v3",
+      status: "passed",
+      generationProfileDigest: profileDigest,
+      capabilityBinding,
+      capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
+      targetGeneration,
+      targetSnapshotDigest,
+    };
+    return { ...payload, digest: workbenchFixtureDigest(payload) };
+  };
+  const generationOneReceipt = makeDoctorReceipt(1, "1".repeat(64));
+  const generationThreeReceipt = makeDoctorReceipt(3, "3".repeat(64));
+  let currentReceipt = generationOneReceipt;
+  const workbench = createIntranetWorkbench({
+    workspaceRoot,
+    allowedActorId: "local-operator",
+    generationProfiles: [{
+      id: "PROFILE-000001",
+      projectId: "project-alpha",
+      version: 1,
+      digest: profileDigest,
+      reviewStatus: "approved",
+      targetRef,
+      secretRefs: [],
+    }],
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ready: true,
+          blockers: [],
+          combination: { model: "fixture/model" },
+          doctorReceipt: structuredClone(currentReceipt),
+        };
+      },
+      async develop() {
+        currentReceipt = generationThreeReceipt;
+        return symbolicSecretFixtureRoleOutput();
+      },
+      async validate() {
+        throw new Error("not exercised");
+      },
+    },
+  });
+  const base = { projectId: "project-alpha", actorId: "local-operator" };
+  const { task } = await workbench.createTask({
+    context: { ...base, idempotencyKey: "create-aba-task" },
+    title: "Keep one exact target snapshot",
+    scenario: "Reject a candidate if the reviewed target leaves and returns before commit.",
+  });
+  const { dataset } = await workbench.saveDataset({
+    context: { ...base, idempotencyKey: "create-aba-data" },
+    name: "aba-inputs",
+    jsonText: JSON.stringify({ records: [{ name: "one", data: { label: "neutral" } }] }),
+  });
+  const { task: boundTask } = await workbench.bindDataset({
+    context: { ...base, idempotencyKey: "bind-aba-data" },
+    taskId: task.id,
+    expectedTaskVersion: task.version,
+    datasetId: dataset.id,
+    datasetVersion: dataset.version,
+    datasetDigest: dataset.digest,
+  });
+
+  await assert.rejects(
+    workbench.generateScriptCandidate({
+      context: { ...base, idempotencyKey: "generate-aba-candidate" },
+      taskId: boundTask.id,
+      expectedTaskVersion: boundTask.version,
+      expectedTaskDigest: boundTask.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: profileDigest },
+    }),
+    (error) => error?.code === "GENERATION_DOCTOR_CHANGED",
+  );
 });
 
 test("generation rejects capability bindings that drift from the reviewed profile or carry extra credential fields", async (t) => {

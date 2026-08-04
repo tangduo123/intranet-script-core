@@ -237,6 +237,26 @@ export function createIntranetWorkbenchHttp({
         if (request.method === "GET" && pathname === `${API_PREFIX}/generation/doctor`) {
           return sendJson(response, 200, await workbench.doctorGeneration({ context }));
         }
+        if (request.method === "POST" && pathname === `${API_PREFIX}/generation/target`) {
+          const body = await readJson(request);
+          if (!hasExactKeys(body, ["baseUrl"])) {
+            throw httpError(400, "GENERATION_TARGET_INPUT_INVALID", "Exactly one SUT base URL is required.");
+          }
+          if (typeof body.baseUrl !== "string") {
+            throw httpError(400, "GENERATION_TARGET_INPUT_INVALID", "The SUT base URL must be a primitive string.");
+          }
+          if (typeof workbench.configureGenerationTarget !== "function") {
+            throw httpError(
+              409,
+              "GENERATION_TARGET_CONFIGURATION_UNAVAILABLE",
+              "The configured Generation runtime does not allow target changes from the workbench.",
+            );
+          }
+          return sendJson(response, 200, await workbench.configureGenerationTarget({
+            context,
+            baseUrl: body.baseUrl,
+          }));
+        }
         if (request.method === "POST" && pathname === `${API_PREFIX}/generation/preflight`) {
           await readJson(request);
           if (typeof workbench.preflightGeneration !== "function") {

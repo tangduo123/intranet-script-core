@@ -399,7 +399,7 @@ button:disabled {
 
 .data-grid {
   display: grid;
-  grid-template-columns: minmax(340px, 0.92fr) minmax(360px, 1.08fr);
+  grid-template-columns: minmax(500px, 1.22fr) minmax(320px, 0.78fr);
   min-height: 420px;
 }
 
@@ -420,6 +420,211 @@ button:disabled {
   min-height: 260px;
   font: 0.8rem/1.55 "Cascadia Mono", Consolas, monospace;
   tab-size: 2;
+}
+
+.dataset-editor-toolbar,
+.record-ledger-head,
+.record-actions,
+.dataset-mode-switch {
+  display: flex;
+  align-items: center;
+}
+
+.dataset-editor-toolbar,
+.record-ledger-head {
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.dataset-mode-switch {
+  padding: 3px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.mode-button {
+  min-height: 34px;
+  padding: 0.38rem 0.65rem;
+  border: 0;
+  color: #475467;
+  background: transparent;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.mode-button[aria-pressed="true"] {
+  color: white;
+  background: #0b5ed7;
+}
+
+.record-ledger {
+  border: 1px solid #b2ccff;
+  background: var(--surface);
+  box-shadow: inset 4px 0 0 #0b5ed7;
+}
+
+.record-ledger-head {
+  min-height: 48px;
+  padding: 0.55rem 0.65rem 0.55rem 0.85rem;
+  border-bottom: 1px solid #b2ccff;
+  background: #eef4ff;
+}
+
+.record-tabs {
+  display: flex;
+  flex: 1;
+  gap: 0.35rem;
+  min-width: 0;
+  padding-bottom: 1px;
+  overflow-x: auto;
+}
+
+.record-tab,
+.ledger-button,
+.field-remove-button {
+  border: 1px solid #98a2b3;
+  border-radius: 0;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.record-tab {
+  min-height: 32px;
+  max-width: 150px;
+  padding: 0.35rem 0.55rem;
+  overflow: hidden;
+  color: #475467;
+  font: 600 0.72rem/1 "Cascadia Mono", Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.record-tab[aria-pressed="true"] {
+  color: white;
+  border-color: #0b5ed7;
+  background: #0b5ed7;
+}
+
+.record-actions {
+  flex: none;
+  gap: 0.35rem;
+}
+
+.ledger-button {
+  min-height: 32px;
+  padding: 0.35rem 0.55rem;
+  color: #344054;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.ledger-button:hover:not(:disabled),
+.field-remove-button:hover:not(:disabled) {
+  color: #0b3fbd;
+  border-color: #0b5ed7;
+  background: #eef4ff;
+}
+
+.ledger-button.is-danger:hover:not(:disabled),
+.field-remove-button:hover:not(:disabled) {
+  color: var(--error);
+  border-color: #fda29b;
+  background: #fff4f2;
+}
+
+.record-identity-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto;
+  gap: 1rem;
+  align-items: end;
+  padding: 0.9rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.record-enabled {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 42px;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.record-enabled input {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: #14865a;
+}
+
+.field-ledger-heading,
+.dataset-field-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.85fr) 98px minmax(150px, 1.15fr) 34px;
+  gap: 0.5rem;
+  align-items: start;
+}
+
+.field-ledger-heading {
+  padding: 0.55rem 0.9rem 0.35rem;
+  color: var(--muted);
+  font: 600 0.65rem/1.2 "Cascadia Mono", Consolas, monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.dataset-field-rows {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.25rem 0.9rem 0.65rem;
+}
+
+.dataset-field-row input,
+.dataset-field-row select,
+.dataset-field-row textarea,
+.null-value {
+  width: 100%;
+  min-height: 38px;
+  padding: 0.48rem 0.55rem;
+  border: 1px solid #98a2b3;
+  border-radius: 0;
+  color: var(--ink);
+  background: var(--surface);
+  font: 0.75rem/1.35 "Cascadia Mono", Consolas, monospace;
+}
+
+.dataset-field-row textarea {
+  min-height: 58px;
+  resize: vertical;
+}
+
+.dataset-field-row [aria-invalid="true"] {
+  border-color: var(--error);
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.null-value {
+  display: flex;
+  align-items: center;
+  color: #667085;
+  background: #f2f4f7;
+}
+
+.field-remove-button {
+  width: 34px;
+  min-height: 38px;
+  color: #667085;
+  font-size: 1.15rem;
+}
+
+.add-field-button {
+  margin: 0 0.9rem 0.9rem;
+  border-style: dashed;
+}
+
+.dataset-save-button {
+  justify-self: end;
+  min-width: 160px;
 }
 
 .dataset-list {
@@ -1876,6 +2081,37 @@ button:disabled {
   margin: 0;
 }
 
+.local-settings-content {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.local-control-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.55fr) minmax(320px, 1.45fr);
+  gap: 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid #c5cad3;
+}
+
+.target-settings-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.65rem 0.75rem;
+  align-items: end;
+  min-width: 0;
+}
+
+.target-settings-form .inline-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.target-settings-form .secondary-button {
+  min-height: 42px;
+}
+
 .local-settings dt {
   color: var(--muted);
   font-size: 0.7rem;
@@ -2002,6 +2238,54 @@ button:disabled {
   .dataset-form {
     border-right: 0;
     border-bottom: 1px solid var(--rule);
+  }
+
+  .dataset-editor-toolbar,
+  .record-ledger-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .dataset-mode-switch,
+  .dataset-mode-switch .mode-button,
+  .dataset-editor-toolbar > .select-button {
+    width: 100%;
+  }
+
+  .dataset-mode-switch .mode-button {
+    min-height: 40px;
+  }
+
+  .record-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .record-actions .ledger-button {
+    min-height: 40px;
+  }
+
+  .record-identity-grid,
+  .dataset-field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .field-ledger-heading {
+    display: none;
+  }
+
+  .dataset-field-rows {
+    padding-top: 0.75rem;
+  }
+
+  .dataset-field-row {
+    padding-bottom: 0.75rem;
+    border-bottom: 1px dashed var(--rule);
+  }
+
+  .field-remove-button,
+  .dataset-save-button {
+    width: 100%;
   }
 
   .binding-grid {
@@ -2136,13 +2420,24 @@ button:disabled {
   }
 
   .local-settings,
-  .local-settings dl {
+  .local-settings dl,
+  .local-control-grid,
+  .target-settings-form {
     grid-template-columns: 1fr;
+  }
+
+  .target-settings-form .inline-error {
+    grid-column: 1;
   }
 }
 
 @media (min-width: 701px) and (max-width: 860px) {
   .data-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .local-settings,
+  .local-control-grid {
     grid-template-columns: 1fr;
   }
 

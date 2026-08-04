@@ -4,8 +4,10 @@ import {
   createHash,
   createHmac,
 } from "node:crypto";
+import fs from "node:fs";
 import {
   copyFile,
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -15,6 +17,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -57,6 +60,7 @@ const supportedManifest = JSON.parse(await readFile(
   "utf8",
 ));
 const supportedCombination = supportedManifest.combinations[0];
+const fixtureRuntimeByGenerationProfile = new WeakMap();
 
 test("missing deployment profile blocks before any executable is probed", async () => {
   let calls = 0;
@@ -104,6 +108,233 @@ test("runtime startup and local doctor are model-off until explicit preflight", 
   const callCount = prepared.harness.calls.length;
   assert.deepEqual(await prepared.runtime.scriptDevelopment.preflight(), preflight);
   assert.equal(prepared.harness.calls.length, callCount);
+});
+
+test("a neutral-loopback SUT URL can be changed for the service session without invoking OpenCode", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const originalReceiptDigest = prepared.runtime.diagnosis.doctorReceipt.digest;
+  prepared.harness.reset();
+
+  assert.deepEqual(await prepared.runtime.scriptDevelopment.getTargetConfiguration(), {
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl: "http://127.0.0.1:4173",
+  });
+  const configured = await prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4319/app",
+  });
+  assert.deepEqual(configured, {
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl: "http://127.0.0.1:4319/app",
+  });
+  assert.equal(prepared.harness.calls.length, 0);
+  assert.deepEqual((await prepared.runtime.scriptDevelopment.doctor()).blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
+  assert.notEqual(prepared.runtime.diagnosis.doctorReceipt?.digest, originalReceiptDigest);
+
+  const executionTarget = await prepared.runtime.resolveExecutionTarget({
+    projectId: prepared.profile.generationProfile.projectId,
+    profileSnapshot: structuredClone(prepared.profile.generationProfile),
+    targetRef: structuredClone(prepared.profile.generationProfile.targetRef),
+  });
+  assert.equal(executionTarget.baseURL, "http://127.0.0.1:4319/app");
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com" }),
+    (error) => error?.code === "GENERATION_BASE_URL_NOT_LOOPBACK",
+  );
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.configureTarget({
+      baseUrl: new String("http://127.0.0.1:4320/object-coercion"),
+    }),
+    (error) => error?.code === "GENERATION_BASE_URL_INVALID",
+  );
+});
+
+test("target reconfiguration waits for an active preflight and invalidates its completed receipt", async (t) => {
+  const enteredPreflight = createDeferred();
+  const releasePreflight = createDeferred();
+  let held = false;
+  t.after(() => releasePreflight.resolve());
+  const prepared = await prepareRuntime(t, {
+    runPreflight: false,
+    async beforeInvoke({ kind }) {
+      if (kind === "preflight" && !held) {
+        held = true;
+        enteredPreflight.resolve();
+        await releasePreflight.promise;
+      }
+    },
+  });
+
+  const preflightPromise = prepared.runtime.scriptDevelopment.preflight();
+  await enteredPreflight.promise;
+  let configurationSettled = false;
+  const configurationPromise = prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4321/concurrent-preflight",
+  }).finally(() => {
+    configurationSettled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(configurationSettled, false, "configuration must not mutate a target under preflight");
+
+  releasePreflight.resolve();
+  const [preflight, configuration] = await Promise.all([preflightPromise, configurationPromise]);
+  assert.equal(preflight.ready, true);
+  assert.equal(configuration.baseUrl, "http://127.0.0.1:4321/concurrent-preflight");
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
+});
+
+test("target reconfiguration cannot mix target stages or clear a lease during generation", async (t) => {
+  const enteredGeneration = createDeferred();
+  const releaseGeneration = createDeferred();
+  let held = false;
+  t.after(() => releaseGeneration.resolve());
+  const prepared = await prepareRuntime(t, {
+    async beforeInvoke({ kind }) {
+      if (kind === "generation" && !held) {
+        held = true;
+        enteredGeneration.resolve();
+        await releaseGeneration.promise;
+      }
+    },
+  });
+  prepared.harness.reset();
+
+  const generationPromise = prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  await enteredGeneration.promise;
+  let configurationSettled = false;
+  const configurationPromise = prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4322/after-generation",
+  }).finally(() => {
+    configurationSettled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(configurationSettled, false, "configuration must wait for the complete generation stage");
+
+  releaseGeneration.resolve();
+  const [output, configuration] = await Promise.all([generationPromise, configurationPromise]);
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(configuration.baseUrl, "http://127.0.0.1:4322/after-generation");
+  const targetBoundCalls = prepared.harness.calls.filter(({ kind }) => (
+    ["generation", "playwright-list", "playwright-json-validation"].includes(kind)
+  ));
+  assert.ok(targetBoundCalls.length >= 3);
+  assert.deepEqual(
+    [...new Set(targetBoundCalls.map(({ options }) => options.env.AIAUTOTEST_TARGET_BASE_URL))],
+    ["http://127.0.0.1:4173"],
+  );
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
+});
+
+test("develop rejects a doctor receipt from an earlier atomic target generation before spawn", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  request.frozenInput.doctorReceipt = structuredClone(prepared.runtime.diagnosis.doctorReceipt);
+  request.inputDigest = digest(request.frozenInput);
+
+  await prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4323/new-generation",
+  });
+  const nextDiagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(nextDiagnosis.ready, true, JSON.stringify(nextDiagnosis));
+  assert.notEqual(nextDiagnosis.doctorReceipt.digest, request.frozenInput.doctorReceipt.digest);
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(request),
+    (error) => error?.code === "GENERATION_TARGET_SNAPSHOT_CHANGED",
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("develop rejects an empty doctor receipt instead of bypassing the active target snapshot", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  request.frozenInput.doctorReceipt = {};
+  request.inputDigest = digest(request.frozenInput);
+  assert.deepEqual(request.frozenInput.doctorReceipt, {});
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(request),
+    (error) => error?.code === "GENERATION_TARGET_SNAPSHOT_CHANGED",
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("an A to B to A target cycle receives a new monotonic snapshot identity", async (t) => {
+  const fixedNow = "2026-08-04T00:00:00.000Z";
+  const prepared = await prepareRuntime(t, { now: () => fixedNow });
+  const originalDiagnosis = structuredClone(prepared.runtime.diagnosis);
+  const originalRequest = fixtureGenerationRequest(prepared.profile.generationProfile);
+  originalRequest.frozenInput.doctorReceipt = structuredClone(originalDiagnosis.doctorReceipt);
+  originalRequest.inputDigest = digest(originalRequest.frozenInput);
+
+  await prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4325/intermediate",
+  });
+  const intermediate = await prepared.runtime.scriptDevelopment.preflight();
+  await prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4173",
+  });
+  const returned = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(originalDiagnosis.doctorReceipt.targetGeneration, 1);
+  assert.equal(intermediate.doctorReceipt.targetGeneration, 2);
+  assert.equal(returned.doctorReceipt.targetGeneration, 3);
+  assert.equal(
+    returned.doctorReceipt.capabilityBindingDigest,
+    originalDiagnosis.doctorReceipt.capabilityBindingDigest,
+  );
+  assert.notEqual(
+    returned.doctorReceipt.targetSnapshotDigest,
+    originalDiagnosis.doctorReceipt.targetSnapshotDigest,
+  );
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(originalRequest),
+    (error) => error?.code === "GENERATION_TARGET_SNAPSHOT_CHANGED",
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("the execution target lease shares the configure barrier for the complete deterministic Run", async (t) => {
+  const prepared = await prepareRuntime(t);
+  const targetInput = {
+    projectId: prepared.profile.generationProfile.projectId,
+    runId: "RUN-TARGET-LEASE",
+    profileSnapshot: structuredClone(prepared.profile.generationProfile),
+    targetRef: structuredClone(prepared.profile.generationProfile.targetRef),
+  };
+  assert.equal(typeof prepared.runtime.resolveExecutionTarget.acquireLease, "function");
+  const lease = await prepared.runtime.resolveExecutionTarget.acquireLease({
+    projectId: targetInput.projectId,
+    runId: targetInput.runId,
+  });
+  t.after(() => lease.release());
+  const leasedTarget = await lease.resolve(targetInput);
+  assert.equal(leasedTarget.baseURL, "http://127.0.0.1:4173");
+
+  let configurationSettled = false;
+  const configurationPromise = prepared.runtime.scriptDevelopment.configureTarget({
+    baseUrl: "http://127.0.0.1:4324/after-run",
+  }).finally(() => {
+    configurationSettled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(configurationSettled, false, "configure must share the active Run target lease");
+  assert.equal((await lease.resolve(targetInput)).baseURL, leasedTarget.baseURL);
+
+  await lease.release();
+  const configuration = await configurationPromise;
+  assert.equal(configurationSettled, true);
+  assert.equal(configuration.baseUrl, "http://127.0.0.1:4324/after-run");
 });
 
 test("a different OpenCode version with the same complete protocol contract is admitted", async (t) => {
@@ -2303,7 +2534,9 @@ test("PATH-only CLI discovery hashes a regular executable and rejects a linked s
     },
   });
   assert.equal(prepared.runtime.diagnosis.ready, true);
-  assert.equal(prepared.harness.calls[0].options.command, executablePath);
+  assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, executablePath);
+  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
+  assert.notEqual(prepared.harness.calls[0].options.command, executablePath);
 
   const realStage = path.join(temporaryRoot, "real-stage");
   const linkedStage = path.join(temporaryRoot, "linked-stage");
@@ -2333,7 +2566,149 @@ test("Windows explicit npm OpenCode shim resolves to the package-declared native
   });
 
   assert.equal(prepared.runtime.diagnosis.ready, true);
-  assert.equal(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+  assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
+  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
+  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+});
+
+test("Windows npm OpenCode accepts a package-manager hardlinked native executable", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  let npmFixture;
+  const prepared = await prepareRuntime(t, {
+    async envOverrides({ temporaryRoot }) {
+      npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot, {
+        hardlinkNativeExecutable: true,
+      });
+      return { OPENCODE_CLI_PATH: npmFixture.shimPath };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
+  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
+  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+});
+
+test("Windows npm hardlink drift cannot replace the private bytes selected for spawn", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  let npmFixture;
+  let observedSpawn = null;
+  let attacked = false;
+  const prepared = await prepareRuntime(t, {
+    runPreflight: false,
+    async envOverrides({ temporaryRoot }) {
+      npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot, {
+        hardlinkNativeExecutable: true,
+      });
+      return { OPENCODE_CLI_PATH: npmFixture.shimPath };
+    },
+    async beforeInvoke({ kind, options }) {
+      if (kind !== "cli-version" || attacked) return;
+      attacked = true;
+      const selectedBytesBeforeAttack = await readFile(options.command, "utf8");
+      const selectedIdentityBeforeAttack = await fs.promises.lstat(options.command);
+      await writeFile(npmFixture.platformNativeCliPath, "unverified replacement bytes", "utf8");
+      observedSpawn = {
+        command: options.command,
+        nlink: selectedIdentityBeforeAttack.nlink,
+        selectedBytesBeforeAttack,
+        selectedBytesAfterAttack: await readFile(options.command, "utf8"),
+      };
+    },
+  });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  assert.ok(observedSpawn);
+  assert.equal(isStrictlyInside(prepared.stagingRoot, observedSpawn.command), true);
+  assert.notEqual(observedSpawn.command, npmFixture.nativeCliPath);
+  assert.notEqual(observedSpawn.command, npmFixture.platformNativeCliPath);
+  assert.equal(observedSpawn.nlink, 1);
+  assert.equal(observedSpawn.selectedBytesBeforeAttack, "fixture native OpenCode executable");
+  assert.equal(observedSpawn.selectedBytesAfterAttack, "fixture native OpenCode executable");
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_TOOL_IDENTITY_CHANGED"]);
+});
+
+test("Windows npm OpenCode rejects a native executable hardlinked outside the package topology", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const prepared = await prepareRuntime(t, {
+    async envOverrides({ temporaryRoot }) {
+      const npmFixture = await createWindowsNpmOpenCodeFixture(temporaryRoot, {
+        unrelatedHardlinkNativeExecutable: true,
+      });
+      return { OPENCODE_CLI_PATH: npmFixture.nativeCliPath };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_OPENCODE_CLI_IDENTITY_INVALID"]);
+});
+
+test("Windows OpenCode identity rejects UNC, raw device, and unsafe DOS paths before filesystem touch", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const unsafeCliPaths = [
+    "\\\\identity-probe.invalid\\share\\opencode.exe",
+    "\\\\.\\C:\\opencode.exe",
+    "C:\\NUL\\opencode.exe",
+  ];
+  const originalLstat = fs.promises.lstat;
+  let unsafePathTouches = 0;
+  t.after(() => {
+    fs.promises.lstat = originalLstat;
+    syncBuiltinESMExports();
+  });
+
+  for (const unsafeCliPath of unsafeCliPaths) {
+    const prepared = await prepareRuntime(t, {
+      runPreflight: false,
+      envOverrides: { OPENCODE_CLI_PATH: unsafeCliPath },
+      beforeRuntime() {
+        fs.promises.lstat = async (candidate, ...args) => {
+          if (unsafeCliPaths.includes(String(candidate))) {
+            unsafePathTouches += 1;
+            throw new Error("unsafe identity path reached lstat");
+          }
+          return originalLstat.call(fs.promises, candidate, ...args);
+        };
+        syncBuiltinESMExports();
+      },
+    });
+    assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_OPENCODE_CLI_IDENTITY_INVALID"]);
+  }
+  assert.equal(unsafePathTouches, 0);
+});
+
+test("tool identity hashing stays within a bounded chunk allocation", async (t) => {
+  const originalAlloc = Buffer.alloc;
+  const originalAllocUnsafe = Buffer.allocUnsafe;
+  const allocationLimit = 1024 * 1024;
+  const rejectWholeFileAllocation = (allocate) => function boundedAllocation(size, ...args) {
+    if (size > allocationLimit) {
+      throw new Error(`identity hashing requested an oversized ${size}-byte Buffer`);
+    }
+    return Reflect.apply(allocate, Buffer, [size, ...args]);
+  };
+  let patched = false;
+  try {
+    const prepared = await prepareRuntime(t, {
+      runPreflight: false,
+      beforeRuntime() {
+        Buffer.alloc = rejectWholeFileAllocation(originalAlloc);
+        Buffer.allocUnsafe = rejectWholeFileAllocation(originalAllocUnsafe);
+        patched = true;
+      },
+    });
+    assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
+  } finally {
+    if (patched) {
+      Buffer.alloc = originalAlloc;
+      Buffer.allocUnsafe = originalAllocUnsafe;
+    }
+  }
 });
 
 test("Windows PATH-only npm OpenCode discovery resolves the command shim without a shell", {
@@ -2352,7 +2727,9 @@ test("Windows PATH-only npm OpenCode discovery resolves the command shim without
   });
 
   assert.equal(prepared.runtime.diagnosis.ready, true);
-  assert.equal(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+  assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
+  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
+  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
 });
 
 test("Windows rejects an unrecognized OpenCode command shim before doctor", {
@@ -3002,6 +3379,7 @@ async function prepareRuntime(t, {
   if (runPreflight && typeof runtime.scriptDevelopment.preflight === "function") {
     await runtime.scriptDevelopment.preflight();
   }
+  fixtureRuntimeByGenerationProfile.set(resolvedProfile.generationProfile, runtime);
   return {
     cliPath,
     env: runtimeEnv,
@@ -3198,6 +3576,8 @@ async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot })
 }
 
 async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
+  hardlinkNativeExecutable = false,
+  unrelatedHardlinkNativeExecutable = false,
   shimSource = [
     "@ECHO off",
     "GOTO start",
@@ -3215,6 +3595,9 @@ async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
   const packageRoot = path.join(npmRoot, "node_modules", "opencode-ai");
   const shimPath = path.join(npmRoot, "opencode.cmd");
   const nativeCliPath = path.join(packageRoot, "bin", "opencode.exe");
+  const platformPackageName = `opencode-windows-${process.arch}`;
+  const platformPackageRoot = path.join(packageRoot, "node_modules", platformPackageName);
+  const platformNativeCliPath = path.join(platformPackageRoot, "bin", "opencode.exe");
   await mkdir(path.dirname(nativeCliPath), { recursive: true });
   await writeFile(
     path.join(packageRoot, "package.json"),
@@ -3222,12 +3605,41 @@ async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
       name: "opencode-ai",
       version: "1.18.9",
       bin: { opencode: "./bin/opencode.exe" },
+      optionalDependencies: hardlinkNativeExecutable
+        ? { [platformPackageName]: "1.18.9" }
+        : {},
     }, null, 2)}\n`,
     "utf8",
   );
-  await writeFile(nativeCliPath, "fixture native OpenCode executable", "utf8");
+  if (hardlinkNativeExecutable) {
+    await mkdir(path.dirname(platformNativeCliPath), { recursive: true });
+    await writeFile(
+      path.join(platformPackageRoot, "package.json"),
+      `${JSON.stringify({
+        name: platformPackageName,
+        version: "1.18.9",
+        os: ["win32"],
+        cpu: [process.arch],
+      }, null, 2)}\n`,
+      "utf8",
+    );
+    await writeFile(platformNativeCliPath, "fixture native OpenCode executable", "utf8");
+    await link(platformNativeCliPath, nativeCliPath);
+  } else if (unrelatedHardlinkNativeExecutable) {
+    const unrelatedSourcePath = path.join(temporaryRoot, "unrelated-opencode.exe");
+    await writeFile(unrelatedSourcePath, "fixture native OpenCode executable", "utf8");
+    await link(unrelatedSourcePath, nativeCliPath);
+  } else {
+    await writeFile(nativeCliPath, "fixture native OpenCode executable", "utf8");
+  }
   await writeFile(shimPath, shimSource, "utf8");
-  return { nativeCliPath, npmRoot, packageRoot, shimPath };
+  return {
+    nativeCliPath,
+    npmRoot,
+    packageRoot,
+    platformNativeCliPath,
+    shimPath,
+  };
 }
 
 function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPath, mutate }) {
@@ -3335,6 +3747,16 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
       generationRequest = null;
     },
   };
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, reject, resolve };
 }
 
 function parsePrefixedFixtureJson(stdin, prefix) {
@@ -3750,6 +4172,7 @@ function fixtureCapabilityValueMac(key, label, value) {
 }
 
 function fixtureGenerationRequest(generationProfile) {
+  const runtime = fixtureRuntimeByGenerationProfile.get(generationProfile);
   const frozenInput = {
     task: {
       id: "AUT-000001",
@@ -3766,7 +4189,7 @@ function fixtureGenerationRequest(generationProfile) {
     },
     profile: structuredClone(generationProfile),
     toolchain: {},
-    doctorReceipt: {},
+    doctorReceipt: structuredClone(runtime?.diagnosis?.doctorReceipt ?? null),
   };
   return {
     generationRequestId: "GEN-RUNTIME-000001",

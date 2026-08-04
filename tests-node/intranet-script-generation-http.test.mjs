@@ -4711,7 +4711,16 @@ test("GET doctor is local-only and explicit idempotent POST preflight is the onl
   });
   assert.equal(wrongProject.status, 200);
   assert.equal(wrongProject.body.ready, false);
-  assert.ok(wrongProject.body.blockers.includes("EXECUTION_PROFILE_NOT_READY"));
+  assert.ok(wrongProject.body.blockers.includes("GENERATION_PROJECT_SCOPE_MISMATCH"));
+  assert.equal(wrongProject.body.blockers.includes("EXECUTION_PROFILE_NOT_READY"), false);
+  assert.deepEqual(wrongProject.body.profileBinding, { passedToService: true, loaded: true });
+  assert.deepEqual(wrongProject.body.projectBinding, {
+    requestedProjectId: "project-without-reviewed-profile",
+    availableProjectIds: ["project-local"],
+    matched: false,
+    recommendedProjectId: "project-local",
+  });
+  assert.equal(wrongProject.body.recoveryActions[0]?.id, "select-generation-project");
   assert.equal(preflightCalls, 0);
 
   const explicit = await requestJson(harness.url, "/api/intranet/generation/preflight", {

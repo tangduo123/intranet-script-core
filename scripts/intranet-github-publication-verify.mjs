@@ -4,11 +4,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const EXPECTED_DESCRIPTION = "MVP1 standalone automation-script generation core for the external OpenCode 1.18.9 host.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.8";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.8";
+const EXPECTED_DESCRIPTION = "MVP1 standalone automation-script generation core for an external OpenCode host validated by the shipped capability contract.";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.9";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.9";
 const EXPECTED_RELEASE_TARGET = "main";
+const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
+const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
 const FROZEN_RC4 = Object.freeze({
   commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
   tag: "intranet-script-core-0.1.0-rc.4",
@@ -30,6 +33,47 @@ const FROZEN_RC7 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.7",
   tagObject: "622f6a663d1e5d1ce08077810ce94cb2edc5f80b",
   tree: "244bf39d1effe13e34a5a3ef8aa3cc9dca36bcf7",
+});
+const FROZEN_RC8 = Object.freeze({
+  commit: "d9f0fecc5244d8738b773212f953f1a0992a6938",
+  tag: "intranet-script-core-0.1.0-rc.8",
+  tagObject: "d77cc75cf51f6e479430df7ea0b9caebefa85736",
+  tree: "08cf2a38b6b8480a4caeec8a74c423fdb4eeedbf",
+});
+const FROZEN_RC4_PUBLICATION = Object.freeze({
+  id: 363705657,
+  bodySha256: "e3482f7fa44a10b0dfb2d76362fb9dc4530ca712bdb31eb495b495b4551fb86f",
+  createdAt: "2026-08-02T04:51:20Z",
+  name: "intranet-script-core 0.1.0-rc.4",
+  publishedAt: "2026-08-02T05:22:05Z",
+  releaseDigest: "df11b4a54fc4f896b35d04f6182dd76e83ba28d77faaeb08f9dc3bbb8073b72b",
+  targetCommitish: FROZEN_RC4.commit,
+  assets: Object.freeze([
+    Object.freeze({
+      id: 498591786,
+      name: "intranet-script-core-0.1.0-rc.4.build-receipt.json",
+      size: 1148,
+      sha256: "58dca0fcfe0afd12776b9a723ac31d0e438d03a8fbdb75be0343939bef7e6fae",
+      createdAt: "2026-08-02T05:22:32Z",
+      updatedAt: "2026-08-02T05:22:32Z",
+    }),
+    Object.freeze({
+      id: 498662350,
+      name: "intranet-script-core-0.1.0-rc.4.zip",
+      size: 397032496,
+      sha256: "e51a9c0346c8dc523fd9b5edab7504079328e047edf8f288a4cc06566de952e0",
+      createdAt: "2026-08-02T07:00:56Z",
+      updatedAt: "2026-08-02T08:59:46Z",
+    }),
+    Object.freeze({
+      id: 498591805,
+      name: "intranet-script-core-0.1.0-rc.4.zip.sha256",
+      size: 102,
+      sha256: "999998158e10f9755bdc1d08f5b3c2f83313a8d33aeb386cb3b1896f64290869",
+      createdAt: "2026-08-02T05:22:33Z",
+      updatedAt: "2026-08-02T05:22:33Z",
+    }),
+  ]),
 });
 const FROZEN_RC7_PUBLICATION = Object.freeze({
   id: 363963877,
@@ -66,6 +110,41 @@ const FROZEN_RC7_PUBLICATION = Object.freeze({
     }),
   ]),
 });
+const FROZEN_RC8_PUBLICATION = Object.freeze({
+  id: 364222272,
+  bodySha256: "a9ffd931c17c704b336e8e77260508e6f26c8db59f58f3d318c9362063682cd1",
+  createdAt: "2026-08-03T12:45:58Z",
+  name: "intranet-script-core 0.1.0-rc.8",
+  publishedAt: "2026-08-03T13:14:18Z",
+  releaseDigest: "b2f0945f883b96ffeb658cb9b13006997523b9e7974cd5a0384d5c003e7b880d",
+  targetCommitish: "main",
+  assets: Object.freeze([
+    Object.freeze({
+      id: 500070961,
+      name: "intranet-script-core-0.1.0-rc.8.build-receipt.json",
+      size: 1148,
+      sha256: "d42003b12f5d17d73fc62309e62294bf08fdd4072092a57c84f9a912c8481f1a",
+      createdAt: "2026-08-03T13:05:32Z",
+      updatedAt: "2026-08-03T13:05:32Z",
+    }),
+    Object.freeze({
+      id: 500070962,
+      name: "intranet-script-core-0.1.0-rc.8.zip",
+      size: 397144907,
+      sha256: "4d86410fff66121029d98ef290cbb34ff441516a938775cfa18807697ed46b95",
+      createdAt: "2026-08-03T13:05:32Z",
+      updatedAt: "2026-08-03T13:14:16Z",
+    }),
+    Object.freeze({
+      id: 500070963,
+      name: "intranet-script-core-0.1.0-rc.8.zip.sha256",
+      size: 102,
+      sha256: "8abe8e9c3d9af76ed42be0760e75009f6b3ba82b480c55c29c172096ed284cda",
+      createdAt: "2026-08-03T13:05:32Z",
+      updatedAt: "2026-08-03T13:05:32Z",
+    }),
+  ]),
+});
 const REQUIRED_ARGUMENTS = [
   "--repository",
   "--expected-commit",
@@ -74,7 +153,7 @@ const REQUIRED_ARGUMENTS = [
   "--assets-directory",
   "--local-root",
 ];
-const KNOWN_ARGUMENTS = new Set([...REQUIRED_ARGUMENTS, "--api-base"]);
+const KNOWN_ARGUMENTS = new Set(REQUIRED_ARGUMENTS);
 const withdrawnHostName = ["co", "dex"].join("");
 const withdrawnTrackerName = ["ji", "ra"].join("");
 const FORBIDDEN_ROOTS = new Set([
@@ -135,6 +214,13 @@ function parseOptions(argv) {
   const repositoryName = options.get("--repository") ?? "";
   if (repositoryName && !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[a-z0-9_.-]+$/iu.test(repositoryName)) {
     violations.push({ code: "REPOSITORY_ARGUMENT_INVALID", argument: "--repository" });
+  } else if (repositoryName && repositoryName !== EXPECTED_REPOSITORY) {
+    violations.push({
+      code: "REPOSITORY_ARGUMENT_MISMATCH",
+      argument: "--repository",
+      expected: EXPECTED_REPOSITORY,
+      actual: repositoryName,
+    });
   }
   const expectedCommit = options.get("--expected-commit") ?? "";
   if (expectedCommit && !/^[0-9a-f]{40}$/iu.test(expectedCommit)) {
@@ -143,30 +229,6 @@ function parseOptions(argv) {
   const expectedTag = options.get("--expected-tag") ?? "";
   if (expectedTag && expectedTag !== EXPECTED_TAG) {
     violations.push({ code: "TAG_ARGUMENT_INVALID", argument: "--expected-tag", expected: EXPECTED_TAG });
-  }
-  const apiBaseValue = options.get("--api-base");
-  if (apiBaseValue) {
-    let parsed;
-    try {
-      parsed = new URL(apiBaseValue);
-    } catch {
-      parsed = null;
-    }
-    const loopbackNames = new Set(["127.0.0.1", "localhost", "[::1]"]);
-    if (
-      !parsed
-      || parsed.username
-      || parsed.password
-      || parsed.search
-      || parsed.hash
-      || (parsed.pathname !== "/" && parsed.pathname !== "")
-      || !(
-        parsed.protocol === "https:"
-        || (parsed.protocol === "http:" && loopbackNames.has(parsed.hostname.toLowerCase()))
-      )
-    ) {
-      violations.push({ code: "API_BASE_ARGUMENT_INVALID", argument: "--api-base" });
-    }
   }
   if (violations.length > 0) throw new PolicyRejection(violations);
   return options;
@@ -212,14 +274,41 @@ function forbiddenPathReason(treePath) {
   return "";
 }
 
-function apiUrl(apiBase, pathname, search = "") {
-  const url = new URL(pathname, `${apiBase.replace(/\/+$/u, "")}/`);
+function apiUrl(pathname, search = "") {
+  if (typeof pathname !== "string" || !pathname.startsWith("/") || pathname.startsWith("//")) {
+    throw new Error("GitHub API path rejected");
+  }
+  const url = new URL(pathname, `${CANONICAL_GITHUB_API_ORIGIN}/`);
   url.search = search;
+  assertCanonicalApiUrl(url);
   return url;
 }
 
-async function getJson(url) {
-  const response = await fetch(url, {
+function assertCanonicalApiUrl(value) {
+  const url = value instanceof URL ? value : new URL(value);
+  if (
+    url.origin !== CANONICAL_GITHUB_API_ORIGIN
+    || url.username
+    || url.password
+    || url.hash
+  ) {
+    throw new Error("GitHub API origin rejected");
+  }
+  return url;
+}
+
+async function fetchCanonicalApi(fetchImpl, url, init) {
+  const canonicalUrl = assertCanonicalApiUrl(url);
+  if (typeof fetchImpl !== "function") throw new Error("GitHub API transport unavailable");
+  const response = await fetchImpl(canonicalUrl, { ...init, redirect: "manual" });
+  if ((response.status >= 300 && response.status < 400) || response.redirected === true) {
+    throw new Error("GitHub API redirect rejected");
+  }
+  return response;
+}
+
+async function fetchJson(fetchImpl, url) {
+  const response = await fetchCanonicalApi(fetchImpl, url, {
     headers: {
       accept: "application/vnd.github+json",
       "user-agent": "intranet-script-core-publication-verifier",
@@ -230,8 +319,8 @@ async function getJson(url) {
   return response.json();
 }
 
-async function getOptionalJson(url) {
-  const response = await fetch(url, {
+async function fetchOptionalJson(fetchImpl, url) {
+  const response = await fetchCanonicalApi(fetchImpl, url, {
     headers: {
       accept: "application/vnd.github+json",
       "user-agent": "intranet-script-core-publication-verifier",
@@ -243,77 +332,326 @@ async function getOptionalJson(url) {
   return { exists: true, value: await response.json() };
 }
 
-async function download(url) {
-  const response = await fetch(url, {
-    headers: { "user-agent": "intranet-script-core-publication-verifier" },
+async function fetchAsset(fetchImpl, url) {
+  const canonicalUrl = assertCanonicalApiUrl(url);
+  if (typeof fetchImpl !== "function") throw new Error("GitHub API transport unavailable");
+  let response = await fetchImpl(canonicalUrl, {
+    headers: {
+      accept: "application/octet-stream",
+      "user-agent": "intranet-script-core-publication-verifier",
+      "x-github-api-version": "2022-11-28",
+    },
+    redirect: "manual",
   });
+  if (response.status === 302) {
+    let redirectUrl;
+    try {
+      redirectUrl = new URL(response.headers.get("location") ?? "");
+    } catch {
+      redirectUrl = null;
+    }
+    if (
+      !redirectUrl
+      || redirectUrl.origin !== "https://release-assets.githubusercontent.com"
+      || redirectUrl.username
+      || redirectUrl.password
+      || redirectUrl.port
+      || redirectUrl.hash
+      || !redirectUrl.pathname.startsWith("/github-production-release-asset/")
+    ) {
+      throw new Error("GitHub release asset redirect rejected");
+    }
+    try {
+      response = await fetchImpl(redirectUrl, {
+        headers: { "user-agent": "intranet-script-core-publication-verifier" },
+        redirect: "error",
+      });
+    } catch {
+      throw new Error("GitHub release asset redirect rejected");
+    }
+  } else if ((response.status >= 300 && response.status < 400) || response.redirected === true) {
+    throw new Error("GitHub release asset redirect rejected");
+  }
+  if ((response.status >= 300 && response.status < 400) || response.redirected === true) {
+    throw new Error("GitHub release asset redirect rejected");
+  }
   if (!response.ok) throw new Error(`asset download returned HTTP ${response.status}`);
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function verify() {
-  const options = parseOptions(process.argv.slice(2));
+async function verifyFrozenPublication({
+  codePrefix,
+  downloadAsset,
+  publication,
+  release,
+  source,
+  version,
+  violations,
+}) {
+  const bodySha256 = sha256(Buffer.from(normalizeLf(release.body ?? ""), "utf8"));
+  const expectedReleaseIdentity = {
+    id: publication.id,
+    name: publication.name,
+    tagName: source.tag,
+    targetCommitish: publication.targetCommitish,
+    prerelease: true,
+    draft: false,
+    createdAt: publication.createdAt,
+    publishedAt: publication.publishedAt,
+  };
+  const actualReleaseIdentity = {
+    id: release.id ?? null,
+    name: release.name ?? null,
+    tagName: release.tag_name ?? null,
+    targetCommitish: release.target_commitish ?? null,
+    prerelease: release.prerelease ?? null,
+    draft: release.draft ?? null,
+    createdAt: release.created_at ?? null,
+    publishedAt: release.published_at ?? null,
+  };
+  if (JSON.stringify(actualReleaseIdentity) !== JSON.stringify(expectedReleaseIdentity)) {
+    violations.push({
+      code: `${codePrefix}_RELEASE_IDENTITY_MISMATCH`,
+      expected: expectedReleaseIdentity,
+      actual: actualReleaseIdentity,
+    });
+  }
+  if (bodySha256 !== publication.bodySha256) {
+    violations.push({
+      code: `${codePrefix}_RELEASE_BODY_MISMATCH`,
+      expectedSha256: publication.bodySha256,
+      actualSha256: bodySha256,
+    });
+  }
+
+  const releaseAssets = Array.isArray(release.assets)
+    ? [...release.assets].sort((left, right) => String(left.name).localeCompare(String(right.name), "en"))
+    : [];
+  const expectedAssetNames = publication.assets.map(({ name }) => name);
+  const remoteAssetNames = releaseAssets.map(({ name }) => String(name));
+  if (JSON.stringify(remoteAssetNames) !== JSON.stringify(expectedAssetNames)) {
+    violations.push({
+      code: `${codePrefix}_ASSET_SET_MISMATCH`,
+      expected: expectedAssetNames,
+      actual: remoteAssetNames,
+    });
+  }
+
+  const assets = [];
+  const downloadedBodies = new Map();
+  for (const expectedAsset of publication.assets) {
+    const asset = releaseAssets.find(({ name }) => name === expectedAsset.name);
+    const apiDigestMatch = /^sha256:([0-9a-f]{64})$/iu.exec(String(asset?.digest ?? ""));
+    const apiSha256 = apiDigestMatch?.[1]?.toLowerCase() ?? null;
+    const shouldDownload = expectedAsset.name !== `${source.tag}.zip`;
+    const observation = {
+      id: asset?.id ?? null,
+      name: expectedAsset.name,
+      apiSize: asset?.size ?? null,
+      expectedSize: expectedAsset.size,
+      apiSha256,
+      expectedSha256: expectedAsset.sha256,
+      createdAt: asset?.created_at ?? null,
+      updatedAt: asset?.updated_at ?? null,
+      downloaded: false,
+      downloadedSize: null,
+      downloadedSha256: null,
+    };
+    assets.push(observation);
+    const expectedMetadata = {
+      id: expectedAsset.id,
+      name: expectedAsset.name,
+      size: expectedAsset.size,
+      sha256: expectedAsset.sha256,
+      createdAt: expectedAsset.createdAt,
+      updatedAt: expectedAsset.updatedAt,
+    };
+    const actualMetadata = {
+      id: asset?.id ?? null,
+      name: asset?.name ?? null,
+      size: asset?.size ?? null,
+      sha256: apiSha256,
+      createdAt: asset?.created_at ?? null,
+      updatedAt: asset?.updated_at ?? null,
+    };
+    if (JSON.stringify(actualMetadata) !== JSON.stringify(expectedMetadata)) {
+      violations.push({
+        code: `${codePrefix}_ASSET_METADATA_MISMATCH`,
+        name: expectedAsset.name,
+        expected: expectedMetadata,
+        actual: actualMetadata,
+      });
+    }
+    if (!asset || !shouldDownload) continue;
+    try {
+      const body = await downloadAsset(asset);
+      observation.downloaded = true;
+      observation.downloadedSize = body.length;
+      observation.downloadedSha256 = sha256(body);
+      downloadedBodies.set(expectedAsset.name, body);
+      if (body.length !== expectedAsset.size || observation.downloadedSha256 !== expectedAsset.sha256) {
+        violations.push({
+          code: `${codePrefix}_ASSET_CONTENT_MISMATCH`,
+          name: expectedAsset.name,
+          expectedSize: expectedAsset.size,
+          downloadedSize: body.length,
+          expectedSha256: expectedAsset.sha256,
+          downloadedSha256: observation.downloadedSha256,
+        });
+      }
+    } catch (error) {
+      violations.push({
+        code: `${codePrefix}_ASSET_DOWNLOAD_FAILED`,
+        name: expectedAsset.name,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  let releaseDigest = null;
+  const receiptName = `${source.tag}.build-receipt.json`;
+  const receiptBody = downloadedBodies.get(receiptName);
+  if (receiptBody) {
+    let receipt = null;
+    try {
+      receipt = JSON.parse(receiptBody.toString("utf8"));
+    } catch {
+      receipt = null;
+    }
+    releaseDigest = receipt?.releaseDigest ?? null;
+    const archiveAsset = publication.assets.find(({ name }) => name === `${source.tag}.zip`);
+    const expectedReceiptIdentity = {
+      schemaVersion: "intranet-release-build-receipt.v1",
+      productId: "intranet-script-core",
+      productVersion: version,
+      archiveName: `${source.tag}.zip`,
+      archiveSha256: archiveAsset?.sha256 ?? null,
+      releaseDigest: publication.releaseDigest,
+      commit: source.commit,
+      tagName: source.tag,
+      tagObject: source.tagObject,
+      tagTargetCommit: source.commit,
+    };
+    const actualReceiptIdentity = {
+      schemaVersion: receipt?.schemaVersion ?? null,
+      productId: receipt?.product?.id ?? null,
+      productVersion: receipt?.product?.version ?? null,
+      archiveName: receipt?.archiveName ?? null,
+      archiveSha256: receipt?.archiveSha256 ?? null,
+      releaseDigest: receipt?.releaseDigest ?? null,
+      commit: receipt?.sourceIdentity?.commit ?? null,
+      tagName: receipt?.sourceIdentity?.tag?.name ?? null,
+      tagObject: receipt?.sourceIdentity?.tag?.objectId ?? null,
+      tagTargetCommit: receipt?.sourceIdentity?.tag?.targetCommit ?? null,
+    };
+    if (JSON.stringify(actualReceiptIdentity) !== JSON.stringify(expectedReceiptIdentity)) {
+      violations.push({
+        code: `${codePrefix}_RECEIPT_IDENTITY_MISMATCH`,
+        expected: expectedReceiptIdentity,
+        actual: actualReceiptIdentity,
+      });
+    }
+  }
+
+  return {
+    release: {
+      ...actualReleaseIdentity,
+      expectedBodySha256: publication.bodySha256,
+      bodySha256,
+    },
+    releaseDigest,
+    assets,
+  };
+}
+
+async function verify(argv, fetchImpl) {
+  const options = parseOptions(argv);
   const repositoryName = options.get("--repository") ?? "";
   const expectedCommit = (options.get("--expected-commit") ?? "").toLowerCase();
   const expectedTag = options.get("--expected-tag") ?? "";
   const releaseNotesPath = path.resolve(options.get("--release-notes") ?? "");
   const assetsRoot = path.resolve(options.get("--assets-directory") ?? "");
   const localRoot = path.resolve(options.get("--local-root") ?? "");
-  const apiBase = options.get("--api-base") || "https://api.github.com";
   const repositoryPath = `/repos/${repositoryName}`;
+  const getJson = (url) => fetchJson(fetchImpl, url);
+  const getOptionalJson = (url) => fetchOptionalJson(fetchImpl, url);
+  const downloadAsset = (asset) => {
+    if (!Number.isSafeInteger(asset?.id) || asset.id <= 0) {
+      throw new Error("GitHub release asset identity rejected");
+    }
+    return fetchAsset(fetchImpl, apiUrl(`${repositoryPath}/releases/assets/${asset.id}`));
+  };
 
   const [
     repository,
     mainRef,
+    headRefs,
     commitObject,
+    frozenRc8CommitObject,
     frozenRc7CommitObject,
     frozenRc6CommitObject,
     frozenRc5CommitObject,
     frozenRc4CommitObject,
     tagRefs,
+    releases,
     release,
+    frozenRc8Release,
     frozenRc7Release,
+    frozenRc4Release,
     failedRc5Release,
     failedRc6Release,
     notes,
   ] = await Promise.all([
-    getJson(apiUrl(apiBase, repositoryPath)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/ref/heads/main`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${expectedCommit}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC7.commit}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC6.commit}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC5.commit}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/commits/${FROZEN_RC4.commit}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/git/matching-refs/tags/`, "per_page=100")),
-    getJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(expectedTag)}`)),
-    getJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC7.tag)}`)),
-    getOptionalJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC5.tag)}`)),
-    getOptionalJson(apiUrl(apiBase, `${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC6.tag)}`)),
+    getJson(apiUrl(repositoryPath)),
+    getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
+    getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC8.commit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC7.commit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC6.commit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC5.commit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC4.commit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/matching-refs/tags/`, "per_page=100")),
+    getJson(apiUrl(`${repositoryPath}/releases`, "per_page=100")),
+    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(expectedTag)}`)),
+    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC8.tag)}`)),
+    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC7.tag)}`)),
+    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC4.tag)}`)),
+    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC5.tag)}`)),
+    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC6.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
-  const remoteTree = await getJson(apiUrl(apiBase, `${repositoryPath}/git/trees/${commitTreeSha}`, "recursive=1"));
+  const remoteTree = await getJson(apiUrl(`${repositoryPath}/git/trees/${commitTreeSha}`, "recursive=1"));
   const expectedTagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${expectedTag}`);
   const frozenRc4TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC4.tag}`);
   const frozenRc7TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC7.tag}`);
+  const frozenRc8TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC8.tag}`);
   const failedRc5TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC5.tag}`);
   const failedRc6TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC6.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
-    ? await getJson(apiUrl(apiBase, `${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
     : null;
   const frozenRc7TagObject = (
     frozenRc7TagRef?.object?.type === "tag"
     && frozenRc7TagRef.object.sha === FROZEN_RC7.tagObject
   )
-    ? await getJson(apiUrl(apiBase, `${repositoryPath}/git/tags/${FROZEN_RC7.tagObject}`))
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${FROZEN_RC7.tagObject}`))
+    : null;
+  const frozenRc8TagObject = (
+    frozenRc8TagRef?.object?.type === "tag"
+    && frozenRc8TagRef.object.sha === FROZEN_RC8.tagObject
+  )
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${FROZEN_RC8.tagObject}`))
     : null;
   const frozenRc4TagObject = (
     frozenRc4TagRef?.object?.type === "tag"
     && frozenRc4TagRef.object.sha === FROZEN_RC4.tagObject
   )
-    ? await getJson(apiUrl(apiBase, `${repositoryPath}/git/tags/${FROZEN_RC4.tagObject}`))
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${FROZEN_RC4.tagObject}`))
     : null;
   const localCommit = git(localRoot, ["rev-parse", "HEAD"]).trim().toLowerCase();
+  const localTagObject = git(localRoot, ["rev-parse", `refs/tags/${expectedTag}`]).trim().toLowerCase();
   const localTree = localBlobs(localRoot);
   const remoteBlobs = remoteTree.tree
     .filter(({ type }) => type === "blob")
@@ -359,6 +697,13 @@ async function verify() {
       actual: String(mainRef.object?.sha ?? "").toLowerCase() || null,
     });
   }
+  const headNames = Array.isArray(headRefs)
+    ? headRefs.map(({ ref }) => String(ref ?? "").replace(/^refs\/heads\//u, ""))
+      .sort((left, right) => left.localeCompare(right, "en"))
+    : [];
+  if (headNames.length !== 1 || headNames[0] !== "main") {
+    violations.push({ code: "HEAD_SET_MISMATCH", expected: ["main"], actual: headNames });
+  }
   if (localCommit !== expectedCommit) {
     violations.push({ code: "LOCAL_HEAD_COMMIT_MISMATCH", expected: expectedCommit, actual: localCommit });
   }
@@ -372,11 +717,30 @@ async function verify() {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC7.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC8.commit) {
     violations.push({
-      code: "REMOTE_RC8_PARENT_MISMATCH",
-      expected: [FROZEN_RC7.commit],
+      code: "REMOTE_RC9_PARENT_MISMATCH",
+      expected: [FROZEN_RC8.commit],
       actual: currentParents,
+    });
+  }
+  const frozenRc8Parents = Array.isArray(frozenRc8CommitObject.parents)
+    ? frozenRc8CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(frozenRc8CommitObject.sha ?? "").toLowerCase() !== FROZEN_RC8.commit
+    || String(frozenRc8CommitObject.tree?.sha ?? "").toLowerCase() !== FROZEN_RC8.tree
+    || frozenRc8Parents.length !== 1
+    || frozenRc8Parents[0] !== FROZEN_RC7.commit
+  ) {
+    violations.push({
+      code: "FROZEN_RC8_COMMIT_MISMATCH",
+      expected: { commit: FROZEN_RC8.commit, tree: FROZEN_RC8.tree, parents: [FROZEN_RC7.commit] },
+      actual: {
+        commit: String(frozenRc8CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(frozenRc8CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: frozenRc8Parents,
+      },
     });
   }
   const frozenRc7Parents = Array.isArray(frozenRc7CommitObject.parents)
@@ -457,13 +821,23 @@ async function verify() {
   const tagNames = tagRefs
     .map(({ ref }) => String(ref ?? "").replace(/^refs\/tags\//u, ""))
     .sort((left, right) => left.localeCompare(right, "en"));
-  const expectedTagNames = [FROZEN_RC4.tag, FROZEN_RC7.tag, expectedTag]
+  const expectedTagNames = [FROZEN_RC4.tag, FROZEN_RC7.tag, FROZEN_RC8.tag, expectedTag]
     .sort((left, right) => left.localeCompare(right, "en"));
   if (
     tagNames.length !== expectedTagNames.length
     || tagNames.some((name, index) => name !== expectedTagNames[index])
   ) {
     violations.push({ code: "TAG_SET_MISMATCH", expected: expectedTagNames, actual: tagNames });
+  }
+  const releaseTagNames = Array.isArray(releases)
+    ? releases.map(({ tag_name: tagName }) => String(tagName ?? ""))
+      .sort((left, right) => left.localeCompare(right, "en"))
+    : [];
+  if (
+    releaseTagNames.length !== expectedTagNames.length
+    || releaseTagNames.some((name, index) => name !== expectedTagNames[index])
+  ) {
+    violations.push({ code: "RELEASE_SET_MISMATCH", expected: expectedTagNames, actual: releaseTagNames });
   }
   if (failedRc5TagRef) {
     violations.push({
@@ -488,6 +862,13 @@ async function verify() {
       code: "TAG_NOT_ANNOTATED",
       tag: expectedTag,
       actualType: expectedTagRef.object?.type ?? null,
+    });
+  } else if (String(expectedTagRef.object.sha ?? "").toLowerCase() !== localTagObject) {
+    violations.push({
+      code: "TAG_OBJECT_IDENTITY_MISMATCH",
+      tag: expectedTag,
+      expected: localTagObject,
+      actual: String(expectedTagRef.object.sha ?? "").toLowerCase() || null,
     });
   } else if (
     tagObject?.sha !== expectedTagRef.object.sha
@@ -558,6 +939,34 @@ async function verify() {
       actualCommit: String(frozenRc7TagObject?.object?.sha ?? "").toLowerCase() || null,
     });
   }
+  if (!frozenRc8TagRef) {
+    violations.push({ code: "FROZEN_RC8_TAG_MISSING", tag: FROZEN_RC8.tag });
+  } else if (frozenRc8TagRef.object?.type !== "tag") {
+    violations.push({
+      code: "FROZEN_RC8_TAG_NOT_ANNOTATED",
+      tag: FROZEN_RC8.tag,
+      actualType: frozenRc8TagRef.object?.type ?? null,
+    });
+  } else if (frozenRc8TagRef.object.sha !== FROZEN_RC8.tagObject) {
+    violations.push({
+      code: "FROZEN_RC8_TAG_OBJECT_MISMATCH",
+      tag: FROZEN_RC8.tag,
+      expected: FROZEN_RC8.tagObject,
+      actual: frozenRc8TagRef.object.sha ?? null,
+    });
+  } else if (
+    frozenRc8TagObject?.sha !== FROZEN_RC8.tagObject
+    || frozenRc8TagObject?.tag !== FROZEN_RC8.tag
+    || frozenRc8TagObject?.object?.type !== "commit"
+    || String(frozenRc8TagObject?.object?.sha ?? "").toLowerCase() !== FROZEN_RC8.commit
+  ) {
+    violations.push({
+      code: "FROZEN_RC8_TAG_TARGET_MISMATCH",
+      tag: FROZEN_RC8.tag,
+      expectedCommit: FROZEN_RC8.commit,
+      actualCommit: String(frozenRc8TagObject?.object?.sha ?? "").toLowerCase() || null,
+    });
+  }
   if (remoteTree.truncated !== false) {
     violations.push({ code: "REMOTE_TREE_TRUNCATED", actual: remoteTree.truncated });
   }
@@ -617,7 +1026,7 @@ async function verify() {
     const asset = releaseAssets.find((candidate) => candidate.name === name);
     if (!asset) continue;
     const localBody = await fs.readFile(path.join(assetsRoot, asset.name));
-    const downloadedBody = await download(asset.browser_download_url);
+    const downloadedBody = await downloadAsset(asset);
     const verifiedAsset = {
       name: asset.name,
       apiSize: asset.size,
@@ -625,6 +1034,7 @@ async function verify() {
       downloadedSize: downloadedBody.length,
       localSha256: sha256(localBody),
       downloadedSha256: sha256(downloadedBody),
+      byteIdentical: localBody.equals(downloadedBody),
     };
     assets.push(verifiedAsset);
     if (
@@ -641,7 +1051,7 @@ async function verify() {
         downloadedSize: verifiedAsset.downloadedSize,
       });
     }
-    if (verifiedAsset.localSha256 !== verifiedAsset.downloadedSha256) {
+    if (!verifiedAsset.byteIdentical) {
       violations.push({
         code: "ASSET_DIGEST_MISMATCH",
         name: asset.name,
@@ -697,173 +1107,39 @@ async function verify() {
     });
   }
 
-  const frozenRc7BodyDigest = sha256(Buffer.from(normalizeLf(frozenRc7Release.body ?? ""), "utf8"));
-  const frozenRc7ReleaseExpectedIdentity = {
-    id: FROZEN_RC7_PUBLICATION.id,
-    name: FROZEN_RC7_PUBLICATION.name,
-    tagName: FROZEN_RC7.tag,
-    targetCommitish: FROZEN_RC7_PUBLICATION.targetCommitish,
-    prerelease: true,
-    draft: false,
-    createdAt: FROZEN_RC7_PUBLICATION.createdAt,
-    publishedAt: FROZEN_RC7_PUBLICATION.publishedAt,
-  };
-  const frozenRc7ReleaseActualIdentity = {
-    id: frozenRc7Release.id ?? null,
-    name: frozenRc7Release.name ?? null,
-    tagName: frozenRc7Release.tag_name ?? null,
-    targetCommitish: frozenRc7Release.target_commitish ?? null,
-    prerelease: frozenRc7Release.prerelease ?? null,
-    draft: frozenRc7Release.draft ?? null,
-    createdAt: frozenRc7Release.created_at ?? null,
-    publishedAt: frozenRc7Release.published_at ?? null,
-  };
-  if (JSON.stringify(frozenRc7ReleaseActualIdentity) !== JSON.stringify(frozenRc7ReleaseExpectedIdentity)) {
-    violations.push({
-      code: "FROZEN_RC7_RELEASE_IDENTITY_MISMATCH",
-      expected: frozenRc7ReleaseExpectedIdentity,
-      actual: frozenRc7ReleaseActualIdentity,
-    });
-  }
-  if (frozenRc7BodyDigest !== FROZEN_RC7_PUBLICATION.bodySha256) {
-    violations.push({
-      code: "FROZEN_RC7_RELEASE_BODY_MISMATCH",
-      expectedSha256: FROZEN_RC7_PUBLICATION.bodySha256,
-      actualSha256: frozenRc7BodyDigest,
-    });
-  }
-
-  const frozenRc7ReleaseAssets = Array.isArray(frozenRc7Release.assets)
-    ? [...frozenRc7Release.assets].sort((left, right) => String(left.name).localeCompare(String(right.name), "en"))
-    : [];
-  const frozenRc7ExpectedAssetNames = FROZEN_RC7_PUBLICATION.assets.map(({ name }) => name);
-  const frozenRc7RemoteAssetNames = frozenRc7ReleaseAssets.map(({ name }) => String(name));
-  if (JSON.stringify(frozenRc7RemoteAssetNames) !== JSON.stringify(frozenRc7ExpectedAssetNames)) {
-    violations.push({
-      code: "FROZEN_RC7_ASSET_SET_MISMATCH",
-      expected: frozenRc7ExpectedAssetNames,
-      actual: frozenRc7RemoteAssetNames,
-    });
-  }
-
-  const frozenRc7Assets = [];
-  const frozenRc7DownloadedBodies = new Map();
-  for (const expectedAsset of FROZEN_RC7_PUBLICATION.assets) {
-    const asset = frozenRc7ReleaseAssets.find(({ name }) => name === expectedAsset.name);
-    const apiDigestMatch = /^sha256:([0-9a-f]{64})$/iu.exec(String(asset?.digest ?? ""));
-    const apiSha256 = apiDigestMatch?.[1]?.toLowerCase() ?? null;
-    const shouldDownload = expectedAsset.name !== `${FROZEN_RC7.tag}.zip`;
-    const observation = {
-      id: asset?.id ?? null,
-      name: expectedAsset.name,
-      apiSize: asset?.size ?? null,
-      expectedSize: expectedAsset.size,
-      apiSha256,
-      expectedSha256: expectedAsset.sha256,
-      createdAt: asset?.created_at ?? null,
-      updatedAt: asset?.updated_at ?? null,
-      downloaded: false,
-      downloadedSize: null,
-      downloadedSha256: null,
-    };
-    frozenRc7Assets.push(observation);
-    const expectedMetadata = {
-      id: expectedAsset.id,
-      name: expectedAsset.name,
-      size: expectedAsset.size,
-      sha256: expectedAsset.sha256,
-      createdAt: expectedAsset.createdAt,
-      updatedAt: expectedAsset.updatedAt,
-    };
-    const actualMetadata = {
-      id: asset?.id ?? null,
-      name: asset?.name ?? null,
-      size: asset?.size ?? null,
-      sha256: apiSha256,
-      createdAt: asset?.created_at ?? null,
-      updatedAt: asset?.updated_at ?? null,
-    };
-    if (JSON.stringify(actualMetadata) !== JSON.stringify(expectedMetadata)) {
-      violations.push({
-        code: "FROZEN_RC7_ASSET_METADATA_MISMATCH",
-        name: expectedAsset.name,
-        expected: expectedMetadata,
-        actual: actualMetadata,
-      });
-    }
-    if (!asset || !shouldDownload) continue;
-    try {
-      const body = await download(asset.browser_download_url);
-      observation.downloaded = true;
-      observation.downloadedSize = body.length;
-      observation.downloadedSha256 = sha256(body);
-      frozenRc7DownloadedBodies.set(expectedAsset.name, body);
-      if (body.length !== expectedAsset.size || observation.downloadedSha256 !== expectedAsset.sha256) {
-        violations.push({
-          code: "FROZEN_RC7_ASSET_CONTENT_MISMATCH",
-          name: expectedAsset.name,
-          expectedSize: expectedAsset.size,
-          downloadedSize: body.length,
-          expectedSha256: expectedAsset.sha256,
-          downloadedSha256: observation.downloadedSha256,
-        });
-      }
-    } catch (error) {
-      violations.push({
-        code: "FROZEN_RC7_ASSET_DOWNLOAD_FAILED",
-        name: expectedAsset.name,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  let frozenRc7ReleaseDigest = null;
-  const frozenRc7ReceiptName = `${FROZEN_RC7.tag}.build-receipt.json`;
-  const frozenRc7ReceiptBody = frozenRc7DownloadedBodies.get(frozenRc7ReceiptName);
-  if (frozenRc7ReceiptBody) {
-    let receipt = null;
-    try {
-      receipt = JSON.parse(frozenRc7ReceiptBody.toString("utf8"));
-    } catch {
-      receipt = null;
-    }
-    frozenRc7ReleaseDigest = receipt?.releaseDigest ?? null;
-    const expectedReceiptIdentity = {
-      schemaVersion: "intranet-release-build-receipt.v1",
-      productId: "intranet-script-core",
-      productVersion: "0.1.0-rc.7",
-      archiveName: `${FROZEN_RC7.tag}.zip`,
-      archiveSha256: FROZEN_RC7_PUBLICATION.assets[1].sha256,
-      releaseDigest: FROZEN_RC7_PUBLICATION.releaseDigest,
-      commit: FROZEN_RC7.commit,
-      tagName: FROZEN_RC7.tag,
-      tagObject: FROZEN_RC7.tagObject,
-      tagTargetCommit: FROZEN_RC7.commit,
-    };
-    const actualReceiptIdentity = {
-      schemaVersion: receipt?.schemaVersion ?? null,
-      productId: receipt?.product?.id ?? null,
-      productVersion: receipt?.product?.version ?? null,
-      archiveName: receipt?.archiveName ?? null,
-      archiveSha256: receipt?.archiveSha256 ?? null,
-      releaseDigest: receipt?.releaseDigest ?? null,
-      commit: receipt?.sourceIdentity?.commit ?? null,
-      tagName: receipt?.sourceIdentity?.tag?.name ?? null,
-      tagObject: receipt?.sourceIdentity?.tag?.objectId ?? null,
-      tagTargetCommit: receipt?.sourceIdentity?.tag?.targetCommit ?? null,
-    };
-    if (JSON.stringify(actualReceiptIdentity) !== JSON.stringify(expectedReceiptIdentity)) {
-      violations.push({
-        code: "FROZEN_RC7_RECEIPT_IDENTITY_MISMATCH",
-        expected: expectedReceiptIdentity,
-        actual: actualReceiptIdentity,
-      });
-    }
-  }
+  const frozenRc4Publication = await verifyFrozenPublication({
+    codePrefix: "FROZEN_RC4",
+    downloadAsset,
+    publication: FROZEN_RC4_PUBLICATION,
+    release: frozenRc4Release,
+    source: FROZEN_RC4,
+    version: "0.1.0-rc.4",
+    violations,
+  });
+  const frozenRc7Publication = await verifyFrozenPublication({
+    codePrefix: "FROZEN_RC7",
+    downloadAsset,
+    publication: FROZEN_RC7_PUBLICATION,
+    release: frozenRc7Release,
+    source: FROZEN_RC7,
+    version: "0.1.0-rc.7",
+    violations,
+  });
+  const frozenRc8Publication = await verifyFrozenPublication({
+    codePrefix: "FROZEN_RC8",
+    downloadAsset,
+    publication: FROZEN_RC8_PUBLICATION,
+    release: frozenRc8Release,
+    source: FROZEN_RC8,
+    version: "0.1.0-rc.8",
+    violations,
+  });
 
   return {
     schemaVersion: 1,
     verifier: "intranet-github-publication",
+    apiOrigin: CANONICAL_GITHUB_API_ORIGIN,
+    repositoryIdentity: EXPECTED_REPOSITORY,
     ok: violations.length === 0,
     repository: {
       name: repositoryName,
@@ -875,8 +1151,12 @@ async function verify() {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FROZEN_RC7.commit,
+      expectedParent: FROZEN_RC8.commit,
       remoteParents: currentParents,
+    },
+    heads: {
+      expected: ["main"],
+      actual: headNames,
     },
     tree: {
       commitTreeSha,
@@ -892,7 +1172,12 @@ async function verify() {
       refCount: tagRefs.length,
       annotated: expectedTagRef?.object?.type === "tag",
       objectSha: expectedTagRef?.object?.sha ?? null,
+      localObjectSha: localTagObject,
       commit: String(tagObject?.object?.sha ?? "").toLowerCase() || null,
+    },
+    releaseTags: {
+      expected: expectedTagNames,
+      actual: releaseTagNames,
     },
     frozenRc4: {
       commit: FROZEN_RC4.commit,
@@ -904,6 +1189,7 @@ async function verify() {
       tagObject: frozenRc4TagRef?.object?.sha ?? null,
       annotated: frozenRc4TagRef?.object?.type === "tag",
       tagCommit: String(frozenRc4TagObject?.object?.sha ?? "").toLowerCase() || null,
+      ...frozenRc4Publication,
     },
     frozenRc5: {
       commit: FROZEN_RC5.commit,
@@ -937,13 +1223,19 @@ async function verify() {
       tagObject: frozenRc7TagRef?.object?.sha ?? null,
       annotated: frozenRc7TagRef?.object?.type === "tag",
       tagCommit: String(frozenRc7TagObject?.object?.sha ?? "").toLowerCase() || null,
-      release: {
-        ...frozenRc7ReleaseActualIdentity,
-        expectedBodySha256: FROZEN_RC7_PUBLICATION.bodySha256,
-        bodySha256: frozenRc7BodyDigest,
-      },
-      releaseDigest: frozenRc7ReleaseDigest,
-      assets: frozenRc7Assets,
+      ...frozenRc7Publication,
+    },
+    frozenRc8: {
+      commit: FROZEN_RC8.commit,
+      remoteCommit: String(frozenRc8CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FROZEN_RC8.tree,
+      remoteTree: String(frozenRc8CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: frozenRc8Parents,
+      tag: FROZEN_RC8.tag,
+      tagObject: frozenRc8TagRef?.object?.sha ?? null,
+      annotated: frozenRc8TagRef?.object?.type === "tag",
+      tagCommit: String(frozenRc8TagObject?.object?.sha ?? "").toLowerCase() || null,
+      ...frozenRc8Publication,
     },
     release: {
       id: release.id,
@@ -966,19 +1258,49 @@ async function verify() {
   };
 }
 
-let report;
-try {
-  report = await verify();
-} catch (error) {
-  report = {
-    schemaVersion: 1,
-    verifier: "intranet-github-publication",
-    ok: false,
-    violations: error instanceof PolicyRejection
-      ? error.violations
-      : [{ code: "VERIFICATION_ERROR", message: error instanceof Error ? error.message : String(error) }],
+async function captureGitHubPublicationEvaluation(argv, fetchImpl) {
+  try {
+    return await verify(argv, fetchImpl);
+  } catch (error) {
+    return {
+      schemaVersion: 1,
+      verifier: "intranet-github-publication",
+      apiOrigin: CANONICAL_GITHUB_API_ORIGIN,
+      repositoryIdentity: EXPECTED_REPOSITORY,
+      ok: false,
+      violations: error instanceof PolicyRejection
+        ? error.violations
+        : [{ code: "VERIFICATION_ERROR", message: error instanceof Error ? error.message : String(error) }],
+    };
+  }
+}
+
+export async function evaluateGitHubPublicationWithInjectedFetch(argv, { fetchImpl } = {}) {
+  const report = await captureGitHubPublicationEvaluation(argv, fetchImpl);
+  return {
+    ...report,
+    verifier: "intranet-github-publication-test-evaluation",
+    verificationMode: "injected-test",
+    publicationVerdict: "NOT_ISSUED",
   };
 }
 
-process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-process.exitCode = report.ok ? 0 : 1;
+async function runProductionGitHubPublicationVerification(argv) {
+  const report = await captureGitHubPublicationEvaluation(argv, globalThis.fetch);
+  return {
+    ...report,
+    verifier: "intranet-github-publication",
+    verificationMode: "canonical-production",
+    publicationVerdict: report.ok ? "PASS" : "FAIL",
+  };
+}
+
+const isProductionCli = Boolean(
+  process.argv[1]
+  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+);
+if (isProductionCli) {
+  const report = await runProductionGitHubPublicationVerification(process.argv.slice(2));
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.exitCode = report.publicationVerdict === "PASS" ? 0 : 1;
+}

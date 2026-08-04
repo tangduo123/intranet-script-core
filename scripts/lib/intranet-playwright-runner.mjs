@@ -184,6 +184,14 @@ export function createIntranetPlaywrightRunner({
         );
       }
 
+      const targetLease = await acquireReviewedTargetLease(resolveTarget, {
+        projectId: runIntent.projectId,
+        runId: runIntent.id,
+        signal,
+      });
+      const targetResolver = targetLease?.resolve || resolveTarget;
+      try {
+
       const runRoot = await createRunRoot(instancePath, runIntent.projectId, runIntent.id);
       const allExecutions = [];
       const allArtifacts = [];
@@ -204,7 +212,7 @@ export function createIntranetPlaywrightRunner({
           targetRef: deepFreeze(structuredClone(selection.profileSnapshot.targetRef)),
           signal,
         });
-        const target = await resolveReviewedTarget(resolveTarget, targetResolutionInput, selection.order);
+        const target = await resolveReviewedTarget(targetResolver, targetResolutionInput, selection.order);
         const materialized = await materializeSelection(selectionRoot, selection);
         const jsonReportPath = path.join(selectionRoot, "playwright-results.json");
         const htmlReportPath = path.join(selectionRoot, "playwright-report");
@@ -246,7 +254,7 @@ export function createIntranetPlaywrightRunner({
           }
         }
 
-        const currentTarget = await resolveReviewedTarget(resolveTarget, targetResolutionInput, selection.order);
+        const currentTarget = await resolveReviewedTarget(targetResolver, targetResolutionInput, selection.order);
         assertReviewedTargetStable(target, currentTarget, selection.order);
         await verifyStageInputManifest(selectionRoot, materialized.stageInputManifest, selection.order);
 
@@ -382,6 +390,9 @@ export function createIntranetPlaywrightRunner({
           invocations,
         },
       };
+      } finally {
+        await releaseReviewedTargetLease(targetLease);
+      }
     },
     async readArtifact(input = {}) {
       if (!isPlainObject(input)) throw new TypeError("readArtifact input must be an object");
@@ -1090,6 +1101,44 @@ async function writeExclusiveFile(target, bytes) {
       throw runnerError("INTRANET_PLAYWRIGHT_PATH_ALREADY_EXISTS", "A managed output path already exists.");
     }
     throw cause;
+  }
+}
+
+async function acquireReviewedTargetLease(resolveTarget, input) {
+  if (typeof resolveTarget.acquireLease !== "function") return null;
+  let lease;
+  try {
+    lease = await resolveTarget.acquireLease(Object.freeze({ ...input }));
+  } catch (cause) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_TARGET_LEASE_FAILED",
+      "The reviewed runtime target lease could not be acquired.",
+      { cause },
+    );
+  }
+  if (
+    !isPlainObject(lease)
+    || typeof lease.resolve !== "function"
+    || typeof lease.release !== "function"
+  ) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_TARGET_LEASE_INVALID",
+      "The reviewed runtime target lease is invalid.",
+    );
+  }
+  return lease;
+}
+
+async function releaseReviewedTargetLease(lease) {
+  if (!lease) return;
+  try {
+    await lease.release();
+  } catch (cause) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_TARGET_LEASE_RELEASE_FAILED",
+      "The reviewed runtime target lease could not be released safely.",
+      { cause },
+    );
   }
 }
 

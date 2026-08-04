@@ -1,3 +1,66 @@
+# intranet-script-core 0.1.0-rc.9
+
+`0.1.0-rc.9` freezes the validated post-rc.8 remediation as a distinct,
+product-only release identity. The core remains limited to automation script
+generation and its deterministic lifecycle for an external OpenCode host
+validated by the shipped capability contract.
+
+Highlights:
+
+- Native OpenCode discovery now admits the standard two-package hard-link
+  topology only after both package manifests, directory topology, file identity,
+  and stability checks pass. Third links, external peers, redirected package
+  directories, and version drift still fail closed.
+- Native executable SHA-256 uses bounded, chunked, two-pass reads while checking
+  the same file identity and hard-link topology before, during, and after hashing.
+- The workbench derives Generation-capable projects from the loaded sealed
+  profiles, preserves existing project assets, and requires an explicit user
+  project switch instead of presenting a fixed placeholder as production truth.
+- A `neutral-loopback` SUT URL can be updated for the current model-off service
+  session. The change invalidates an earlier Generation preflight;
+  `reviewed-intranet` still requires deployment review and resealing.
+- Dataset editing now provides a type-preserving form by default while retaining
+  advanced JSON. Version preconditions protect saves, and a save never silently
+  rebinds an AutomationTask.
+- Customer documentation defines the cross-process HMAC and environment-reference
+  boundary, authoritative model-endpoint discovery, exact receipt digest semantics,
+  and a real rc.8-to-rc.9 upgrade and exact-digest rollback path.
+
+Download exactly these three custom assets from the matching prerelease:
+
+- `intranet-script-core-0.1.0-rc.9.zip`
+- `intranet-script-core-0.1.0-rc.9.zip.sha256`
+- `intranet-script-core-0.1.0-rc.9.build-receipt.json`
+
+Customers upgrading from rc.8 must preserve the exact rc.8 release digest,
+backup, Generation profile, HMAC key, and every declared environment reference.
+Install rc.9 into the same managed install root, create fresh rc.9 init/seal
+output roots, and use only an exact verified digest for rollback. The full
+sequence is in
+[rc.8 to rc.9 upgrade](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc9-升级).
+
+Real OpenCode/provider/model interoperability, external SUTs, external ticketing
+systems, OS canary, and target deployment were not run for this candidate.
+rc.8 remains immutable: commit
+`d9f0fecc5244d8738b773212f953f1a0992a6938`, tree
+`08cf2a38b6b8480a4caeec8a74c423fdb4eeedbf`, annotated tag object
+`d77cc75cf51f6e479430df7ea0b9caebefa85736`, and release digest
+`b2f0945f883b96ffeb658cb9b13006997523b9e7974cd5a0384d5c003e7b880d`.
+
+## Artifact identity and upgrade impact
+
+- `releaseDigest` 是对最终 payload 中每个条目的规范路径、SHA-256 与字节 size 列表计算的内容身份（其中也包含 payload manifest 条目）。
+- `releaseDigest` 用于内容寻址安装目录、current pointer 与精确 digest rollback；它不同于压缩 ZIP 字节的 `archiveSha256`。
+- `purityDigest` 是产品 purity 策略通过后，对规范化 purity receipt（纯度回执）计算的摘要；它证明受审角色、来源身份、内容闭包与 vendor exception 元数据共同通过策略，不是产品版本号。
+- source 源码、config 配置或 docs 文档 closure 闭包发生改变时，purity receipt 的 payload closure 会变化，因此 `purityDigest` 也必须变化。
+- rc.8 与 rc.9 的 source/config/docs closure 不同，所以两者的 `purityDigest` 不同；这是预期的升级影响，不能把旧值继续标为当前版本。
+
+匹配资产名的 `.build-receipt.json` 是下载侧同时读取 `releaseDigest`、`purityDigest` 与
+`archiveSha256` 的权威位置；核验后运行 `install` 或 `verify` 会输出 `RELEASE_DIGEST`，可与
+receipt 交叉检查。解包后的 `release/payload-manifest.json` 绑定 `purityDigest`，安装根的
+current pointer 也携带这项绑定。生产源码不跟踪已发布 receipt，因此这里不复制或猜测当前
+rc.9 的 64 位摘要；必须从已核验的匹配 receipt/manifest 读取，不能从版本名推断。
+
 # intranet-script-core 0.1.0-rc.8
 
 `0.1.0-rc.8` replaces exact version admission with an explicit

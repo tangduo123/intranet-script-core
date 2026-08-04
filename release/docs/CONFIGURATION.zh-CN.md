@@ -54,6 +54,18 @@ endpoint host、OpenCode auth content 等引用名。示例已列出随示例 se
 实际值只由受控进程环境在使用时解析。receipt 只记录配置 schema、内容 digest 与
 release digest，不记录或回显解析后的值。
 
+## 进程与 secret 注入边界
+
+OpenCode CLI、自动化工具和生命周期命令可能是不同进程。PowerShell `$env:` 赋值只影响
+当前进程及其随后创建的子进程，不会跨独立调用自然持久化。手工首次配置必须从 HMAC key
+生成一直到 seal、verify、configure、start 都使用同一个 PowerShell 进程。自动化只能选择
+同一个 wrapper 进程，或让组织 secret manager 在每个新进程前重新注入同一组 HMAC、
+OpenCode auth 与 target/endpoint 引用。
+
+不得把实际 key/token/URL 以明文写入临时文件来桥接进程。本产品当前不提供 DPAPI、
+Credential Manager 或其它 Windows secret-store 适配器；组织可以在产品边界外使用自己的
+secret manager，但必须保持相同引用值并遵守不回显合同。
+
 ## 非交互配置
 
 普通首次流程使用 `generation-init` 返回的 `RUNTIME_CONFIG_PATH`，不复制示例后猜测 profile

@@ -40,7 +40,7 @@
           <h2 id="introTitle" data-i18n="introTitle">审阅、冻结，再确定性运行</h2>
           <p data-i18n="introBody">批准脚本后，按明确顺序冻结任务、配置与数据；只有核对预览并确认后才会运行。</p>
         </div>
-        <p class="scope-note" data-i18n="scopeNote">仅限本机 project-local · 操作人 local-operator</p>
+        <p id="scopeNote" class="scope-note">仅限本机 project-local · 操作人 local-operator</p>
       </section>
 
       <section class="workflow-board" aria-labelledby="workflowTitle">
@@ -121,17 +121,53 @@
         </div>
         <div class="data-grid">
           <form id="datasetForm" class="dataset-form">
+            <div class="dataset-editor-toolbar">
+              <div class="dataset-mode-switch" role="group" aria-label="数据编辑模式 / Data editing mode">
+                <button id="datasetFormMode" class="mode-button" type="button" aria-pressed="true" data-i18n="datasetFormMode">表单模式</button>
+                <button id="datasetJsonMode" class="mode-button" type="button" aria-pressed="false" data-i18n="datasetJsonMode">高级 JSON</button>
+              </div>
+              <button id="newDataset" class="select-button" type="button" data-dataset-mutation data-i18n="newDataset">新建</button>
+            </div>
             <div class="field-group">
               <label for="datasetName" data-i18n="datasetNameLabel">数据集名称</label>
               <input id="datasetName" name="name" type="text" autocomplete="off" required maxlength="80" />
             </div>
-            <div class="field-group">
+            <div id="datasetFormEditor" class="record-ledger">
+              <div class="record-ledger-head">
+                <div id="datasetRecordTabs" class="record-tabs" aria-label="数据记录 / Data records"></div>
+                <div class="record-actions">
+                  <button id="addDatasetRecord" class="ledger-button" type="button" data-dataset-mutation data-i18n="addDatasetRecord">+新增记录</button>
+                  <button id="duplicateDatasetRecord" class="ledger-button" type="button" data-dataset-mutation data-i18n="duplicateDatasetRecord">复制</button>
+                  <button id="deleteDatasetRecord" class="ledger-button is-danger" type="button" data-dataset-mutation data-i18n="deleteDatasetRecord">删除</button>
+                </div>
+              </div>
+              <div class="record-identity-grid">
+                <div class="field-group">
+                  <label for="datasetRecordName" data-i18n="datasetRecordNameLabel">记录名称</label>
+                  <input id="datasetRecordName" type="text" autocomplete="off" maxlength="120" data-dataset-mutation />
+                </div>
+                <label class="record-enabled" for="datasetRecordEnabled">
+                  <input id="datasetRecordEnabled" type="checkbox" data-dataset-mutation />
+                  <span data-i18n="datasetRecordEnabled">启用这条记录</span>
+                </label>
+              </div>
+              <div class="field-ledger-heading" aria-hidden="true">
+                <span data-i18n="datasetFieldName">字段名</span>
+                <span data-i18n="datasetFieldType">类型</span>
+                <span data-i18n="datasetFieldValue">值</span>
+                <span></span>
+              </div>
+              <div id="datasetFieldRows" class="dataset-field-rows"></div>
+              <button id="addDatasetField" class="ledger-button add-field-button" type="button" data-dataset-mutation data-i18n="addDatasetField">+添加字段</button>
+            </div>
+            <div id="datasetJsonEditor" class="field-group" hidden>
               <label for="datasetJson" data-i18n="datasetJsonLabel">JSON 数据</label>
               <textarea id="datasetJson" name="jsonText" rows="14" required spellcheck="false" aria-describedby="datasetJsonHint"></textarea>
               <span id="datasetJsonHint" class="field-hint" data-i18n="datasetJsonHint">records 中每条记录可用 enabled: false 暂停；嵌套字段和原始类型会被保留。</span>
             </div>
+            <p id="datasetDraftStatus" class="dirty-note" role="status" hidden data-i18n="datasetDraftUnsaved">有未保存的数据更改。</p>
             <p id="datasetFormError" class="inline-error" role="alert" hidden></p>
-            <button class="primary-button" type="submit" data-mutation-control data-i18n="saveJson">保存 JSON</button>
+            <button class="primary-button dataset-save-button" type="submit" data-mutation-control data-dataset-mutation data-i18n="saveDataset">保存数据集</button>
           </form>
           <div id="datasetList" class="dataset-list" aria-live="polite" aria-busy="true">
             <p class="empty-copy" data-i18n="loadingDatasets">正在读取 JSON 数据…</p>
@@ -367,11 +403,31 @@
           <p class="section-code" data-i18n="codeBoundary">本机边界</p>
           <h2 id="settingsTitle" data-i18n="settingsTitle">本机边界</h2>
         </div>
-        <dl>
-          <div><dt data-i18n="projectLabel">项目</dt><dd>project-local</dd></div>
-          <div><dt data-i18n="operatorLabel">操作人</dt><dd>local-operator</dd></div>
-          <div><dt data-i18n="networkLabel">网络</dt><dd data-i18n="loopbackOnly">仅 Windows loopback</dd></div>
-        </dl>
+        <div class="local-settings-content">
+          <div class="local-control-grid">
+            <div class="field-group">
+              <label for="projectSelector" data-i18n="projectSelectorLabel">当前项目</label>
+              <select id="projectSelector" aria-describedby="projectSelectorHint">
+                <option value="project-local">project-local</option>
+              </select>
+              <span id="projectSelectorHint" class="field-hint" data-i18n="projectSelectorHint">保留当前数据项目；已封存 Generation profile 项目会列出，需由你明确选择。</span>
+            </div>
+            <form id="generationTargetForm" class="target-settings-form">
+              <div class="field-group">
+                <label for="sutBaseUrl" data-i18n="sutBaseUrlLabel">被测系统 URL</label>
+                <input id="sutBaseUrl" name="baseUrl" type="url" autocomplete="url" spellcheck="false" aria-describedby="sutBaseUrlHint" />
+                <span id="sutBaseUrlHint" class="field-hint" data-i18n="sutBaseUrlUnavailable">服务尚未开放可编辑的 target。</span>
+              </div>
+              <button id="saveGenerationTarget" class="secondary-button" type="submit" data-mutation-control disabled data-i18n="saveGenerationTarget">应用被测系统 URL</button>
+              <p id="generationTargetError" class="inline-error" role="alert" hidden></p>
+            </form>
+          </div>
+          <dl>
+            <div><dt data-i18n="operatorLabel">操作人</dt><dd>local-operator</dd></div>
+            <div><dt data-i18n="networkLabel">控制服务网络</dt><dd data-i18n="loopbackOnly">仅 Windows loopback</dd></div>
+            <div><dt data-i18n="targetPersistenceLabel">Target 生效范围</dt><dd id="targetPersistence">—</dd></div>
+          </dl>
+        </div>
       </section>
     </main>
 

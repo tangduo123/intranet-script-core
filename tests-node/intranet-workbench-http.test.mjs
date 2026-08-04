@@ -202,6 +202,75 @@ test("HTTP Generation readiness returns actionable compatibility without profile
   assert.equal(serialized.includes("stdout"), false);
 });
 
+test("HTTP updates an editable neutral-loopback Generation target with an idempotent command", async (t) => {
+  let baseUrl = "http://127.0.0.1:4173";
+  const targetConfiguration = () => ({
+    targetClass: "neutral-loopback",
+    editable: true,
+    persistence: "service-session",
+    baseUrl,
+  });
+  const harness = await createHarness(t, {
+    workbenchOptions: {
+      generationProfiles: [{
+        id: "PROFILE-000001",
+        projectId: "project-local",
+        version: 1,
+        digest: "a".repeat(64),
+        reviewStatus: "approved",
+        targetRef: { kind: "neutral-target", id: "TARGET-000001" },
+        secretRefs: [],
+      }],
+      scriptDevelopment: {
+        async doctor() { return { ready: false, blockers: ["GENERATION_DOCTOR_NOT_RUN"] }; },
+        async getTargetConfiguration() { return targetConfiguration(); },
+        async configureTarget(input) {
+          baseUrl = input.baseUrl;
+          return targetConfiguration();
+        },
+        async develop() { throw new Error("not exercised"); },
+        async validate() { throw new Error("not exercised"); },
+      },
+    },
+  });
+  const headers = { ...projectHeaders, "Idempotency-Key": "generation-target-update-0001" };
+  const response = await requestJson(harness.url, "/api/intranet/generation/target", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ baseUrl: "http://localhost:4319/app" }),
+  });
+  const replay = await requestJson(harness.url, "/api/intranet/generation/target", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ baseUrl: "http://localhost:4319/app" }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.targetConfiguration.baseUrl, "http://localhost:4319/app");
+  assert.deepEqual(replay.body, response.body);
+});
+
+test("HTTP rejects a non-string Generation target before calling the workbench", async (t) => {
+  let configureCalls = 0;
+  const harness = await createHarness(t, {
+    workbench: {
+      async configureGenerationTarget() {
+        configureCalls += 1;
+        return { ok: true };
+      },
+    },
+  });
+
+  const response = await requestJson(harness.url, "/api/intranet/generation/target", {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-target-number-input-0001" },
+    body: JSON.stringify({ baseUrl: 4319 }),
+  });
+
+  assert.deepEqual([response.status, response.body.code], [400, "GENERATION_TARGET_INPUT_INVALID"]);
+  assert.equal(configureCalls, 0);
+});
+
 test("HTTP errors enforce actor and project isolation with stable codes", async (t) => {
   const harness = await createHarness(t);
   const idempotencyHeaders = { ...projectHeaders, "Idempotency-Key": "stable-error-create-0001" };

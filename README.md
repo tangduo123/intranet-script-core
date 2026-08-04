@@ -16,13 +16,18 @@ OpenCode provenance and provider/model discovery without a model call, guided
 Generation onboarding, local sealing, start, and the exact point where the
 customer may choose to hand off to the first real Generation preflight.
 
+Already running rc.8? Follow the packaged [rc.8 to rc.9 upgrade
+path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc9-升级); it preserves the old
+content digest for rollback and recreates, rather than silently reusing, the
+release-bound Generation profile.
+
 ## Install the prerelease
 
 Download exactly these three custom assets from the matching GitHub prerelease:
 
-- `intranet-script-core-0.1.0-rc.8.zip`
-- `intranet-script-core-0.1.0-rc.8.zip.sha256`
-- `intranet-script-core-0.1.0-rc.8.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.9.zip`
+- `intranet-script-core-0.1.0-rc.9.zip.sha256`
+- `intranet-script-core-0.1.0-rc.9.build-receipt.json`
 
 Do not install from GitHub's automatic source archives. Verify the checksum and
 receipt, extract the ZIP to a fresh directory, then follow the ordered customer
@@ -62,8 +67,8 @@ configuration uses `INTRANET_TARGET_BASE_URL`, with
 This repository contains the complete product source, tests, release builder,
 legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
 history is the frozen product-only rc.4 root, the retained failed rc.5 and rc.6
-audit commits, the immutable rc.7 customer-self-service release, and one
-product-only rc.8 capability/profile remediation commit.
+audit commits, the immutable rc.7 customer-self-service release, the immutable
+rc.8 capability/profile release, and one product-only rc.9 remediation commit.
 
 ```powershell
 npm test

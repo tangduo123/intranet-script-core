@@ -54,6 +54,12 @@ export async function createIntranetProductionWorkbench({
   if (!runtime || typeof runtime !== "object") {
     throw new TypeError("runtimeFactory must return a runtime configuration");
   }
+  const sessionSensitiveValues = [];
+  appendRuntimeSensitiveValues(sessionSensitiveValues, runtime.resolvedSensitiveValues);
+  const scriptDevelopment = bindRuntimeScriptDevelopment({
+    runtime,
+    sessionSensitiveValues,
+  });
   if (typeof runnerFactory !== "function") {
     throw new TypeError("runnerFactory must be a function");
   }
@@ -69,14 +75,49 @@ export async function createIntranetProductionWorkbench({
   const workbench = createIntranetWorkbench({
     workspaceRoot: resolvedInstanceRoot,
     env,
-    scriptDevelopment: runtime.scriptDevelopment,
+    scriptDevelopment,
     playwrightRunner,
     runAuthorization: runtime.runAuthorization,
     generationProfiles: runtime.generationProfiles ?? [],
-    sensitiveValues: runtime.resolvedSensitiveValues ?? [],
+    sensitiveValues: sessionSensitiveValues,
   });
   await workbench.reconcileInterruptedRuns();
   return workbench;
+}
+
+function bindRuntimeScriptDevelopment({ runtime, sessionSensitiveValues }) {
+  const source = runtime.scriptDevelopment;
+  if (!source || typeof source !== "object" || typeof source.configureTarget !== "function") {
+    return source;
+  }
+  const bound = {};
+  for (const name of ["doctor", "preflight", "getTargetConfiguration", "develop", "validate"]) {
+    if (typeof source[name] === "function") bound[name] = source[name].bind(source);
+  }
+  return Object.freeze({
+    ...bound,
+    async configureTarget(input) {
+      try {
+        return await source.configureTarget.call(source, input);
+      } finally {
+        appendRuntimeSensitiveValues(sessionSensitiveValues, runtime.resolvedSensitiveValues);
+      }
+    },
+  });
+}
+
+function appendRuntimeSensitiveValues(sessionValues, runtimeValues) {
+  const known = new Set(sessionValues);
+  for (const entry of Array.isArray(runtimeValues) ? runtimeValues : []) {
+    const value = entry && typeof entry === "object" && !Array.isArray(entry)
+      ? entry.value
+      : entry;
+    if (value === undefined || value === null) continue;
+    const normalized = String(value);
+    if (!normalized || known.has(normalized)) continue;
+    known.add(normalized);
+    sessionValues.push(normalized);
+  }
 }
 
 function configurationError(code, message) {

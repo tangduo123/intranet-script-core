@@ -673,8 +673,202 @@ test("Run UI 在验收视口和 200% 等效重排下无横向溢出，并支持�
   }
 });
 
+test("运行预览在途时项目切换 fail closed，完成后安全切换清空旧运行状态", async () => {
+  let releasePreview = () => {};
+  const previewGate = new Promise((resolve) => { releasePreview = resolve; });
+  const fixture = makeRunFixture();
+  fixture.previewHandler = async () => {
+    await previewGate;
+    return fixture.preview;
+  };
+  fixture.runHistoryHandler = (request) => ({
+    ok: true,
+    runs: request.headers["x-aiautotest-project"] === "project-local" ? [fixture.createdRun] : [],
+    recovery: { source: "current", stale: false },
+  });
+  fixture.doctorHandler = (request) => {
+    const requestedProjectId = String(request.headers["x-aiautotest-project"] || "project-local");
+    return {
+      ok: true,
+      ready: false,
+      blockers: [],
+      profiles: [],
+      projectBinding: {
+        requestedProjectId,
+        availableProjectIds: ["project-local", "project-next"],
+        matched: true,
+        recommendedProjectId: requestedProjectId,
+      },
+    };
+  };
+  const app = await startRunWorkbench(fixture);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(app.url);
+    const selector = page.getByRole("combobox", { name: "当前项目" });
+    await page.locator('#projectSelector option[value="project-next"]').waitFor({ state: "attached" });
+    await page.locator('[data-run-task-id="AUT-000001"] input[type="checkbox"]').check();
+    await page.getByRole("button", { name: "预览冻结清单" }).click();
+    await waitUntil(() => app.previewRequests.length === 1);
+
+    assert.equal(await selector.isDisabled(), true);
+    await selector.selectOption("project-next", { force: true });
+    assert.equal(await selector.inputValue(), "project-local");
+    assert.equal(app.doctorRequests.some((request) => request.headers["x-aiautotest-project"] === "project-next"), false);
+
+    releasePreview();
+    await page.getByText("冻结预览摘要", { exact: true }).waitFor();
+    await page.locator("#runDetailContent").waitFor({ state: "visible" });
+    await selector.selectOption("project-next");
+    await waitUntil(() => app.doctorRequests.some((request) => request.headers["x-aiautotest-project"] === "project-next"));
+    await page.getByText("还没有运行记录。", { exact: true }).waitFor();
+
+    assert.equal(await selector.inputValue(), "project-next");
+    assert.equal(await page.locator("#runPreviewPanel").isHidden(), true);
+    assert.equal(await page.locator("#runConfirmation").isChecked(), false);
+    assert.equal(await page.locator("#runError").isHidden(), true);
+    assert.equal(await page.locator("#runDetailContent").isHidden(), true);
+    assert.equal(await page.locator("#cancelRun").isHidden(), true);
+    assert.equal(await page.locator("#runHistoryList > li").count(), 0);
+    await page.getByText("已选 0 / 2", { exact: true }).waitFor();
+  } finally {
+    releasePreview();
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("active Run 与迟到取消响应期间项目切换 fail closed，终态后才允许切换", async () => {
+  let releaseCreate = () => {};
+  let releaseCancel = () => {};
+  const createGate = new Promise((resolve) => { releaseCreate = resolve; });
+  const cancelGate = new Promise((resolve) => { releaseCancel = resolve; });
+  const fixture = makeRunningRunFixture();
+  fixture.createRunHandler = async () => {
+    await createGate;
+    return fixture.createdRun;
+  };
+  fixture.cancelRunHandler = async () => {
+    await cancelGate;
+    return fixture.cancelledRun;
+  };
+  fixture.doctorHandler = (request) => {
+    const requestedProjectId = String(request.headers["x-aiautotest-project"] || "project-local");
+    return {
+      ok: true,
+      ready: false,
+      blockers: [],
+      profiles: [],
+      projectBinding: {
+        requestedProjectId,
+        availableProjectIds: ["project-local", "project-next"],
+        matched: true,
+        recommendedProjectId: requestedProjectId,
+      },
+    };
+  };
+  const app = await startRunWorkbench(fixture);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(app.url);
+    const selector = page.getByRole("combobox", { name: "当前项目" });
+    await page.locator('#projectSelector option[value="project-next"]').waitFor({ state: "attached" });
+    await page.locator('[data-run-task-id="AUT-000001"] input[type="checkbox"]').check();
+    await page.getByRole("button", { name: "预览冻结清单" }).click();
+    await page.getByRole("checkbox", { name: "我已核对顺序、冻结版本、摘要与阻断项。" }).check();
+    await page.getByRole("button", { name: "确认并运行" }).click();
+    await waitUntil(() => app.runRequests.length === 1);
+
+    assert.equal(await selector.isDisabled(), true);
+    await selector.selectOption("project-next", { force: true });
+    assert.equal(await selector.inputValue(), "project-local");
+    releaseCreate();
+    await page.locator('#runResultStatus[data-status="running"]').waitFor();
+
+    assert.equal(await selector.isDisabled(), true);
+    await selector.selectOption("project-next", { force: true });
+    assert.equal(await selector.inputValue(), "project-local");
+    await page.getByRole("button", { name: "取消运行" }).click();
+    await waitUntil(() => app.cancelRequests.length === 1);
+    assert.equal(await selector.isDisabled(), true);
+    await selector.selectOption("project-next", { force: true });
+    assert.equal(await selector.inputValue(), "project-local");
+    assert.equal(app.doctorRequests.some((request) => request.headers["x-aiautotest-project"] === "project-next"), false);
+
+    releaseCancel();
+    await page.locator('#runResultStatus[data-status="interrupted"]').waitFor();
+    assert.equal(await selector.isEnabled(), true);
+    await selector.selectOption("project-next");
+    await waitUntil(() => app.doctorRequests.some((request) => request.headers["x-aiautotest-project"] === "project-next"));
+    assert.equal(await page.locator("#runDetailContent").isHidden(), true);
+    assert.equal(await page.locator("#cancelRun").isHidden(), true);
+  } finally {
+    releaseCreate();
+    releaseCancel();
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("刷新后从 history 发现的 active Run 锁定项目但不授予本标签取消权", async () => {
+  const fixture = makeRunningRunFixture();
+  let historyRun = fixture.createdRun;
+  fixture.detailRun = fixture.createdRun;
+  fixture.runHistoryHandler = () => ({
+    ok: true,
+    runs: [historyRun],
+    recovery: { source: "current", stale: false },
+  });
+  fixture.doctorHandler = (request) => {
+    const requestedProjectId = String(request.headers["x-aiautotest-project"] || "project-local");
+    return {
+      ok: true,
+      ready: false,
+      blockers: [],
+      profiles: [],
+      projectBinding: {
+        requestedProjectId,
+        availableProjectIds: ["project-local", "project-next"],
+        matched: true,
+        recommendedProjectId: requestedProjectId,
+      },
+    };
+  };
+  const app = await startRunWorkbench(fixture);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(app.url);
+    const selector = page.getByRole("combobox", { name: "当前项目" });
+    await page.locator('#runResultStatus[data-status="running"]').waitFor();
+
+    assert.equal(await selector.isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "取消运行" }).count(), 0, "history discovery does not grant cancellation ownership");
+    await selector.selectOption("project-next", { force: true });
+    assert.equal(await selector.inputValue(), "project-local");
+
+    historyRun = fixture.cancelledRun;
+    fixture.detailRun = fixture.cancelledRun;
+    await page.getByRole("button", { name: "刷新历史" }).click();
+    await page.locator('#runHistoryList [data-status="interrupted"]').waitFor();
+    assert.equal(await selector.isEnabled(), true);
+    await selector.selectOption("project-next");
+    await waitUntil(() => app.doctorRequests.some((request) => request.headers["x-aiautotest-project"] === "project-next"));
+    assert.equal(await selector.inputValue(), "project-next");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
 async function startRunWorkbench(fixture) {
   const requests = [];
+  const doctorRequests = [];
   const previewRequests = [];
   const runRequests = [];
   const cancelRequests = [];
@@ -705,7 +899,22 @@ async function startRunWorkbench(fixture) {
       return json(response, { ok: true, datasets: [], recovery: { source: "current", stale: false } });
     }
     if (request.method === "GET" && url.pathname === "/api/intranet/generation/doctor") {
-      return json(response, { ok: true, ready: false, blockers: [], profiles: [] });
+      const requestedProjectId = String(request.headers["x-aiautotest-project"] || "project-local");
+      doctorRequests.push(observed);
+      const custom = await fixture.doctorHandler?.(observed, doctorRequests.length);
+      if (custom) return json(response, custom.payload ?? custom, custom.status || 200);
+      return json(response, {
+        ok: true,
+        ready: false,
+        blockers: [],
+        profiles: [],
+        projectBinding: {
+          requestedProjectId,
+          availableProjectIds: [requestedProjectId],
+          matched: true,
+          recommendedProjectId: requestedProjectId,
+        },
+      });
     }
     const scriptMatch = url.pathname.match(/^\/api\/intranet\/tasks\/([^/]+)\/script-versions$/);
     if (request.method === "GET" && scriptMatch) {
@@ -806,6 +1015,7 @@ async function startRunWorkbench(fixture) {
   assert.ok(address && typeof address === "object");
   return {
     requests,
+    doctorRequests,
     previewRequests,
     runRequests,
     cancelRequests,
@@ -1164,6 +1374,15 @@ function bytes(response, payload, contentType, status = 200) {
 
 function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitUntil(predicate, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await delay(10);
+  }
+  assert.fail("Timed out waiting for test condition.");
 }
 
 async function waitForCondition(predicate, timeoutMs = 3_000) {

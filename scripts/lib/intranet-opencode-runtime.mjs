@@ -112,12 +112,16 @@ const DOCTOR_TTL_MS = 5 * 60 * 1000;
 const ORPHAN_STAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const STAGE_OWNER_FILE = ".aiautotest-stage-owner.json";
 const STAGE_RUNTIME_DIRECTORY = ".aiautotest-runtime";
+const STAGE_EXECUTION_DIRECTORY = ".aiautotest-execution";
+const STAGE_EXECUTION_MANIFEST = "identity.json";
 const MCP_OUTPUT_DIRECTORY = ".playwright-mcp";
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
+  [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
   [MCP_OUTPUT_DIRECTORY]: 8 * 1024 * 1024,
 });
 const SESSION_ID_PATTERN = /^ses_[a-zA-Z0-9_-]{8,155}$/;
+const SAFE_PACKAGE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 const PLACEHOLDER_VALUES = new Set([
@@ -225,7 +229,7 @@ export async function createInstalledOpenCodeRuntime({
       throw blocker("GENERATION_OPENCODE_ASSETS_UNSUPPORTED");
     }
 
-    const target = await bindReviewedTarget({
+    let target = await bindReviewedTarget({
       assets,
       workspaceRoot: resolvedWorkspaceRoot,
       profileRoot: path.dirname(profilePath),
@@ -234,9 +238,10 @@ export async function createInstalledOpenCodeRuntime({
       sealVerification,
       supported,
     });
+    let targetGeneration = 1;
     resolveExecutionTarget = createExecutionTargetResolver({
       generationProfile: profile.generationProfile,
-      target,
+      getTarget: () => target,
     });
     const tooling = await bindTooling({
       workspaceRoot: resolvedWorkspaceRoot,
@@ -293,6 +298,18 @@ export async function createInstalledOpenCodeRuntime({
     let activeDoctor = null;
     let doctorLease = null;
     let preflightInFlight = null;
+    let runtimeOperationTail = Promise.resolve();
+    const withRuntimeOperation = (operation) => {
+      const queued = runtimeOperationTail.then(operation);
+      runtimeOperationTail = queued.catch(() => undefined);
+      return queued;
+    };
+    installExecutionTargetLease({
+      generationProfile: profile.generationProfile,
+      getTarget: () => target,
+      resolver: resolveExecutionTarget,
+      withRuntimeOperation,
+    });
     let diagnosis = Object.freeze({
       ok: true,
       ready: false,
@@ -300,6 +317,7 @@ export async function createInstalledOpenCodeRuntime({
       combination: clone(combination),
       supportedCombination: clone(supportedCombination),
       doctorReceipt: null,
+      targetConfiguration: publicTargetConfiguration(profile, target),
       compatibility: compatibilityFor({ status: "revalidation-required" }),
     });
     const currentDiagnosis = () => doctorLease
@@ -307,6 +325,8 @@ export async function createInstalledOpenCodeRuntime({
       : clone(diagnosis);
 
     const performExplicitPreflight = async () => {
+      const preflightTarget = target;
+      const preflightTargetGeneration = targetGeneration;
       await assertRuntimeGenerationSeal({
         workspaceRoot: resolvedWorkspaceRoot,
         releaseDigest,
@@ -314,7 +334,7 @@ export async function createInstalledOpenCodeRuntime({
         env,
         expected: sealVerification,
       });
-      await assertTargetIdentity(target);
+      await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
       const doctor = await runDoctor({
         assets,
@@ -325,7 +345,7 @@ export async function createInstalledOpenCodeRuntime({
         runProcess,
         stagingRoot,
         supported,
-        target,
+        target: preflightTarget,
         tooling,
       });
       await assertRuntimeGenerationSeal({
@@ -335,7 +355,7 @@ export async function createInstalledOpenCodeRuntime({
         env,
         expected: sealVerification,
       });
-      await assertTargetIdentity(target);
+      await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
       const nextDoctorLease = createDoctorLease(now);
       const doctorPayload = {
@@ -351,11 +371,17 @@ export async function createInstalledOpenCodeRuntime({
         attestationPayloadDigest: sealVerification.attestationPayloadDigest,
         generationProfileDigest: profile.generationProfile.digest,
         targetBindingDigest: profile.targetBinding.digest,
-        seedDigest: target.seed.sha256,
-        seedBundleDigest: target.seedBundle.digest,
-        ...(target.capabilityBinding ? {
-          capabilityBinding: clone(target.capabilityBinding),
-          capabilityBindingDigest: digest(target.capabilityBinding),
+        targetGeneration: preflightTargetGeneration,
+        targetSnapshotDigest: digestTargetSnapshot({
+          profile,
+          target: preflightTarget,
+          targetGeneration: preflightTargetGeneration,
+        }),
+        seedDigest: preflightTarget.seed.sha256,
+        seedBundleDigest: preflightTarget.seedBundle.digest,
+        ...(preflightTarget.capabilityBinding ? {
+          capabilityBinding: clone(preflightTarget.capabilityBinding),
+          capabilityBindingDigest: digest(preflightTarget.capabilityBinding),
         } : {}),
         cliIdentityDigest: tooling.cli.identityDigest,
         nodeIdentityDigest: tooling.node.identityDigest,
@@ -397,6 +423,7 @@ export async function createInstalledOpenCodeRuntime({
         combination: clone(combination),
         supportedCombination: clone(supportedCombination),
         doctorReceipt: clone(doctorReceipt),
+        targetConfiguration: publicTargetConfiguration(profile, preflightTarget),
         compatibility: compatibilityFor({
           status: "compatible",
           observedVersion: doctor.openCodeVersion,
@@ -432,12 +459,15 @@ export async function createInstalledOpenCodeRuntime({
       async run(request) {
         validateGenerationRequestBinding(request, profile.generationProfile);
         if (!activeDoctor || !doctorLease) throw configurationBlocked(["GENERATION_DOCTOR_NOT_RUN"]);
-        assertDoctorLeaseFresh({ doctorLease, now });
-        await assertTargetIdentity(target);
+        const generationDoctor = activeDoctor;
+        const generationDoctorLease = doctorLease;
+        const generationTarget = target;
+        assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
+        await assertTargetIdentity(generationTarget);
         await assertToolingIdentity(tooling);
         const taskId = String(request.frozenInput.task.id);
         const paths = {
-          seed: target.seed.path,
+          seed: generationTarget.seed.path,
           plan: `plans/${taskId}.plan.md`,
           spec: `tests/generated/${taskId}.spec.ts`,
         };
@@ -456,13 +486,14 @@ export async function createInstalledOpenCodeRuntime({
           env,
           model: profile.model,
           stagingRoot,
-          target,
+          target: generationTarget,
           tooling,
           prefix: "generation-",
           datasetFixture: createDatasetFixture(request),
           mutablePaths: [paths.plan, paths.spec, "test-results/.last-run.json"],
           requiredMutablePaths: [paths.plan, paths.spec, "test-results/.last-run.json"],
         });
+        const stageRunProcess = createStageProcessRunner({ runProcess, stage, tooling });
         const sessions = {
           parent: null,
           children: [],
@@ -475,7 +506,7 @@ export async function createInstalledOpenCodeRuntime({
           let result;
           try {
             sessions.runStarted = true;
-            result = await runProcess({
+            result = await stageRunProcess({
               command: tooling.cli.commandPath,
               args: [
                 "--pure",
@@ -507,9 +538,9 @@ export async function createInstalledOpenCodeRuntime({
           }
           collectSessionIdsBestEffort(result?.stdout, sessions);
           await verifyStageManifest(stage);
-          await assertTargetIdentity(target);
+          await assertTargetIdentity(generationTarget);
           await assertToolingIdentity(tooling);
-          assertDoctorLeaseFresh({ doctorLease, now });
+          assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
           if (result?.exitCode !== 0) {
             collectSessionIdsBestEffort(result?.stdout, sessions);
             throw runtimeError(
@@ -543,14 +574,14 @@ export async function createInstalledOpenCodeRuntime({
             allowedToolsByRole: assets.allowedToolsByRole,
             command: tooling.cli.commandPath,
             environment: stage.environment,
-            openCodeVersion: activeDoctor.openCodeVersion,
+            openCodeVersion: generationDoctor.openCodeVersion,
             output,
             lastRun: materialized.lastRun,
             parentSessionId: sessions.parent,
             paths,
             profile,
             roleRefs: decoded.roleRefs,
-            runProcess,
+            runProcess: stageRunProcess,
             signal: request.signal,
             stageDirectory: stage.directory,
           });
@@ -566,11 +597,11 @@ export async function createInstalledOpenCodeRuntime({
           await verifyPlaywrightListSmoke({
             environment: stage.playwrightEnvironment,
             paths,
-            runProcess,
+            runProcess: stageRunProcess,
             signal: request.signal,
             specContent: output.spec.content,
             stageDirectory: stage.directory,
-            target,
+            target: generationTarget,
             tooling,
           });
           const officialValidation = await verifyOfficialPlaywrightJsonValidation({
@@ -578,11 +609,11 @@ export async function createInstalledOpenCodeRuntime({
             executionDisposition,
             paths,
             request,
-            runProcess,
+            runProcess: stageRunProcess,
             signal: request.signal,
             specContent: output.spec.content,
             stageDirectory: stage.directory,
-            target,
+            target: generationTarget,
             tooling,
           });
           const generationEvidence = {
@@ -594,9 +625,9 @@ export async function createInstalledOpenCodeRuntime({
             },
           };
           await verifyStageManifest(stage);
-          await assertTargetIdentity(target);
+          await assertTargetIdentity(generationTarget);
           await assertToolingIdentity(tooling);
-          assertDoctorLeaseFresh({ doctorLease, now });
+          assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
           const bindings = {
             inputDigest: request.inputDigest,
             generationRequestDigest: digestGenerationRequest(request),
@@ -636,7 +667,7 @@ export async function createInstalledOpenCodeRuntime({
             command: tooling.cli.commandPath,
             environment: stage.environment,
             expectedCommandIdentity: tooling.cli,
-            runProcess,
+            runProcess: stageRunProcess,
             sessions,
             stage,
           });
@@ -667,8 +698,129 @@ export async function createInstalledOpenCodeRuntime({
     });
     const validator = createValidator();
     const scriptDevelopment = Object.freeze({
+      async getTargetConfiguration() {
+        return publicTargetConfiguration(profile, target);
+      },
+      async configureTarget({ baseUrl } = {}) {
+        if (typeof baseUrl !== "string") {
+          throw runtimeError(
+            400,
+            "GENERATION_BASE_URL_INVALID",
+            "The SUT base URL must be a primitive string.",
+          );
+        }
+        const normalizedBaseUrl = baseUrl.trim();
+        return withRuntimeOperation(async () => {
+          if (profile.targetBinding.targetClass !== "neutral-loopback") {
+            throw runtimeError(
+              409,
+              "GENERATION_TARGET_UI_REVIEW_REQUIRED",
+              "Reviewed intranet targets must be resealed outside the running service.",
+            );
+          }
+          try {
+            validateBaseUrl(normalizedBaseUrl, profile.targetBinding.targetClass);
+          } catch (error) {
+            throw runtimeError(
+              400,
+              String(error?.blockerCode || "GENERATION_BASE_URL_INVALID"),
+              "The SUT base URL is not valid for the sealed target class.",
+            );
+          }
+          if (normalizedBaseUrl === target.baseUrl) return publicTargetConfiguration(profile, target);
+          if (targetGeneration >= Number.MAX_SAFE_INTEGER) {
+            throw runtimeError(
+              409,
+              "GENERATION_TARGET_GENERATION_EXHAUSTED",
+              "The runtime target generation counter is exhausted.",
+            );
+          }
+          const nextTarget = await bindReviewedTarget({
+            assets,
+            workspaceRoot: resolvedWorkspaceRoot,
+            profileRoot: path.dirname(profilePath),
+            profile,
+            env: Object.freeze({
+              ...env,
+              [profile.targetBinding.baseUrlRef]: normalizedBaseUrl,
+            }),
+            sealVerification,
+            supported,
+          });
+          target = nextTarget;
+          targetGeneration += 1;
+          activeDoctor = null;
+          doctorLease = null;
+          diagnosis = Object.freeze({
+            ok: true,
+            ready: false,
+            blockers: Object.freeze(["GENERATION_DOCTOR_NOT_RUN"]),
+            combination: clone(combination),
+            supportedCombination: clone(supportedCombination),
+            doctorReceipt: null,
+            targetConfiguration: publicTargetConfiguration(profile, target),
+            compatibility: compatibilityFor({ status: "revalidation-required" }),
+          });
+          return publicTargetConfiguration(profile, target);
+        });
+      },
       async doctor() {
-        try {
+        return withRuntimeOperation(async () => {
+          try {
+            await assertRuntimeGenerationSeal({
+              workspaceRoot: resolvedWorkspaceRoot,
+              releaseDigest,
+              profilePath,
+              env,
+              expected: sealVerification,
+            });
+            await assertTargetIdentity(target);
+            await assertToolingIdentity(tooling);
+            return currentDiagnosis();
+          } catch (error) {
+            activeDoctor = null;
+            doctorLease = null;
+            diagnosis = Object.freeze({
+              ...currentDiagnosis(),
+              ready: false,
+              blockers: [String(error?.code || "GENERATION_SEAL_IDENTITY_CHANGED")],
+              doctorReceipt: null,
+              compatibility: compatibilityFor({ status: "revalidation-required" }),
+            });
+            return currentDiagnosis();
+          }
+        });
+      },
+      async preflight() {
+        return withRuntimeOperation(async () => {
+          try {
+            return await runExplicitPreflight();
+          } catch (error) {
+            activeDoctor = null;
+            doctorLease = null;
+            diagnosis = Object.freeze({
+              ok: true,
+              ready: false,
+              blockers: Object.freeze([String(error?.code || error?.blockerCode || "GENERATION_DOCTOR_FAILED")]),
+              combination: clone(combination),
+              supportedCombination: clone(supportedCombination),
+              doctorReceipt: null,
+              targetConfiguration: publicTargetConfiguration(profile, target),
+              compatibility: compatibilityFor({
+                status: error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"
+                  ? "unsupported"
+                  : "revalidation-required",
+                observedVersion: error?.observedOpenCodeVersion || null,
+                verifiedCapabilities: error?.verifiedCapabilities || [],
+                missingCapabilities: error?.missingCapabilities || [],
+              }),
+            });
+            return currentDiagnosis();
+          }
+        });
+      },
+      async develop(request) {
+        return withRuntimeOperation(async () => {
           await assertRuntimeGenerationSeal({
             workspaceRoot: resolvedWorkspaceRoot,
             releaseDigest,
@@ -676,80 +828,40 @@ export async function createInstalledOpenCodeRuntime({
             env,
             expected: sealVerification,
           });
-          await assertTargetIdentity(target);
-          await assertToolingIdentity(tooling);
-          return currentDiagnosis();
-        } catch (error) {
-          activeDoctor = null;
-          doctorLease = null;
-          diagnosis = Object.freeze({
-            ...currentDiagnosis(),
-            ready: false,
-            blockers: [String(error?.code || "GENERATION_SEAL_IDENTITY_CHANGED")],
-            doctorReceipt: null,
-            compatibility: compatibilityFor({ status: "revalidation-required" }),
-          });
-          return currentDiagnosis();
-        }
-      },
-      async preflight() {
-        try {
-          return await runExplicitPreflight();
-        } catch (error) {
-          activeDoctor = null;
-          doctorLease = null;
-          diagnosis = Object.freeze({
-            ok: true,
-            ready: false,
-            blockers: Object.freeze([String(error?.code || error?.blockerCode || "GENERATION_DOCTOR_FAILED")]),
-            combination: clone(combination),
-            supportedCombination: clone(supportedCombination),
-            doctorReceipt: null,
-            compatibility: compatibilityFor({
-              status: error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"
-                ? "unsupported"
-                : "revalidation-required",
-              observedVersion: error?.observedOpenCodeVersion || null,
-              verifiedCapabilities: error?.verifiedCapabilities || [],
-              missingCapabilities: error?.missingCapabilities || [],
+          const activeDiagnosis = currentDiagnosis();
+          if (!activeDiagnosis.ready) throw configurationBlocked(activeDiagnosis.blockers);
+          const frozenDoctorReceipt = request?.frozenInput?.doctorReceipt;
+          if (canonicalJson(frozenDoctorReceipt) !== canonicalJson(activeDiagnosis.doctorReceipt)) {
+            throw runtimeError(
+              409,
+              "GENERATION_TARGET_SNAPSHOT_CHANGED",
+              "The doctor receipt no longer belongs to the active target snapshot.",
+            );
+          }
+          let receipt = null;
+          const output = await createValidator((value) => {
+            receipt = clone(value);
+          }, request).develop(initialGenerationValidationRequest(request));
+          if (!receipt) {
+            throw runtimeError(502, "GENERATION_TRANSCRIPT_RECEIPT_MISSING", "OpenCode transcript proof is missing.");
+          }
+          return {
+            ...output,
+            transcriptReceipt: validateTranscriptReceipt({
+              receipt,
+              request,
+              output,
+              supported,
+              expectedStaticBindings: {
+                combinationDigest,
+                configDigest: assets.configDigest,
+                profileDigest: profile.generationProfile.digest,
+                promptSetDigest: assets.promptSetDigest,
+                roleContractDigest: assets.roleContractDigest,
+              },
             }),
-          });
-          return currentDiagnosis();
-        }
-      },
-      async develop(request) {
-        await assertRuntimeGenerationSeal({
-          workspaceRoot: resolvedWorkspaceRoot,
-          releaseDigest,
-          profilePath,
-          env,
-          expected: sealVerification,
+          };
         });
-        const activeDiagnosis = currentDiagnosis();
-        if (!activeDiagnosis.ready) throw configurationBlocked(activeDiagnosis.blockers);
-        let receipt = null;
-        const output = await createValidator((value) => {
-          receipt = clone(value);
-        }, request).develop(initialGenerationValidationRequest(request));
-        if (!receipt) {
-          throw runtimeError(502, "GENERATION_TRANSCRIPT_RECEIPT_MISSING", "OpenCode transcript proof is missing.");
-        }
-        return {
-          ...output,
-          transcriptReceipt: validateTranscriptReceipt({
-            receipt,
-            request,
-            output,
-            supported,
-            expectedStaticBindings: {
-              combinationDigest,
-              configDigest: assets.configDigest,
-              profileDigest: profile.generationProfile.digest,
-              promptSetDigest: assets.promptSetDigest,
-              roleContractDigest: assets.roleContractDigest,
-            },
-          }),
-        };
       },
       async validate(input) {
         const output = await validator.validate({
@@ -786,8 +898,9 @@ export async function createInstalledOpenCodeRuntime({
     Object.defineProperty(runtime, "resolvedSensitiveValues", {
       enumerable: false,
       configurable: false,
-      writable: false,
-      value: Object.freeze([...target.sensitiveValues]),
+      get() {
+        return Object.freeze([...target.sensitiveValues]);
+      },
     });
     Object.defineProperty(runtime, "resolveExecutionTarget", {
       enumerable: false,
@@ -806,7 +919,7 @@ export async function createInstalledOpenCodeRuntime({
   }
 }
 
-function createExecutionTargetResolver({ generationProfile, target }) {
+function createExecutionTargetResolver({ generationProfile, getTarget }) {
   return async ({ projectId, profileSnapshot, targetRef, signal } = {}) => {
     if (signal?.aborted) {
       throw runtimeError(409, "RUN_CANCELLED", "The Run target resolution was cancelled.");
@@ -822,6 +935,7 @@ function createExecutionTargetResolver({ generationProfile, target }) {
         "The reviewed execution profile or target binding changed.",
       );
     }
+    const target = getTarget();
     await assertTargetIdentity(target);
     return {
       baseURL: target.baseUrl,
@@ -829,6 +943,95 @@ function createExecutionTargetResolver({ generationProfile, target }) {
       capabilityBindingDigest: digest(target.capabilityBinding),
     };
   };
+}
+
+function installExecutionTargetLease({ generationProfile, getTarget, resolver, withRuntimeOperation }) {
+  Object.defineProperty(resolver, "acquireLease", {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: async ({ projectId, signal } = {}) => {
+      if (signal?.aborted) {
+        throw runtimeError(409, "RUN_CANCELLED", "The Run target lease was cancelled before acquisition.");
+      }
+      if (projectId !== generationProfile.projectId) {
+        throw runtimeError(
+          409,
+          "RUN_EXECUTION_PROFILE_DRIFT",
+          "The Run project does not match the reviewed target lease.",
+        );
+      }
+      let reportAcquired;
+      let reportAcquireFailure;
+      let unlock;
+      let acquired = false;
+      let releaseRequested = false;
+      const acquisition = new Promise((resolve, reject) => {
+        reportAcquired = resolve;
+        reportAcquireFailure = reject;
+      });
+      const unlocked = new Promise((resolve) => { unlock = resolve; });
+      const heldOperation = withRuntimeOperation(async () => {
+        try {
+          if (signal?.aborted) {
+            throw runtimeError(409, "RUN_CANCELLED", "The Run target lease was cancelled before acquisition.");
+          }
+          const leasedTarget = getTarget();
+          await assertTargetIdentity(leasedTarget);
+          acquired = true;
+          reportAcquired(leasedTarget);
+          await unlocked;
+          await assertTargetIdentity(leasedTarget);
+        } catch (error) {
+          if (!acquired) reportAcquireFailure(error);
+          throw error;
+        }
+      });
+      heldOperation.catch(() => undefined);
+      const leasedTarget = await acquisition;
+      const leasedResolver = createExecutionTargetResolver({
+        generationProfile,
+        getTarget: () => leasedTarget,
+      });
+      const release = async () => {
+        if (!releaseRequested) {
+          releaseRequested = true;
+          unlock();
+        }
+        return heldOperation;
+      };
+      return Object.freeze({
+        async resolve(input) {
+          if (releaseRequested) {
+            throw runtimeError(409, "RUN_TARGET_LEASE_RELEASED", "The Run target lease has already been released.");
+          }
+          return leasedResolver(input);
+        },
+        release,
+      });
+    },
+  });
+}
+
+function publicTargetConfiguration(profile, target) {
+  const editable = profile.targetBinding.targetClass === "neutral-loopback";
+  return Object.freeze({
+    targetClass: profile.targetBinding.targetClass,
+    editable,
+    persistence: editable ? "service-session" : "sealed-profile",
+    baseUrl: editable ? target.baseUrl : null,
+  });
+}
+
+function digestTargetSnapshot({ profile, target, targetGeneration }) {
+  return digest({
+    schemaVersion: "intranet-runtime-target-snapshot.v1",
+    generationProfileDigest: profile.generationProfile.digest,
+    targetBindingDigest: profile.targetBinding.digest,
+    targetGeneration,
+    capabilityBindingDigest: digest(target.capabilityBinding),
+    targetConfiguration: publicTargetConfiguration(profile, target),
+  });
 }
 
 async function assertTargetIdentity(target) {
@@ -1983,7 +2186,7 @@ async function bindPlaywrightDependencyRoot({ playwright, playwrightVersion }) {
 async function resolveCliIdentity({ command, cwd, env }) {
   const commandPath = await resolveCommandPath(command, cwd, env);
   const nativeCommandPath = await resolveWindowsNpmOpenCodeExecutable(commandPath);
-  return inspectRegularFileIdentity(nativeCommandPath);
+  return inspectOpenCodeCliIdentity(nativeCommandPath);
 }
 
 async function resolveWindowsNpmOpenCodeExecutable(commandPath) {
@@ -2082,27 +2285,365 @@ async function resolveCommandPath(command, cwd, env) {
   throw new Error("command not found");
 }
 
-async function inspectRegularFileIdentity(filePath) {
-  const resolved = path.resolve(filePath);
-  const bytes = await readRegularFile(resolved, {
+async function inspectOpenCodeCliIdentity(filePath) {
+  const resolved = resolveSafeLocalIdentityPath(filePath);
+  const hardLinkPeerPath = await resolveWindowsNpmOpenCodeHardLinkPeer(resolved);
+  return inspectRegularFileIdentity(resolved, { hardLinkPeerPath });
+}
+
+async function resolveWindowsNpmOpenCodeHardLinkPeer(filePath) {
+  if (process.platform !== "win32") return null;
+  const resolved = resolveSafeLocalIdentityPath(filePath);
+  const info = await lstat(resolved);
+  if (info.nlink === 1) return null;
+  if (info.nlink !== 2 || path.basename(resolved).toLowerCase() !== "opencode.exe") {
+    throw new Error("unsupported OpenCode executable hardlink topology");
+  }
+  const binRoot = path.dirname(resolved);
+  const packageRoot = path.dirname(binRoot);
+  const nodeModulesRoot = path.dirname(packageRoot);
+  if (
+    path.basename(binRoot).toLowerCase() !== "bin"
+    || path.basename(packageRoot).toLowerCase() !== "opencode-ai"
+    || path.basename(nodeModulesRoot).toLowerCase() !== "node_modules"
+  ) throw new Error("OpenCode hardlink escaped the npm package topology");
+
+  for (const directory of [nodeModulesRoot, packageRoot, binRoot]) {
+    const directoryInfo = await lstat(directory);
+    if (
+      !directoryInfo.isDirectory()
+      || directoryInfo.isSymbolicLink()
+      || !pathEquals(await realpath(directory), directory)
+    ) throw new Error("redirected OpenCode npm package topology");
+  }
+  const packageSource = await readRegularFile(path.join(packageRoot, "package.json"), {
     blockerCode: "IDENTITY_INVALID",
-    maxBytes: 512 * 1024 * 1024,
+    maxBytes: 1024 * 1024,
     requirePathIdentity: true,
   });
-  const sha256 = rawDigest(bytes);
-  const payload = { bytes: bytes.length, sha256 };
-  return Object.freeze({
-    commandPath: resolved,
-    bytes: bytes.length,
-    sha256,
-    identityDigest: digest(payload),
-  });
+  const packageManifest = JSON.parse(packageSource.toString("utf8"));
+  if (
+    !isPlainObject(packageManifest)
+    || packageManifest.name !== "opencode-ai"
+    || !SAFE_PACKAGE_VERSION_PATTERN.test(String(packageManifest.version || ""))
+    || !isPlainObject(packageManifest.bin)
+    || String(packageManifest.bin.opencode || "").replaceAll("\\", "/") !== "./bin/opencode.exe"
+    || !isPlainObject(packageManifest.optionalDependencies)
+  ) throw new Error("unexpected OpenCode npm package manifest");
+
+  const platformNames = [
+    `opencode-windows-${process.arch}`,
+    `opencode-windows-${process.arch}-baseline`,
+  ];
+  const matches = [];
+  for (const platformName of platformNames) {
+    if (packageManifest.optionalDependencies[platformName] !== packageManifest.version) continue;
+    const platformRoot = path.join(packageRoot, "node_modules", platformName);
+    const platformBinRoot = path.join(platformRoot, "bin");
+    const peerPath = path.join(platformBinRoot, "opencode.exe");
+    try {
+      for (const directory of [path.join(packageRoot, "node_modules"), platformRoot, platformBinRoot]) {
+        const directoryInfo = await lstat(directory);
+        if (
+          !directoryInfo.isDirectory()
+          || directoryInfo.isSymbolicLink()
+          || !pathEquals(await realpath(directory), directory)
+        ) throw new Error("redirected OpenCode platform package topology");
+      }
+      const platformSource = await readRegularFile(path.join(platformRoot, "package.json"), {
+        blockerCode: "IDENTITY_INVALID",
+        maxBytes: 1024 * 1024,
+        requirePathIdentity: true,
+      });
+      const platformManifest = JSON.parse(platformSource.toString("utf8"));
+      if (
+        !isPlainObject(platformManifest)
+        || platformManifest.name !== platformName
+        || platformManifest.version !== packageManifest.version
+        || !Array.isArray(platformManifest.os)
+        || !platformManifest.os.includes("win32")
+        || !Array.isArray(platformManifest.cpu)
+        || !platformManifest.cpu.includes(process.arch)
+      ) throw new Error("unexpected OpenCode platform package manifest");
+      await inspectExactHardLinkPair(resolved, peerPath);
+      matches.push(peerPath);
+    } catch {
+      // Try the other package variant; exactly one must own the npm hardlink.
+    }
+  }
+  if (matches.length !== 1) throw new Error("OpenCode npm hardlink peer is not uniquely verified");
+  return matches[0];
+}
+
+async function inspectRegularFileIdentity(filePath, { hardLinkPeerPath = null } = {}) {
+  const resolved = resolveSafeLocalIdentityPath(filePath);
+  let handle;
+  try {
+    const pathInfo = await lstat(resolved);
+    if (
+      !pathInfo.isFile()
+      || pathInfo.isSymbolicLink()
+      || !validIdentityLinkCount(pathInfo, hardLinkPeerPath)
+    ) throw new Error("not a regular identity file");
+    const initialHardLinkPair = hardLinkPeerPath === null
+      ? null
+      : await inspectExactHardLinkPair(resolved, hardLinkPeerPath);
+    handle = await open(resolved, "r");
+    const info = await handle.stat();
+    if (
+      !info.isFile()
+      || !validIdentityLinkCount(info, hardLinkPeerPath)
+      || info.size <= 0
+      || info.size > 512 * 1024 * 1024
+      || !sameStableFileSnapshot(pathInfo, info)
+      || pathInfo.nlink !== info.nlink
+      || !pathEquals(await realpath(resolved), resolved)
+    ) throw new Error("not a stable bounded identity file");
+    const sha256 = await hashFileHandleExactly(handle, info.size);
+    const middle = await handle.stat();
+    const secondSha256 = await hashFileHandleExactly(handle, info.size);
+    const after = await handle.stat();
+    const finalPath = await lstat(resolved);
+    if (
+      sha256 !== secondSha256
+      || !sameStableFileSnapshot(info, middle)
+      || !sameStableFileSnapshot(info, after)
+      || !sameStableFileSnapshot(info, finalPath)
+      || info.nlink !== middle.nlink
+      || info.nlink !== after.nlink
+      || info.nlink !== finalPath.nlink
+      || !validIdentityLinkCount(finalPath, hardLinkPeerPath)
+      || finalPath.isSymbolicLink()
+      || !pathEquals(await realpath(resolved), resolved)
+    ) throw new Error("identity file changed while hashing");
+    if (hardLinkPeerPath !== null) {
+      const finalHardLinkPair = await inspectExactHardLinkPair(resolved, hardLinkPeerPath);
+      if (!sameHardLinkPairSnapshot(initialHardLinkPair, finalHardLinkPair)) {
+        throw new Error("identity hardlink topology changed while hashing");
+      }
+    }
+    const payload = { bytes: info.size, sha256 };
+    return Object.freeze({
+      commandPath: resolved,
+      bytes: info.size,
+      sha256,
+      identityDigest: digest(payload),
+    });
+  } catch {
+    throw blocker("IDENTITY_INVALID");
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function materializePrivateOpenCodeExecution({ sourceIdentity, stageDirectory }) {
+  const executionDirectory = path.join(stageDirectory, STAGE_EXECUTION_DIRECTORY);
+  const commandName = process.platform === "win32" ? "opencode.exe" : "opencode";
+  const commandPath = path.join(executionDirectory, commandName);
+  const manifestPath = path.join(executionDirectory, STAGE_EXECUTION_MANIFEST);
+  try {
+    await mkdir(executionDirectory, { mode: 0o700 });
+    const directoryInfo = await lstat(executionDirectory);
+    if (
+      !directoryInfo.isDirectory()
+      || directoryInfo.isSymbolicLink()
+      || !isStrictlyInside(stageDirectory, executionDirectory)
+      || !pathEquals(await realpath(executionDirectory), executionDirectory)
+    ) throw new Error("unsafe private execution directory");
+    const commandIdentity = await copyVerifiedOpenCodeBytes({
+      sourceIdentity,
+      targetPath: commandPath,
+    });
+    const manifestPayload = {
+      schemaVersion: "intranet-opencode-private-execution.v1",
+      sourceIdentity: {
+        bytes: sourceIdentity.bytes,
+        sha256: sourceIdentity.sha256,
+        identityDigest: sourceIdentity.identityDigest,
+      },
+      executable: {
+        path: `${STAGE_EXECUTION_DIRECTORY}/${commandName}`,
+        bytes: commandIdentity.bytes,
+        sha256: commandIdentity.sha256,
+        identityDigest: commandIdentity.identityDigest,
+      },
+    };
+    const manifestSource = `${JSON.stringify(manifestPayload, null, 2)}\n`;
+    await writeFile(manifestPath, manifestSource, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o400,
+    });
+    const manifestIdentity = await inspectRegularFileIdentity(manifestPath);
+    return Object.freeze({
+      stageDirectory,
+      directory: executionDirectory,
+      commandName,
+      commandPath,
+      commandIdentity,
+      manifestPath,
+      manifestDigest: rawDigest(manifestSource),
+      manifestIdentity,
+    });
+  } catch (error) {
+    if (Number.isInteger(error?.status)) throw error;
+    throw runtimeError(
+      503,
+      "GENERATION_TOOL_IDENTITY_CHANGED",
+      "The verified OpenCode bytes could not be bound to a private execution identity.",
+    );
+  }
+}
+
+async function copyVerifiedOpenCodeBytes({ sourceIdentity, targetPath }) {
+  let sourceHandle;
+  let targetHandle;
+  try {
+    const observedBefore = await inspectOpenCodeCliIdentity(sourceIdentity.commandPath);
+    if (!sameToolIdentity(sourceIdentity, observedBefore)) throw new Error("source identity drifted");
+    const sourcePathInfo = await lstat(sourceIdentity.commandPath);
+    sourceHandle = await open(sourceIdentity.commandPath, "r");
+    const sourceInfo = await sourceHandle.stat();
+    if (
+      !sourceInfo.isFile()
+      || sourceInfo.size !== sourceIdentity.bytes
+      || !sameStableFileSnapshot(sourcePathInfo, sourceInfo)
+    ) throw new Error("source identity changed before private copy");
+    targetHandle = await open(targetPath, "wx", 0o500);
+    const copiedSha256 = await copyFileHandleExactly(sourceHandle, targetHandle, sourceInfo.size);
+    await targetHandle.sync();
+    const [sourceAfter, targetAfter] = await Promise.all([
+      sourceHandle.stat(),
+      targetHandle.stat(),
+    ]);
+    if (
+      copiedSha256 !== sourceIdentity.sha256
+      || !sameStableFileSnapshot(sourceInfo, sourceAfter)
+      || !targetAfter.isFile()
+      || targetAfter.nlink !== 1
+      || targetAfter.size !== sourceIdentity.bytes
+    ) throw new Error("private executable bytes are not the verified source bytes");
+    await targetHandle.close();
+    targetHandle = null;
+    await sourceHandle.close();
+    sourceHandle = null;
+    const [observedAfter, privateIdentity] = await Promise.all([
+      inspectOpenCodeCliIdentity(sourceIdentity.commandPath),
+      inspectRegularFileIdentity(targetPath),
+    ]);
+    if (
+      !sameToolIdentity(sourceIdentity, observedAfter)
+      || privateIdentity.bytes !== sourceIdentity.bytes
+      || privateIdentity.sha256 !== sourceIdentity.sha256
+      || privateIdentity.identityDigest !== sourceIdentity.identityDigest
+    ) throw new Error("private executable identity is not bound to the verified source");
+    return privateIdentity;
+  } catch {
+    throw runtimeError(
+      503,
+      "GENERATION_TOOL_IDENTITY_CHANGED",
+      "The verified OpenCode bytes changed while creating a private execution identity.",
+    );
+  } finally {
+    await targetHandle?.close().catch(() => {});
+    await sourceHandle?.close().catch(() => {});
+  }
+}
+
+async function copyFileHandleExactly(sourceHandle, targetHandle, size) {
+  const chunk = Buffer.allocUnsafe(Math.min(size, 256 * 1024));
+  const hash = createHash("sha256");
+  let position = 0;
+  while (position < size) {
+    const length = Math.min(chunk.length, size - position);
+    const { bytesRead } = await sourceHandle.read(chunk, 0, length, position);
+    if (bytesRead !== length) throw new Error("short executable read");
+    hash.update(chunk.subarray(0, bytesRead));
+    let written = 0;
+    while (written < bytesRead) {
+      const { bytesWritten } = await targetHandle.write(
+        chunk,
+        written,
+        bytesRead - written,
+        position + written,
+      );
+      if (bytesWritten < 1) throw new Error("short executable write");
+      written += bytesWritten;
+    }
+    position += bytesRead;
+  }
+  return hash.digest("hex");
+}
+
+async function assertPrivateOpenCodeExecution({ sourceIdentity, execution }) {
+  try {
+    const [sourceObserved, commandObserved, manifestBytes, stageInfo, directoryInfo, entries] = await Promise.all([
+      inspectOpenCodeCliIdentity(sourceIdentity.commandPath),
+      inspectRegularFileIdentity(execution.commandPath),
+      readRegularFile(execution.manifestPath, {
+        blockerCode: "IDENTITY_INVALID",
+        maxBytes: 64 * 1024,
+        requirePathIdentity: true,
+      }),
+      lstat(execution.stageDirectory),
+      lstat(execution.directory),
+      readdir(execution.directory, { withFileTypes: true }),
+    ]);
+    const entryNames = entries
+      .map((entry) => `${entry.isFile() && !entry.isSymbolicLink() ? "file" : "other"}:${entry.name}`)
+      .sort();
+    if (
+      !sameToolIdentity(sourceIdentity, sourceObserved)
+      || !sameToolIdentity(execution.commandIdentity, commandObserved)
+      || rawDigest(manifestBytes) !== execution.manifestDigest
+      || !stageInfo.isDirectory()
+      || stageInfo.isSymbolicLink()
+      || !directoryInfo.isDirectory()
+      || directoryInfo.isSymbolicLink()
+      || !isStrictlyInside(execution.stageDirectory, execution.directory)
+      || !isStrictlyInside(execution.directory, execution.commandPath)
+      || !isStrictlyInside(execution.directory, execution.manifestPath)
+      || !pathEquals(await realpath(execution.stageDirectory), execution.stageDirectory)
+      || !pathEquals(await realpath(execution.directory), execution.directory)
+      || canonicalJson(entryNames) !== canonicalJson([
+        `file:${STAGE_EXECUTION_MANIFEST}`,
+        `file:${execution.commandName}`,
+      ].sort())
+    ) throw new Error("private execution closure changed");
+  } catch {
+    throw runtimeError(
+      503,
+      "GENERATION_TOOL_IDENTITY_CHANGED",
+      "The private OpenCode execution identity changed before or after spawn.",
+    );
+  }
+}
+
+function createStageProcessRunner({ runProcess, stage, tooling }) {
+  return async (options) => {
+    if (!pathEquals(options?.command, tooling.cli.commandPath)) return runProcess(options);
+    await assertPrivateOpenCodeExecution({
+      sourceIdentity: tooling.cli,
+      execution: stage.openCodeExecution,
+    });
+    try {
+      return await runProcess({
+        ...options,
+        command: stage.openCodeExecution.commandPath,
+      });
+    } finally {
+      await assertPrivateOpenCodeExecution({
+        sourceIdentity: tooling.cli,
+        execution: stage.openCodeExecution,
+      });
+    }
+  };
 }
 
 async function assertToolingIdentity(tooling) {
   try {
     const observed = await Promise.all([
-      inspectRegularFileIdentity(tooling.cli.commandPath),
+      inspectOpenCodeCliIdentity(tooling.cli.commandPath),
       inspectRegularFileIdentity(tooling.node.commandPath),
       inspectRegularFileIdentity(tooling.playwright.commandPath),
       inspectRegularFileIdentity(tooling.playwrightModule.commandPath),
@@ -2126,7 +2667,10 @@ async function assertToolingIdentity(tooling) {
 
 async function commandIdentityMatches(expected) {
   try {
-    return sameToolIdentity(expected, await inspectRegularFileIdentity(expected.commandPath));
+    return sameToolIdentity(
+      expected,
+      await inspectOpenCodeCliIdentity(expected.commandPath),
+    );
   } catch {
     return false;
   }
@@ -2442,6 +2986,10 @@ async function createStage({
     await mkdir(path.join(directory, "tests", "generated"), { recursive: true });
     await mkdir(path.join(directory, "test-results"), { recursive: true });
     await mkdir(path.join(directory, "src", "data"), { recursive: true });
+    const openCodeExecution = await materializePrivateOpenCodeExecution({
+      sourceIdentity: tooling.cli,
+      stageDirectory: directory,
+    });
     const configPath = path.join(directory, "opencode.json");
     await writeFile(configPath, assets.configContent, { encoding: "utf8", flag: "wx" });
     await writeFile(launcherPath, assets.mcpLauncherContent, { encoding: "utf8", flag: "wx" });
@@ -2528,6 +3076,7 @@ async function createStage({
     return Object.freeze({
       directory,
       environment: Object.freeze(environment),
+      openCodeExecution,
       playwrightEnvironment,
       manifest,
       stagingRoot,
@@ -2883,6 +3432,7 @@ async function runDoctor({
     tooling,
     prefix: "doctor-",
   });
+  const stageRunProcess = createStageProcessRunner({ runProcess, stage, tooling });
   const sessions = {
     parent: null,
     children: [],
@@ -2898,7 +3448,7 @@ async function runDoctor({
     try {
       cliVersion = await doctorCommand({
         blockerCode: "GENERATION_OPENCODE_CLI_UNAVAILABLE",
-        runProcess,
+        runProcess: stageRunProcess,
         options: processOptions({
           command: tooling.cli.commandPath,
           args: ["--version"],
@@ -2919,7 +3469,7 @@ async function runDoctor({
 
     const nodeVersionResult = await doctorCommand({
       blockerCode: "GENERATION_NODE_VERSION_UNAVAILABLE",
-      runProcess,
+      runProcess: stageRunProcess,
       options: processOptions({
         command: tooling.node.commandPath,
         args: ["--version"],
@@ -2930,7 +3480,7 @@ async function runDoctor({
     if (nodeVersion !== supported.nodeVersion) throw blocker("GENERATION_NODE_VERSION_UNSUPPORTED");
     const playwrightVersionResult = await doctorCommand({
       blockerCode: "GENERATION_PLAYWRIGHT_VERSION_UNAVAILABLE",
-      runProcess,
+      runProcess: stageRunProcess,
       options: processOptions({
         command: tooling.node.commandPath,
         args: [tooling.playwright.commandPath, "--version"],
@@ -2947,7 +3497,7 @@ async function runDoctor({
     try {
       configResult = await doctorCommand({
         blockerCode: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
-        runProcess,
+        runProcess: stageRunProcess,
         options: processOptions({
           command: tooling.cli.commandPath,
           args: ["--pure", "debug", "config"],
@@ -2976,7 +3526,7 @@ async function runDoctor({
     try {
       sessionListResult = await doctorCommand({
         blockerCode: "GENERATION_OPENCODE_SESSION_LIST_INVALID",
-        runProcess,
+        runProcess: stageRunProcess,
         options: processOptions({
           command: tooling.cli.commandPath,
           args: ["--pure", "session", "list", "--format", "json"],
@@ -2999,7 +3549,7 @@ async function runDoctor({
     verifiedCapabilities.add("cli.session-list-json");
     const modelsResult = await doctorCommand({
       blockerCode: "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
-      runProcess,
+      runProcess: stageRunProcess,
       options: processOptions({
         command: tooling.cli.commandPath,
         args: ["--pure", "models", profile.provider],
@@ -3014,7 +3564,7 @@ async function runDoctor({
     });
     const mcpResult = await doctorCommand({
       blockerCode: "GENERATION_OPENCODE_MCP_NOT_READY",
-      runProcess,
+      runProcess: stageRunProcess,
       options: processOptions({
         command: tooling.cli.commandPath,
         args: ["--pure", "mcp", "list"],
@@ -3040,7 +3590,7 @@ async function runDoctor({
       sessions.runStarted = true;
       preflightResult = await doctorCommand({
         blockerCode: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
-        runProcess,
+        runProcess: stageRunProcess,
         options: processOptions({
           command: tooling.cli.commandPath,
           args: [
@@ -3085,7 +3635,7 @@ async function runDoctor({
     try {
       capabilityExportResult = await doctorCommand({
         blockerCode: "GENERATION_OPENCODE_EXPORT_FAILED",
-        runProcess,
+        runProcess: stageRunProcess,
         options: processOptions({
           command: tooling.cli.commandPath,
           args: ["--pure", "export", sessions.parent],
@@ -3163,7 +3713,7 @@ async function runDoctor({
       command: tooling.cli.commandPath,
       environment: stage.environment,
       expectedCommandIdentity: tooling.cli,
-      runProcess,
+      runProcess: stageRunProcess,
       sessions,
       stage,
     });
@@ -3195,7 +3745,10 @@ async function runDoctor({
     }
   }
   if (primaryError) {
-    if (primaryError?.blockerCode) throw primaryError;
+    if (
+      primaryError?.blockerCode
+      || primaryError?.code === "GENERATION_TOOL_IDENTITY_CHANGED"
+    ) throw primaryError;
     throw blocker("GENERATION_OPENCODE_DOCTOR_FAILED");
   }
   return value;
@@ -5113,6 +5666,67 @@ async function readRegularFile(filePath, { blockerCode, maxBytes, requirePathIde
   }
 }
 
+function validIdentityLinkCount(info, hardLinkPeerPath) {
+  return Number.isSafeInteger(info.nlink)
+    && (hardLinkPeerPath === null ? info.nlink === 1 : info.nlink === 2);
+}
+
+async function inspectExactHardLinkPair(filePath, peerPath) {
+  const resolved = resolveSafeLocalIdentityPath(filePath);
+  const resolvedPeer = resolveSafeLocalIdentityPath(peerPath);
+  if (
+    pathEquals(resolved, resolvedPeer)
+  ) throw new Error("unsafe identity hardlink path");
+  const [info, peerInfo] = await Promise.all([
+    lstat(resolved, { bigint: true }),
+    lstat(resolvedPeer, { bigint: true }),
+  ]);
+  if (
+    !info.isFile()
+    || info.isSymbolicLink()
+    || !peerInfo.isFile()
+    || peerInfo.isSymbolicLink()
+    || info.nlink !== 2n
+    || peerInfo.nlink !== 2n
+    || info.dev !== peerInfo.dev
+    || info.ino !== peerInfo.ino
+    || info.size !== peerInfo.size
+    || !pathEquals(await realpath(resolved), resolved)
+    || !pathEquals(await realpath(resolvedPeer), resolvedPeer)
+  ) throw new Error("identity hardlink peer mismatch");
+  return Object.freeze({
+    dev: info.dev,
+    ino: info.ino,
+    size: info.size,
+    nlink: info.nlink,
+    mtimeNs: info.mtimeNs,
+    ctimeNs: info.ctimeNs,
+  });
+}
+
+function sameHardLinkPairSnapshot(left, right) {
+  return left?.dev === right?.dev
+    && left?.ino === right?.ino
+    && left?.size === right?.size
+    && left?.nlink === right?.nlink
+    && left?.mtimeNs === right?.mtimeNs
+    && left?.ctimeNs === right?.ctimeNs;
+}
+
+async function hashFileHandleExactly(handle, size) {
+  const chunk = Buffer.allocUnsafe(Math.min(size, 256 * 1024));
+  const hash = createHash("sha256");
+  let position = 0;
+  while (position < size) {
+    const length = Math.min(chunk.length, size - position);
+    const { bytesRead } = await handle.read(chunk, 0, length, position);
+    if (bytesRead < 1) throw new Error("short file read");
+    hash.update(chunk.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return hash.digest("hex");
+}
+
 async function readFileHandleExactly(handle, size) {
   const bytes = Buffer.alloc(size);
   let offset = 0;
@@ -5141,6 +5755,17 @@ function isRawWindowsDeviceOrUncPath(value) {
   return /^(?:\\\\|\/\/)/u.test(source)
     || /^(?:\\\\[?.]\\|\\[?.]\\)/u.test(source)
     || /(?:^|[\\/])GLOBALROOT(?:[\\/]|$)/iu.test(source);
+}
+
+function resolveSafeLocalIdentityPath(filePath) {
+  if (typeof filePath !== "string" || !filePath || isRawWindowsDeviceOrUncPath(filePath)) {
+    throw new Error("unsafe raw Windows path");
+  }
+  const resolved = path.resolve(filePath);
+  if (isRawWindowsDeviceOrUncPath(resolved) || !isSafeAbsolutePath(resolved)) {
+    throw new Error("unsafe file path syntax");
+  }
+  return resolved;
 }
 
 function parseOpenCodeVersion(stdout) {

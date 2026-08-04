@@ -89,6 +89,10 @@ Generation 预检，以及随后触发的候选生成，才可按受审 profile 
 本文只列引用名，不给出其值。实际路径、endpoint、provider/model、credential、CA、
 proxy 和 secret 不得进入 payload、配置内容、argv、stdout/stderr、receipt、backup 清单
 或候选脚本。企业 CA/代理必须通过受控引用解析，禁止以关闭 TLS 校验替代。
+独立 OpenCode/生命周期调用可能属于不同进程；`$env:` 不提供跨进程持久化。手工路径必须
+用一个 PowerShell 进程完成 seal 到 start，自动化则用单一 wrapper 进程，或让组织 secret
+manager 在每个新进程重新注入同一个 HMAC/auth/target 引用。禁止把实际值明文落到临时
+文件。本产品没有内建 DPAPI 或 Credential Manager 支持。
 真实 SUT URL 只通过进程环境中的 `INTRANET_TARGET_BASE_URL` 注入，不进入 onboarding
 artifact、target network policy、plan、profile 或 receipt。`reviewed-intranet` 不再根据普通
 DNS label 语法推断“内网”；操作者必须另行注入 `INTRANET_TARGET_HOST_APPROVAL`，值为

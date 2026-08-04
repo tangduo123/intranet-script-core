@@ -2,6 +2,12 @@
 
 本指南是普通客户的第一入口。只要拥有正式 GitHub Release 链接，就按本文从上到下执行；不需要任何额外提示词，内部 ID、policy digest、receipt 和 Generation schema 均由产品生成。当前产品边界是 **Windows x64、Windows PowerShell 5.1、本机单用户**。控制服务仍只绑定 loopback；被测 SUT target 可以根据实际 URL 选择 `neutral-loopback` 或受审的 `reviewed-intranet`，两者不是同一个网络边界。
 
+如果同一安装根当前运行 rc.8，不要直接套用下面的全新安装顺序；先按
+[rc.8 到 rc.9 升级](INSTALLATION.zh-CN.md#rc8-到-rc9-升级)保留旧摘要、备份、profile
+与环境引用恢复边界，再回到本文为 rc.9 创建全新的 init/seal 输出根和 Generation profile。
+仍从 rc.7 迁移的客户先使用保留的
+[rc.7 到 rc.8 历史升级路径](INSTALLATION.zh-CN.md#rc7-到-rc8-升级)，完成并验证 rc.8 后再升级 rc.9。
+
 ## 1. 下载并核验三个正式资产
 
 在同一个 GitHub Release 中只下载发布方提供的三个自定义资产：
@@ -88,6 +94,11 @@ if ($TargetClass -eq "reviewed-intranet" -and $IsLoopbackSut) { throw "loopback 
 JSON 与 Generation event 输出、export transcript、permission/agent option 以及配置隔离合同；
 任一必要能力缺失都会失败关闭并列出缺失能力。不要使用 `models --refresh`，也不要在本步骤运行 prompt。
 
+这里所说的“复用当前 OpenCode 模型”只能是 onboarding 阶段的发现、由客户确认选择并冻结，
+不能解释成运行时自动跟随 OpenCode 的当前值。当前发布版本仍要求显式 provider 和 model；
+不支持 runtime 动态继承。产品使用私有 `OPENCODE_CONFIG` 与精确 `--model`，避免客户 TUI
+后续改变当前模型时让已审 provider/model、endpoint、成本边界和 Generation provenance 静默漂移。
+
 根据 SUT URL 明确二选一：hostname 是 `localhost`、`127.0.0.1` 或 `::1` 时选择 `neutral-loopback`；非 loopback、但由组织批准的内网 DNS 名或私有地址选择 `reviewed-intranet`。公网 hostname 不能因为格式合法或能写成 exact 规则就自动获批；没有组织登记的明确 host approval 时必须停止。控制服务只监听本机 loopback；被测 target 仍支持上述两种受控类别。
 
 ## 4. 用最少自然输入生成安全配置骨架
@@ -135,6 +146,18 @@ if ($TargetClass -eq "reviewed-intranet") {
 
 ## 5. 在同一受控 PowerShell 会话注入环境值
 
+OpenCode 命令或工具调用可能由不同的独立进程执行。`$env:` 变量只属于当前 PowerShell
+进程，不会自动持久化，也不能假设下一次独立调用会继承。手工路径从生成
+`INTRANET_BINDING_MAC_KEY` 开始，依次完成 `generation-seal`、`generation-verify`、
+`configure` 和 `start`，必须保持在同一 PowerShell 进程中。
+
+自动化必须在同一个 wrapper 包装进程中完成这条交接，或者由组织 secret manager 在每次
+新进程启动前重新注入 `INTRANET_BINDING_MAC_KEY`、重新注入 `OPENCODE_AUTH_CONTENT`、
+重新注入 `INTRANET_TARGET_BASE_URL`、重新注入 `INTRANET_MODEL_ENDPOINT_HOST` 以及计划中
+其它 target/CA/proxy 引用。不得把 key、token 或这些实际值以明文写入临时文件、命令行、
+日志或聊天。当前产品不提供 DPAPI 或 Credential Manager 的 secret 持久化能力；本文也不把
+文档步骤冒充成这两种 Windows 产品集成。
+
 ### 5.1 生成 binding HMAC key
 
 下面使用 Windows PowerShell 5.1 可用的 CSPRNG 生成 32 字节随机值，并只放入当前进程环境；脚本不打印或回显 key：
@@ -180,6 +203,13 @@ Remove-Variable AuthDocument, ProviderAuth, SelectedAuth
 该 guided contract 固定 `gatewayUrlRef=null`，runtime 使用产品私有 `OPENCODE_CONFIG`，project config 在该 runtime 中禁止读取。客户 OpenCode 配置中的 custom baseURL 不会进入该 runtime，所以不能据此声称 custom endpoint 已生效。custom baseURL 或 custom gateway 若是所选 provider 的依赖，该 guided path 必须停止，不能声称 `READY`。
 
 当前只支持 provider 默认 API endpoint。不要搜索、读取或合并客户 OpenCode 配置，也不要把 resolved config 打到终端；无法从上述权威来源确认默认 API base URL 时必须停止。
+
+`opencode-go/<model-id>` 不等于 endpoint hostname，model ID 不能决定网络目的地。截至本候选
+文档编写日 `2026-08-04`，OpenCode 官方 [`Docs → Go`](https://opencode.ai/docs/go/)
+列出的 endpoint hostname 是 `opencode.ai`；这是时效性文档参考，每次 onboarding 都要
+重新复核官方文档。
+`opencode.ai` 不是 runtime 硬编码真值，也不得用这个说明跳过组织 egress 审核；若官方文档
+或组织默认 endpoint 记录已变化，以当次权威来源为准。
 
 ```powershell
 $env:INTRANET_TARGET_BASE_URL = $TargetBaseUrl
@@ -347,7 +377,21 @@ if ([string]$CurrentPlan.reviewDigest -ne $ReviewDigest -or $ReviewDigest -ne $I
 Remove-Variable CurrentEndpointPolicySha, CurrentNetworkPolicySha, CurrentPlan -ErrorAction SilentlyContinue
 ```
 
-敏感 endpoint host、target host approval 和 network policy 继续由当前受控会话与已审文件承担，不属于 UI 可见字段合同。费用和网络授权也由用户按组织流程确认。随后在“任务”中填写标题和一个可独立验证的完整场景；如需数据，再保存并绑定数据集版本，然后由用户接力：
+敏感 endpoint host、target host approval 和 network policy 继续由当前受控会话与已审文件承担，不属于 UI 可见字段合同。费用和网络授权也由用户按组织流程确认。
+
+页面底部“本机边界”提供独立的“被测系统 URL”入口。`neutral-loopback` 可以在页面修改本机
+loopback URL，但只对当前服务会话生效，不写回已封存 profile、instance 配置或客户环境；
+这项更新不调用 OpenCode/模型。修改会让旧的 Generation 预检失效，保存后必须重新运行
+Generation 预检。服务重启后仍以受控启动进程中的 sealed target 值为初始值。
+`reviewed-intranet` 不能在页面直接修改；它需要重新完成部署审核、`generation-seal`、
+`generation-verify`、`configure` 与受控重启，UI 会保持禁用并提示重新封存。
+
+“数据集”默认使用表单模式：逐条维护记录，逐字段选择 `string`、`number`、`boolean`、
+`null`、`object` 或 `array`，对象和数组字段只在自己的值输入框中使用 JSON。需要整体复制或
+审阅时再切换“高级 JSON”；两种模式保留相同的值类型。保存或更新数据集不会自动绑定或
+改绑任务，回到任务区明确选择并绑定所需版本，避免编辑数据时悄悄改变已有任务。
+
+随后在“任务”中填写标题和一个可独立验证的完整场景；如需数据，再保存并绑定数据集版本，然后由用户接力：
 
 1. 在页面只核对实际显示的 provider/model/toolchain 身份；
 2. 确认警告后点击“运行 Generation 预检（将调用 OpenCode/模型）”；

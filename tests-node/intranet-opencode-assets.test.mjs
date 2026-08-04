@@ -527,6 +527,212 @@ test("the customer guide extracts the verified archive into a fresh payload root
   assert.ok(installCommand > dispatcherCheck, "the dispatcher file check must precede install");
 });
 
+test("public collateral gives rc.8 customers one exact-digest rc.9 upgrade path", async () => {
+  const [rootReadme, packagedReadme, guide, installation, releaseNotes] = await Promise.all([
+    fs.readFile(path.join(root, "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "INSTALLATION.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "RELEASE-NOTES.md"), "utf8"),
+  ]);
+
+  assert.match(rootReadme, /\[[^\]]*rc\.8[^\]]*rc\.9[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc9-升级\)/u);
+  assert.match(packagedReadme, /\[[^\]]*rc\.8[^\]]*rc\.9[^\]]*\]\(docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc9-升级\)/u);
+  assert.match(guide, /\[[^\]]*rc\.8[^\]]*rc\.9[^\]]*\]\(INSTALLATION\.zh-CN\.md#rc8-到-rc9-升级\)/u);
+  assert.match(releaseNotes, /\[[^\]]*rc\.8[^\]]*rc\.9[^\]]*\]\(release\/docs\/INSTALLATION\.zh-CN\.md#rc8-到-rc9-升级\)/u);
+
+  const upgrade = installation.match(/## rc\.8 到 rc\.9 升级[\s\S]*?(?=\r?\n## (?!#)|$)/u)?.[0];
+  assert.ok(upgrade, "the packaged installation reference must contain the rc.8 to rc.9 procedure");
+  const orderedUpgrade = [
+    /三个[^。\r\n]*(?:资产|文件)[^。\r\n]*(?:SHA-256|receipt|核验)/iu,
+    /\bverify\b/u,
+    /\bstop\b/u,
+    /\bbackup\b/u,
+    /同一[^。\r\n]*InstallRoot/iu,
+    /\binstall\b/u,
+    /全新[^。\r\n]*(?:generation-init|init)[^。\r\n]*(?:OutputRoot|输出根)/iu,
+    /全新[^。\r\n]*(?:generation-seal|seal)[^。\r\n]*(?:OutputRoot|输出根)/iu,
+    /不得[^。\r\n]*(?:复用|沿用)[^。\r\n]*rc\.8[^。\r\n]*(?:profile|Generation profile)/iu,
+    /\bgeneration-verify\b/u,
+    /\bconfigure\b/u,
+    /doctor[^\r\n]*-Scope Platform/u,
+    /\bverify\b/u,
+    /\bstart\b/u,
+    /Generation 预检/u,
+  ];
+  let cursor = 0;
+  for (const expected of orderedUpgrade) {
+    const match = expected.exec(upgrade.slice(cursor));
+    assert.ok(match, `missing or out-of-order rc.9 upgrade step: ${expected}`);
+    cursor += match.index + match[0].length;
+  }
+
+  assert.match(upgrade, /\$Rc8ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
+  assert.match(upgrade, /\$Rc9ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
+  assert.match(upgrade, /\$Rc9ReleaseDigest[^\r\n]*-eq\s+\$Rc8ReleaseDigest/u);
+  assert.match(upgrade, /\brollback\b[^\r\n]*-ReleaseId\s+\$Rc8ReleaseDigest/u);
+  assert.match(upgrade, /\brestore\b[^\r\n]*-BackupPath\s+\$Rc8BackupPath/u);
+  assert.match(upgrade, /\$Rc9BackupOutput\s*=\s*powershell\.exe[^\r\n]*\bbackup\b/u);
+  assert.match(upgrade, /\$Rc9BackupPath\s*=\s*\(\(\$Rc9BackupOutput[^\r\n]*BACKUP_PATH/u);
+  assert.match(upgrade, /IsNullOrWhiteSpace\(\$Rc9BackupPath\)[^\r\n]*Test-Path[^\r\n]*\$Rc9BackupPath/u);
+
+  const rc9ReturnRollback = upgrade.indexOf(" rollback -InstallRoot $InstallRoot -ReleaseId $Rc9ReleaseDigest");
+  const rc9ReturnRestore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc9BackupPath", rc9ReturnRollback);
+  const rc9ReturnProfile = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc9GenerationProfilePath", rc9ReturnRestore);
+  const rc9ReturnGenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc9GenerationProfilePath", rc9ReturnProfile);
+  const rc9ReturnVerify = upgrade.indexOf(" verify -InstallRoot $InstallRoot", rc9ReturnGenerationVerify);
+  const rc9ReturnDoctor = upgrade.indexOf(" doctor -InstallRoot $InstallRoot -Scope Platform", rc9ReturnVerify);
+  const rc9ReturnStart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc9ReturnDoctor);
+  assert.ok(
+    rc9ReturnRollback !== -1
+      && rc9ReturnRollback < rc9ReturnRestore
+      && rc9ReturnRestore < rc9ReturnProfile
+      && rc9ReturnProfile < rc9ReturnGenerationVerify
+      && rc9ReturnGenerationVerify < rc9ReturnVerify
+      && rc9ReturnVerify < rc9ReturnDoctor
+      && rc9ReturnDoctor < rc9ReturnStart,
+    "returning to rc.9 must use the exact digest and backup before restoring its profile and verification boundary",
+  );
+
+  const rc8ProfileCapture = upgrade.indexOf("$Rc8GenerationProfilePath = $env:INTRANET_GENERATION_PROFILE_PATH");
+  const rc9ProfileInjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc9GenerationProfilePath");
+  const rc8Restore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc8BackupPath");
+  const rc8ProfileReinjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc8GenerationProfilePath", rc8Restore);
+  const rc8GenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc8GenerationProfilePath", rc8ProfileReinjection);
+  const rc8Verify = upgrade.indexOf(" verify -InstallRoot $InstallRoot", rc8GenerationVerify);
+  const rc8Doctor = upgrade.indexOf(" doctor -InstallRoot $InstallRoot -Scope Platform", rc8Verify);
+  const rc8Restart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc8Doctor);
+  assert.ok(
+    rc8ProfileCapture !== -1 && rc8ProfileCapture < rc9ProfileInjection,
+    "the original rc.8 profile path must be captured before rc.9 replaces the process reference",
+  );
+  assert.ok(
+    rc8Restore !== -1
+      && rc8Restore < rc8ProfileReinjection
+      && rc8ProfileReinjection < rc8GenerationVerify
+      && rc8GenerationVerify < rc8Verify
+      && rc8Verify < rc8Doctor
+      && rc8Doctor < rc8Restart,
+    "rollback must restore the rc.8 instance, references, profile, verification and doctor state before restart",
+  );
+  assert.match(
+    upgrade,
+    /secret manager[\s\S]{0,320}(?:原始|原)[^。\r\n]*rc\.8[\s\S]{0,320}(?:HMAC|INTRANET_BINDING_MAC_KEY)[\s\S]{0,500}(?:全部|每个|所有)[^。\r\n]*(?:环境引用|reference)/iu,
+    "rollback must require the original rc.8 secret-backed environment values",
+  );
+  assert.match(installation, /## rc\.7 到 rc\.8 升级/u, "the historical rc.7 to rc.8 path must remain available");
+  assert.doesNotMatch(upgrade, /post-rc\.8 local remediation candidate/iu);
+});
+
+test("public collateral preserves the historical exact-digest rc.7 to rc.8 upgrade path", async () => {
+  const [packagedReadme, guide, installation] = await Promise.all([
+    fs.readFile(path.join(root, "release", "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "INSTALLATION.zh-CN.md"), "utf8"),
+  ]);
+
+  assert.match(packagedReadme, /\[[^\]]*rc\.7[^\]]*rc\.8[^\]]*\]\(docs\/INSTALLATION\.zh-CN\.md#rc7-到-rc8-升级\)/u);
+  assert.match(guide, /\[[^\]]*rc\.7[^\]]*rc\.8[^\]]*\]\(INSTALLATION\.zh-CN\.md#rc7-到-rc8-升级\)/u);
+
+  const upgrade = installation.match(/## rc\.7 到 rc\.8 升级[\s\S]*?(?=\r?\n## (?!#)|$)/u)?.[0];
+  assert.ok(upgrade, "the packaged installation reference must contain the upgrade procedure");
+  const orderedUpgrade = [
+    /三个[^。\r\n]*(?:资产|文件)[^。\r\n]*(?:SHA-256|receipt|核验)/iu,
+    /\bverify\b/u,
+    /\bstop\b/u,
+    /\bbackup\b/u,
+    /同一[^。\r\n]*InstallRoot/iu,
+    /\binstall\b/u,
+    /全新[^。\r\n]*(?:generation-init|init)[^。\r\n]*(?:OutputRoot|输出根)/iu,
+    /全新[^。\r\n]*(?:generation-seal|seal)[^。\r\n]*(?:OutputRoot|输出根)/iu,
+    /不得[^。\r\n]*(?:复用|沿用)[^。\r\n]*rc\.7[^。\r\n]*(?:profile|Generation profile)/iu,
+    /\bgeneration-verify\b/u,
+    /\bconfigure\b/u,
+    /doctor[^\r\n]*-Scope Platform/u,
+    /\bverify\b/u,
+    /\bstart\b/u,
+    /Generation 预检/u,
+  ];
+  let cursor = 0;
+  for (const expected of orderedUpgrade) {
+    const match = expected.exec(upgrade.slice(cursor));
+    assert.ok(match, `missing or out-of-order upgrade step: ${expected}`);
+    cursor += match.index + match[0].length;
+  }
+  assert.match(upgrade, /\$Rc7ReleaseDigest[^\r\n]*\^\[a-f0-9\]\{64\}/u);
+  assert.match(upgrade, /\brollback\b[^\r\n]*-ReleaseId\s+\$Rc7ReleaseDigest/u);
+  assert.match(upgrade, /rollback[^。\r\n]*(?:不|不会)[^。\r\n]*(?:配置|instance)[^。\r\n]*(?:回退|恢复)/iu);
+  assert.match(upgrade, /\brestore\b[^\r\n]*-BackupPath\s+\$Rc7BackupPath/u);
+  const rc7ProfileCapture = upgrade.indexOf("$Rc7GenerationProfilePath = $env:INTRANET_GENERATION_PROFILE_PATH");
+  const rc8ProfileInjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc8GenerationProfilePath");
+  const rc7Restore = upgrade.indexOf(" restore -InstallRoot $InstallRoot -BackupPath $Rc7BackupPath");
+  const rc7ProfileReinjection = upgrade.indexOf("$env:INTRANET_GENERATION_PROFILE_PATH = $Rc7GenerationProfilePath", rc7Restore);
+  const rc7GenerationVerify = upgrade.indexOf(" generation-verify -InstallRoot $InstallRoot -ProfileFile $Rc7GenerationProfilePath", rc7ProfileReinjection);
+  const rc7Restart = upgrade.indexOf(" start -InstallRoot $InstallRoot", rc7GenerationVerify);
+  assert.ok(
+    rc7ProfileCapture !== -1 && rc7ProfileCapture < rc8ProfileInjection,
+    "the original rc.7 profile path must be captured before rc.8 replaces the process reference",
+  );
+  assert.ok(
+    rc7Restore !== -1
+      && rc7Restore < rc7ProfileReinjection
+      && rc7ProfileReinjection < rc7GenerationVerify
+      && rc7GenerationVerify < rc7Restart,
+    "rollback must restore, re-inject, generation-verify, and only then start rc.7",
+  );
+  assert.match(
+    upgrade,
+    /secret manager[\s\S]{0,320}(?:原始|原)[^。\r\n]*rc\.7[\s\S]{0,320}(?:HMAC|INTRANET_BINDING_MAC_KEY)[\s\S]{0,500}(?:全部|每个|所有)[^。\r\n]*(?:环境引用|reference)/iu,
+    "rollback must require the original rc.7 secret-backed environment values",
+  );
+  assert.match(
+    upgrade.slice(rc7GenerationVerify, rc7Restart),
+    /generation-verify[^\r\n]*\r?\nif \(\$LASTEXITCODE -ne 0\) \{ throw/iu,
+    "rc.7 generation verification must be checked before restart",
+  );
+  for (const command of ["configure", "doctor", "verify", "start"]) {
+    assert.match(
+      upgrade,
+      new RegExp(`rc\\.8[^\\r\\n]*${command}|${command}[^\\r\\n]*rc\\.8`, "iu"),
+      `rc.8 ${command} must have an explicit failure message`,
+    );
+  }
+  assert.match(upgrade, /已发布的 rc\.8 是不可变制品/u);
+});
+
+test("rc.9 release notes distinguish payload identity from purity and explain upgrade impact", async () => {
+  const notes = await fs.readFile(path.join(root, "RELEASE-NOTES.md"), "utf8");
+  const identity = notes.match(/## Artifact identity and upgrade impact[\s\S]*?(?=\r?\n# |$)/u)?.[0];
+  assert.ok(identity, "release notes must expose the artifact identity contract");
+
+  assert.match(
+    identity,
+    /releaseDigest[^。\r\n]*(?:path|路径)[^。\r\n]*SHA-256[^。\r\n]*(?:size|字节|大小)/iu,
+  );
+  assert.match(identity, /releaseDigest[^。\r\n]*(?:安装|current pointer|rollback|回滚)/iu);
+  assert.match(
+    identity,
+    /purityDigest[^。\r\n]*(?:purity receipt|纯度回执)[^。\r\n]*(?:通过|PASS|策略)/iu,
+  );
+  assert.match(
+    identity,
+    /(?:source|源码)[^。\r\n]*(?:config|配置)[^。\r\n]*(?:docs|文档)[^。\r\n]*(?:closure|闭包)[^。\r\n]*(?:改变|变化)[^。\r\n]*purityDigest/iu,
+  );
+  assert.match(identity, /rc\.8[^。\r\n]*rc\.9[^。\r\n]*purityDigest[^。\r\n]*(?:不同|变化)/iu);
+  assert.match(identity, /\.build-receipt\.json[^。\r\n]*(?:releaseDigest|purityDigest)/u);
+  assert.match(identity, /(?:install|verify)[^。\r\n]*RELEASE_DIGEST/u);
+  assert.match(identity, /release\/payload-manifest\.json[^。\r\n]*purityDigest/u);
+  assert.doesNotMatch(
+    identity,
+    /purityDigest\s*(?:=|:|为)\s*`?[a-f0-9]{64}`?/iu,
+    "untracked exact purity values must not be invented in source release notes",
+  );
+  assert.doesNotMatch(
+    identity,
+    /(?:post-rc\.8 local remediation candidate|remediation candidate 候选文档|尚未(?:提交|构建|发布))/iu,
+  );
+});
+
 test("the customer guide keeps the guided endpoint contract independent of release candidates", async () => {
   const guide = await fs.readFile(
     path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
@@ -595,6 +801,70 @@ test("the customer guide obtains the model endpoint hostname from an authoritati
     /OPENCODE_AUTH_CONTENT|OpenCodeAuthFile|auth\.json|Write-(?:Output|Host)[^\r\n]*(?:Config|baseURL|Endpoint)/iu,
     "endpoint discovery must neither read nor print authentication or resolved configuration",
   );
+});
+
+test("Generation onboarding freezes explicit model and environment choices across process boundaries", async () => {
+  const [guide, configuration, security] = await Promise.all([
+    fs.readFile(path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "CONFIGURATION.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "SECURITY-AND-OFFLINE.zh-CN.md"), "utf8"),
+  ]);
+  const collateral = `${guide}\n${configuration}\n${security}`;
+
+  assert.match(
+    collateral,
+    /OpenCode[^。\r\n]*(?:命令|工具调用)[^。\r\n]*(?:独立|不同)[^。\r\n]*(?:进程|process)/iu,
+    "the docs must make separate OpenCode tool processes explicit",
+  );
+  assert.match(
+    collateral,
+    /\$env:[^。]{0,200}(?:只|仅)[^。]{0,120}当前[^。]{0,120}(?:PowerShell|进程)[^。]{0,120}(?:不会|不能|不自动)[^。]{0,120}(?:持久|继承)/iu,
+  );
+  assert.match(
+    guide,
+    /(?:生成|注入)[^。\r\n]*INTRANET_BINDING_MAC_KEY[\s\S]*?generation-seal[\s\S]*?generation-verify[\s\S]*?configure[\s\S]*?start[^。\r\n]*(?:同一|一个)[^。\r\n]*PowerShell[^。\r\n]*(?:进程|会话)/iu,
+    "the manual path must stay in one process through start",
+  );
+  assert.match(
+    collateral,
+    /自动化[^。]{0,200}(?:同一个|单一)[^。]{0,120}(?:wrapper|包装)[^。]{0,120}进程[^。]{0,120}或者[^。]{0,120}secret manager/iu,
+  );
+  for (const reference of [
+    "INTRANET_BINDING_MAC_KEY",
+    "OPENCODE_AUTH_CONTENT",
+    "INTRANET_TARGET_BASE_URL",
+    "INTRANET_MODEL_ENDPOINT_HOST",
+  ]) assert.match(collateral, new RegExp(`重新注入[^。]{0,300}${reference}`, "iu"), reference);
+  assert.match(collateral, /不得[^。]{0,200}(?:明文|plaintext)[^。]{0,120}(?:临时文件|temp)/iu);
+  assert.match(
+    collateral,
+    /当前产品[^。]{0,160}(?:不提供|没有)[^。]{0,120}DPAPI[^。]{0,120}Credential Manager/iu,
+    "the docs must not claim product-managed Windows secret persistence",
+  );
+
+  assert.match(
+    guide,
+    /复用当前 OpenCode 模型[^。]{0,160}(?:onboarding|首次配置)[^。]{0,120}(?:发现|读取)[^。]{0,120}(?:确认|选择)[^。]{0,120}(?:冻结|封存)/iu,
+  );
+  assert.match(guide, /当前(?:发布|release)[^。]{0,160}(?:仍|继续)[^。]{0,120}(?:显式|明确)[^。]{0,120}provider[^。]{0,120}model/iu);
+  assert.match(guide, /不(?:支持|允许)[^。]{0,160}(?:运行时|runtime)[^。]{0,120}(?:动态继承|自动继承)/iu);
+  assert.match(
+    guide,
+    /私有[^。]{0,160}OPENCODE_CONFIG[^。]{0,160}--model[^。]{0,200}(?:漂移|变更|改变)/iu,
+    "private configuration and exact --model must have an operator-facing rationale",
+  );
+
+  assert.match(
+    guide,
+    /opencode-go\/<model-id>[^。]{0,160}(?:不能|不等于)[^。]{0,120}(?:endpoint|hostname)/iu,
+  );
+  assert.match(
+    guide,
+    /2026-08-04[^。]{0,160}OpenCode[^。]{0,120}Go[^。]{0,120}opencode\.ai[^。]{0,160}(?:时效|变化|复核)/iu,
+    "the known OpenCode Go hostname must be framed as time-sensitive documentation evidence",
+  );
+  assert.match(guide, /OpenCode 官方[^。]{0,160}(?:Docs|文档)[^。]{0,120}Go/u);
+  assert.match(guide, /opencode\.ai[^。]{0,160}(?:不是|不得作为)[^。]{0,160}(?:硬编码|runtime truth|运行时真值)/iu);
 });
 
 test("the customer guide binds reviewed-intranet to an explicit target hostname approval", async () => {
@@ -699,6 +969,46 @@ test("the customer guide keeps endpoint and network review outside the UI", asyn
   const controlledReview = uiSection.indexOf("当前受控 PowerShell 会话");
   const generationPreflight = uiSection.indexOf("运行 Generation 预检");
   assert.ok(controlledReview !== -1 && controlledReview < generationPreflight);
+});
+
+test("the customer guide explains the local SUT URL and dataset editors without weakening sealed boundaries", async () => {
+  const guide = await fs.readFile(
+    path.join(root, "release", "docs", "USER-GUIDE.zh-CN.md"),
+    "utf8",
+  );
+  const uiSection = guide.match(/## 8\.[^\r\n]*[\s\S]*?(?=\r?\n## 9\.)/u)?.[0];
+  assert.ok(uiSection, "the first Generation UI section must exist");
+
+  assert.match(uiSection, /被测系统 URL/u);
+  assert.match(
+    uiSection,
+    /neutral-loopback[\s\S]{0,180}(?:页面|UI)[\s\S]{0,120}(?:修改|更新)[\s\S]{0,180}(?:当前服务会话|service session)/iu,
+    "loopback target edits must be documented as session-local",
+  );
+  assert.match(
+    uiSection,
+    /(?:修改|更新)[\s\S]{0,240}(?:不调用|不会调用)[^。\r\n]*(?:OpenCode|模型)/iu,
+    "target editing must be documented as model-off",
+  );
+  assert.match(
+    uiSection,
+    /(?:修改|更新)[\s\S]{0,240}(?:失效|重新运行|重跑)[\s\S]{0,120}Generation 预检/iu,
+    "changing the target must require a fresh Generation preflight",
+  );
+  assert.match(
+    uiSection,
+    /reviewed-intranet[\s\S]{0,180}(?:不能|不可|禁用)[\s\S]{0,120}(?:页面|UI)[\s\S]{0,120}(?:修改|更新)[\s\S]{0,240}(?:重新封存|重封|reseal)/iu,
+    "reviewed intranet targets must remain outside the UI mutation boundary",
+  );
+
+  assert.match(uiSection, /数据集[^。\r\n]*表单模式/iu);
+  assert.match(uiSection, /高级 JSON/iu);
+  assert.match(uiSection, /string[\s\S]{0,80}number[\s\S]{0,80}boolean[\s\S]{0,80}null[\s\S]{0,80}object[\s\S]{0,80}array/iu);
+  assert.match(
+    uiSection,
+    /(?:保存|更新)[\s\S]{0,120}(?:不会|不)[\s\S]{0,80}自动[\s\S]{0,80}(?:绑定|改绑)[\s\S]{0,80}任务/iu,
+    "dataset saves must not silently rebind a task",
+  );
 });
 
 test("the ordinary Generation collateral documents local reviewed contract attestation without an OS-canary prerequisite", async () => {

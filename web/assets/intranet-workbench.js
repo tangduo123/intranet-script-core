@@ -1,6 +1,10 @@
 const STORAGE_KEY = "aiautotest.intranet.locale";
-const PROJECT_ID = "project-local";
+const PROJECT_STORAGE_KEY = "aiautotest.intranet.project";
+const PROJECT_HISTORY_STORAGE_KEY = "aiautotest.intranet.project-history";
+const PROJECT_HISTORY_LIMIT = 8;
+const DEFAULT_PROJECT_ID = "project-local";
 const ACTOR_ID = "local-operator";
+const DANGEROUS_DATASET_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 const copy = {
   zh: {
@@ -63,18 +67,38 @@ const copy = {
     selectTask: (title) => `选择任务：${title}`,
     choose: "选择",
     selected: "已选择",
-    dataLedgerTitle: "JSON 数据",
+    dataLedgerTitle: "数据集",
     datasetNameLabel: "数据集名称",
+    datasetFormMode: "表单模式",
+    datasetJsonMode: "高级 JSON",
+    newDataset: "新建",
+    datasetRecordNameLabel: "记录名称",
+    datasetRecordEnabled: "启用这条记录",
+    addDatasetRecord: "+新增记录",
+    duplicateDatasetRecord: "复制",
+    deleteDatasetRecord: "删除",
+    datasetFieldName: "字段名",
+    datasetFieldType: "类型",
+    datasetFieldValue: "值",
+    addDatasetField: "+添加字段",
+    removeDatasetField: "删除字段",
+    editDatasetRecord: (name) => `编辑记录：${name}`,
+    datasetFieldNameAt: (index) => `字段名 ${index}`,
+    datasetFieldTypeAt: (index) => `字段类型 ${index}`,
+    datasetFieldValueAt: (index) => `字段值 ${index}`,
+    datasetDraftUnsaved: "有未保存的数据更改。",
+    discardDatasetDraft: "当前数据集有未保存的更改。放弃这些更改吗？",
     datasetJsonLabel: "JSON 数据",
     datasetJsonHint: "records 中每条记录可用 enabled: false 暂停；嵌套字段和原始类型会被保留。",
     saveJson: "保存 JSON",
+    saveDataset: "保存数据集",
     savingJson: "正在保存…",
-    jsonSaved: "JSON 数据已保存",
-    saveJsonFailed: "JSON 数据未保存。请按提示修正后重试。",
-    loadingDatasets: "正在读取 JSON 数据…",
-    noDatasets: "还没有 JSON 数据。粘贴 records 数据后保存。",
-    datasetLoadFailed: "JSON 数据读取失败。请检查本机服务后重试。",
-    retryDatasets: "重试读取 JSON 数据",
+    jsonSaved: "数据集已保存",
+    saveJsonFailed: "数据集未保存。请按提示修正后重试。",
+    loadingDatasets: "正在读取数据集…",
+    noDatasets: "还没有数据集。从表单创建第一条记录即可开始。",
+    datasetLoadFailed: "数据集读取失败。请检查本机服务后重试。",
+    retryDatasets: "重试读取数据集",
     recordCounts: ({ enabled, disabled }) => `${enabled} 启用 · ${disabled} 停用`,
     version: (value) => `版本 ${value}`,
     ready: "预检通过",
@@ -319,9 +343,23 @@ const copy = {
     runUnknown: "—",
     settingsTitle: "本机边界",
     projectLabel: "项目",
+    projectSelectorLabel: "当前项目",
+    projectSelectorHint: "保留当前数据项目；已封存 Generation profile 项目会列出，需由你明确选择。",
+    switchProjectConfirm: "切换项目会在当前页面清除现有项目状态，并放弃未保存的数据集草稿；任务文本输入会保留。继续吗？",
     operatorLabel: "操作人",
-    networkLabel: "网络",
+    networkLabel: "控制服务网络",
     loopbackOnly: "仅 Windows loopback",
+    sutBaseUrlLabel: "被测系统 URL",
+    saveGenerationTarget: "应用被测系统 URL",
+    savingGenerationTarget: "正在应用…",
+    generationTargetSaved: "被测系统 URL 已更新；请重新运行 Generation 预检。",
+    sutBaseUrlSessionHint: "只在当前服务会话内生效；修改不调用模型，但会使旧 Generation 预检失效。",
+    sutBaseUrlSealedHint: "当前是受审内网 target；请通过重审和重新封存修改，页面不会绕过 host approval。",
+    sutBaseUrlUnavailable: "服务尚未开放可编辑的 target。",
+    targetPersistenceLabel: "Target 生效范围",
+    targetPersistenceSession: "当前服务会话",
+    targetPersistenceSealed: "已封存 profile",
+    generationTargetSaveFailed: "被测系统 URL 未更新。请检查 URL 和 target 类别。",
     blocker_DATASET_NOT_BOUND: "尚未绑定 JSON 数据版本",
     blocker_DATASET_NOT_FOUND: "已绑定的数据版本不存在",
     blocker_DATASET_DIGEST_DRIFT: "已绑定数据已变化，请重新选择版本",
@@ -344,6 +382,8 @@ const copy = {
     blocker_GENERATION_PROVIDER_UNSUPPORTED: "当前 provider 不在固定支持组合中",
     blocker_GENERATION_TOOLING_NOT_READY: "官方角色或浏览器工具尚未就绪",
     blocker_GENERATION_PROFILE_PATH_MISSING: "服务未收到 Generation profile；请在启动服务的同一 PowerShell 会话设置环境后重启",
+    blocker_GENERATION_PROJECT_SCOPE_MISMATCH: "当前项目与已封存 Generation profile 不一致；请选择 profile 对应项目",
+    blocker_GENERATION_OPENCODE_CLI_IDENTITY_INVALID: "OpenCode executable 身份校验失败；请重新安装或选择受支持的原生 CLI",
     blocker_GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED: "当前 OpenCode 不满足 Generation 能力合同；请查看缺失能力",
     blocker_GENERATION_DOCTOR_NOT_RUN: "OpenCode 能力需要重新验证",
     blocker_GENERATION_DOCTOR_RECEIPT_EXPIRED: "兼容性验证已过期；升级、替换或长时间停留后请重新验证",
@@ -356,9 +396,21 @@ const copy = {
     blocker_GENERATION_TOOL_IDENTITY_CHANGED: "doctor 后 OpenCode 或随附工具的二进制身份已变化；必须重新验证",
     blocker_GENERATION_SEAL_IDENTITY_CHANGED: "已封存 Generation profile 在验证后发生变化；请重新封存并重启服务",
     blocker_GENERATION_TARGET_BINDING_CHANGED: "受审目标绑定在验证后发生变化；请重新审核并验证",
+    recovery_select_generation_project: "切换到已封存 Generation profile 对应的项目；页面会重新加载该项目数据。",
     blocker_RUN_SCRIPT_NON_EXECUTING: "批准脚本含 HEALER_FIXME；只能记录 blocked / quarantined",
     blocker_RUN_NOT_EXECUTABLE: "冻结清单当前不可执行",
     error_DATASET_JSON_INVALID: "JSON 格式无效。请修正语法后重试。",
+    error_GENERATION_BASE_URL_INVALID: "被测系统 URL 无效；只接受不含账号、查询或 fragment 的 http/https URL。",
+    error_GENERATION_BASE_URL_NOT_LOOPBACK: "当前 profile 只允许 localhost、127.0.0.1 或 ::1。",
+    error_GENERATION_TARGET_UI_REVIEW_REQUIRED: "受审内网 target 必须重新审核并封存，不能在运行中直接修改。",
+    error_GENERATION_TARGET_INPUT_INVALID: "请只提交一个被测系统 URL。",
+    error_GENERATION_TARGET_CONFIGURATION_UNAVAILABLE: "当前 Generation runtime 不支持从页面修改 target。",
+    error_UI_DATASET_RECORDS_REQUIRED: "至少需要一条数据记录。",
+    error_UI_DATASET_RECORD_NAME_INVALID: "每条记录都需要不重复的名称。",
+    error_UI_DATASET_FIELD_NAME_INVALID: "每个字段都需要不重复的名称。",
+    error_UI_DATASET_VALUE_INVALID: "对象或数组字段的值必须是有效 JSON。",
+    error_UI_DATASET_NUMBER_INVALID: "数字字段必须是有限数字，且不能为空。",
+    error_UI_DATASET_NO_ENABLED_RECORDS: "至少需要启用一条记录。",
     error_DATASET_NO_ENABLED_RECORDS: "至少需要启用一条记录。",
     error_DATASET_RECORD_INVALID: "records 中每一项都必须是有效记录。",
     error_DATASET_VERSION_CONFLICT: "数据版本已变化。请刷新后基于最新版本编辑。",
@@ -517,18 +569,38 @@ const copy = {
     selectTask: (title) => `Select task: ${title}`,
     choose: "Select",
     selected: "Selected",
-    dataLedgerTitle: "JSON data",
+    dataLedgerTitle: "Datasets",
     datasetNameLabel: "Dataset name",
+    datasetFormMode: "Form mode",
+    datasetJsonMode: "Advanced JSON",
+    newDataset: "New",
+    datasetRecordNameLabel: "Record name",
+    datasetRecordEnabled: "Enable this record",
+    addDatasetRecord: "+ Add record",
+    duplicateDatasetRecord: "Duplicate",
+    deleteDatasetRecord: "Delete",
+    datasetFieldName: "Field name",
+    datasetFieldType: "Type",
+    datasetFieldValue: "Value",
+    addDatasetField: "+ Add field",
+    removeDatasetField: "Remove field",
+    editDatasetRecord: (name) => `Edit record: ${name}`,
+    datasetFieldNameAt: (index) => `Field name ${index}`,
+    datasetFieldTypeAt: (index) => `Field type ${index}`,
+    datasetFieldValueAt: (index) => `Field value ${index}`,
+    datasetDraftUnsaved: "This dataset has unsaved changes.",
+    discardDatasetDraft: "This dataset has unsaved changes. Discard them?",
     datasetJsonLabel: "JSON data",
     datasetJsonHint: "Set enabled: false on any record to park it. Nested fields and original types are preserved.",
     saveJson: "Save JSON",
+    saveDataset: "Save dataset",
     savingJson: "Saving…",
-    jsonSaved: "JSON data saved",
-    saveJsonFailed: "JSON data was not saved. Fix the indicated issue and try again.",
-    loadingDatasets: "Loading JSON data…",
-    noDatasets: "No JSON data yet. Paste a records payload and save it.",
-    datasetLoadFailed: "JSON data could not be loaded. Check the local service and try again.",
-    retryDatasets: "Retry JSON data",
+    jsonSaved: "Dataset saved",
+    saveJsonFailed: "The dataset was not saved. Fix the indicated issue and try again.",
+    loadingDatasets: "Loading datasets…",
+    noDatasets: "No datasets yet. Create the first record in the form to begin.",
+    datasetLoadFailed: "Datasets could not be loaded. Check the local service and try again.",
+    retryDatasets: "Retry datasets",
     recordCounts: ({ enabled, disabled }) => `${enabled} enabled · ${disabled} disabled`,
     version: (value) => `Version ${value}`,
     ready: "Preflight passed",
@@ -773,9 +845,23 @@ const copy = {
     runUnknown: "—",
     settingsTitle: "Local boundary",
     projectLabel: "Project",
+    projectSelectorLabel: "Current project",
+    projectSelectorHint: "The current data project is retained; sealed Generation-profile projects are listed for explicit selection.",
+    switchProjectConfirm: "Switching projects clears the current project state in this page and discards unsaved dataset drafts; task text input is preserved. Continue?",
     operatorLabel: "Operator",
-    networkLabel: "Network",
+    networkLabel: "Control-service network",
     loopbackOnly: "Windows loopback only",
+    sutBaseUrlLabel: "System under test URL",
+    saveGenerationTarget: "Apply SUT URL",
+    savingGenerationTarget: "Applying…",
+    generationTargetSaved: "The SUT URL was updated; run Generation preflight again.",
+    sutBaseUrlSessionHint: "Effective for this service session only. Updating it does not call a model, but invalidates the prior Generation preflight.",
+    sutBaseUrlSealedHint: "This is a reviewed intranet target. Change it through review and resealing; the page will not bypass host approval.",
+    sutBaseUrlUnavailable: "The service has not exposed an editable target.",
+    targetPersistenceLabel: "Target scope",
+    targetPersistenceSession: "Current service session",
+    targetPersistenceSealed: "Sealed profile",
+    generationTargetSaveFailed: "The SUT URL was not updated. Check the URL and target class.",
     blocker_DATASET_NOT_BOUND: "No JSON dataset version is bound",
     blocker_DATASET_NOT_FOUND: "The bound dataset version does not exist",
     blocker_DATASET_DIGEST_DRIFT: "The bound data changed; select its version again",
@@ -798,6 +884,8 @@ const copy = {
     blocker_GENERATION_PROVIDER_UNSUPPORTED: "The provider is outside the fixed supported combination",
     blocker_GENERATION_TOOLING_NOT_READY: "The official roles or browser tooling are not ready",
     blocker_GENERATION_PROFILE_PATH_MISSING: "The service did not receive the Generation profile; set it in the same PowerShell session and restart the service",
+    blocker_GENERATION_PROJECT_SCOPE_MISMATCH: "The current project does not match the sealed Generation profile; select the profile's project",
+    blocker_GENERATION_OPENCODE_CLI_IDENTITY_INVALID: "OpenCode executable identity verification failed; reinstall or select a supported native CLI",
     blocker_GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED: "This OpenCode CLI does not satisfy the Generation capability contract; inspect the missing capabilities",
     blocker_GENERATION_DOCTOR_NOT_RUN: "OpenCode capabilities require revalidation",
     blocker_GENERATION_DOCTOR_RECEIPT_EXPIRED: "Compatibility verification expired; revalidate after an upgrade, replacement, or extended delay",
@@ -810,9 +898,21 @@ const copy = {
     blocker_GENERATION_TOOL_IDENTITY_CHANGED: "The OpenCode or bundled-tool identity changed after doctor verification; revalidation is required",
     blocker_GENERATION_SEAL_IDENTITY_CHANGED: "The sealed Generation profile changed after verification; seal it again and restart the service",
     blocker_GENERATION_TARGET_BINDING_CHANGED: "The reviewed target binding changed after verification; review and verify it again",
+    recovery_select_generation_project: "Switch to the project bound by the sealed Generation profile; the page will reload that project's data.",
     blocker_RUN_SCRIPT_NON_EXECUTING: "The approved script contains HEALER_FIXME; only blocked / quarantined may be recorded",
     blocker_RUN_NOT_EXECUTABLE: "The frozen manifest is not currently executable",
     error_DATASET_JSON_INVALID: "The JSON is invalid. Fix its syntax and try again.",
+    error_GENERATION_BASE_URL_INVALID: "The SUT URL is invalid. Use an http/https URL without credentials, query text, or a fragment.",
+    error_GENERATION_BASE_URL_NOT_LOOPBACK: "This profile allows only localhost, 127.0.0.1, or ::1.",
+    error_GENERATION_TARGET_UI_REVIEW_REQUIRED: "A reviewed intranet target must be reviewed and sealed again; it cannot be changed in a running service.",
+    error_GENERATION_TARGET_INPUT_INVALID: "Submit exactly one SUT URL.",
+    error_GENERATION_TARGET_CONFIGURATION_UNAVAILABLE: "This Generation runtime does not support target changes from the page.",
+    error_UI_DATASET_RECORDS_REQUIRED: "At least one data record is required.",
+    error_UI_DATASET_RECORD_NAME_INVALID: "Every record needs a unique name.",
+    error_UI_DATASET_FIELD_NAME_INVALID: "Every field needs a unique name.",
+    error_UI_DATASET_VALUE_INVALID: "Object and array values must contain valid JSON.",
+    error_UI_DATASET_NUMBER_INVALID: "Number fields must contain a finite number and cannot be empty.",
+    error_UI_DATASET_NO_ENABLED_RECORDS: "At least one record must be enabled.",
     error_DATASET_NO_ENABLED_RECORDS: "At least one record must be enabled.",
     error_DATASET_RECORD_INVALID: "Every item in records must be a valid record.",
     error_DATASET_VERSION_CONFLICT: "The dataset version changed. Refresh before editing the latest version.",
@@ -915,6 +1015,12 @@ const copy = {
 
 const state = {
   locale: readLocale(),
+  projectId: readProjectId(),
+  projectHistory: readProjectHistory(),
+  availableProjectIds: [],
+  projectResolved: false,
+  generationProjectMatched: false,
+  loadedProjectId: null,
   tasks: [],
   datasets: [],
   tasksPending: true,
@@ -927,6 +1033,13 @@ const state = {
   datasetsController: null,
   selectedTaskId: null,
   selectedDatasetId: null,
+  datasetEditorMode: "form",
+  datasetDraft: emptyDatasetDraft(),
+  datasetDraftDirty: false,
+  datasetJsonDraftText: "",
+  datasetJsonDraftEdited: false,
+  activeDatasetRecordIndex: 0,
+  datasetValueDrafts: new Map(),
   preflight: null,
   preflightError: null,
   preflightPending: false,
@@ -940,6 +1053,9 @@ const state = {
   doctorOperation: "refresh",
   doctorEpoch: 0,
   doctorController: null,
+  targetConfiguration: null,
+  generationTargetPending: false,
+  generationTargetError: null,
   selectedProfileKey: null,
   scriptVersions: [],
   currentApproved: null,
@@ -982,7 +1098,10 @@ const state = {
   runDiscoveryController: null,
   activeRunId: null,
   activeRunSubmission: null,
+  projectRunActive: false,
   runCancelPending: false,
+  runCancelEpoch: 0,
+  runCancelController: null,
   runHistory: [],
   runHistoryPending: true,
   runHistoryError: null,
@@ -1000,10 +1119,20 @@ const state = {
   maintenanceHandoffConfirmations: new Set(),
   taskFormError: null,
   datasetFormError: null,
+  taskMutationPending: false,
+  datasetMutationPending: false,
   recovery: { source: "current", stale: false },
 };
 
 const elements = {
+  scopeNote: document.querySelector("#scopeNote"),
+  projectSelector: document.querySelector("#projectSelector"),
+  generationTargetForm: document.querySelector("#generationTargetForm"),
+  sutBaseUrl: document.querySelector("#sutBaseUrl"),
+  sutBaseUrlHint: document.querySelector("#sutBaseUrlHint"),
+  saveGenerationTarget: document.querySelector("#saveGenerationTarget"),
+  generationTargetError: document.querySelector("#generationTargetError"),
+  targetPersistence: document.querySelector("#targetPersistence"),
   taskList: document.querySelector("#taskList"),
   taskCount: document.querySelector("#taskCount"),
   recoveryBanner: document.querySelector("#recoveryBanner"),
@@ -1012,6 +1141,22 @@ const elements = {
   toast: document.querySelector("#toast"),
   datasetForm: document.querySelector("#datasetForm"),
   datasetFormError: document.querySelector("#datasetFormError"),
+  datasetName: document.querySelector("#datasetName"),
+  datasetFormMode: document.querySelector("#datasetFormMode"),
+  datasetJsonMode: document.querySelector("#datasetJsonMode"),
+  newDataset: document.querySelector("#newDataset"),
+  datasetFormEditor: document.querySelector("#datasetFormEditor"),
+  datasetJsonEditor: document.querySelector("#datasetJsonEditor"),
+  datasetJson: document.querySelector("#datasetJson"),
+  datasetRecordTabs: document.querySelector("#datasetRecordTabs"),
+  datasetRecordName: document.querySelector("#datasetRecordName"),
+  datasetRecordEnabled: document.querySelector("#datasetRecordEnabled"),
+  datasetFieldRows: document.querySelector("#datasetFieldRows"),
+  addDatasetRecord: document.querySelector("#addDatasetRecord"),
+  duplicateDatasetRecord: document.querySelector("#duplicateDatasetRecord"),
+  deleteDatasetRecord: document.querySelector("#deleteDatasetRecord"),
+  addDatasetField: document.querySelector("#addDatasetField"),
+  datasetDraftStatus: document.querySelector("#datasetDraftStatus"),
   datasetList: document.querySelector("#datasetList"),
   datasetCount: document.querySelector("#datasetCount"),
   selectedTaskSummary: document.querySelector("#selectedTaskSummary"),
@@ -1086,6 +1231,19 @@ document.querySelectorAll("[data-locale]").forEach((button) => {
 });
 elements.taskForm?.addEventListener("submit", createTask);
 elements.datasetForm?.addEventListener("submit", saveDataset);
+elements.projectSelector?.addEventListener("change", changeProject);
+elements.generationTargetForm?.addEventListener("submit", saveGenerationTarget);
+elements.datasetName?.addEventListener("input", updateDatasetName);
+elements.datasetFormMode?.addEventListener("click", () => switchDatasetEditorMode("form"));
+elements.datasetJsonMode?.addEventListener("click", () => switchDatasetEditorMode("json"));
+elements.newDataset?.addEventListener("click", startNewDataset);
+elements.datasetJson?.addEventListener("input", markDatasetDraftDirty);
+elements.datasetRecordName?.addEventListener("input", updateDatasetRecordName);
+elements.datasetRecordEnabled?.addEventListener("change", updateDatasetRecordEnabled);
+elements.addDatasetRecord?.addEventListener("click", addDatasetRecord);
+elements.duplicateDatasetRecord?.addEventListener("click", duplicateDatasetRecord);
+elements.deleteDatasetRecord?.addEventListener("click", deleteDatasetRecord);
+elements.addDatasetField?.addEventListener("click", addDatasetField);
 elements.bindDataset?.addEventListener("click", bindDataset);
 elements.generationRefresh?.addEventListener("click", loadGenerationDoctor);
 elements.generationPreflight?.addEventListener("click", runGenerationPreflight);
@@ -1107,10 +1265,9 @@ elements.reloadRunDetail?.addEventListener("click", () => {
 globalThis.addEventListener("pagehide", disposeArtifactResources);
 
 applyLocale();
+renderLocalSettings();
+renderDatasetEditor();
 loadGenerationDoctor();
-loadTasks();
-loadDatasets();
-loadRunHistory();
 
 function readLocale() {
   try {
@@ -1118,6 +1275,57 @@ function readLocale() {
   } catch {
     return "zh";
   }
+}
+
+function readProjectId() {
+  try {
+    const stored = localStorage.getItem(PROJECT_STORAGE_KEY);
+    return isValidProjectId(stored) ? stored : DEFAULT_PROJECT_ID;
+  } catch {
+    return DEFAULT_PROJECT_ID;
+  }
+}
+
+function writeProjectId(projectId) {
+  try {
+    localStorage.setItem(PROJECT_STORAGE_KEY, projectId);
+  } catch {
+    // A storage-denied browser can still use the current page scope.
+  }
+}
+
+function readProjectHistory() {
+  try {
+    const raw = localStorage.getItem(PROJECT_HISTORY_STORAGE_KEY);
+    if (typeof raw !== "string" || raw.length > 4_096) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const history = [];
+    for (const projectId of parsed) {
+      if (!isValidProjectId(projectId) || history.includes(projectId)) continue;
+      history.push(projectId);
+      if (history.length === PROJECT_HISTORY_LIMIT) break;
+    }
+    return history;
+  } catch {
+    return [];
+  }
+}
+
+function rememberProjectIds(...projectIds) {
+  state.projectHistory = [...new Set([
+    ...projectIds.filter(isValidProjectId),
+    ...state.projectHistory.filter(isValidProjectId),
+  ])].slice(0, PROJECT_HISTORY_LIMIT);
+  try {
+    localStorage.setItem(PROJECT_HISTORY_STORAGE_KEY, JSON.stringify(state.projectHistory));
+  } catch {
+    // A storage-denied browser still keeps this page's bounded project history.
+  }
+}
+
+function isValidProjectId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(value);
 }
 
 function setLocale(locale) {
@@ -1130,6 +1338,7 @@ function setLocale(locale) {
   applyLocale();
   renderTasks();
   renderDatasets();
+  renderDatasetEditor();
   renderBinding();
   renderPreflight();
   renderWorkflow();
@@ -1160,7 +1369,251 @@ function applyLocale() {
   if (elements.runSelectionList) {
     elements.runSelectionList.setAttribute("aria-label", dictionary.runSelectionListLabel);
   }
+  renderLocalSettings();
   renderRecovery();
+}
+
+function syncDoctorSettings(payload) {
+  const projectBinding = payload?.projectBinding || {};
+  state.availableProjectIds = Array.isArray(projectBinding.availableProjectIds)
+    ? [...new Set(projectBinding.availableProjectIds.filter(isValidProjectId))].sort()
+    : [];
+  state.targetConfiguration = normalizeTargetConfiguration(payload?.targetConfiguration);
+  renderLocalSettings();
+  const resolved = isValidProjectId(projectBinding.requestedProjectId)
+    && projectBinding.requestedProjectId === state.projectId;
+  state.generationProjectMatched = resolved && projectBinding.matched === true;
+  if (resolved) resolveProjectScope();
+  else suspendProjectScope();
+  return false;
+}
+
+function resolveProjectScope() {
+  const needsLoad = state.loadedProjectId !== state.projectId;
+  state.projectResolved = true;
+  state.loadedProjectId = state.projectId;
+  renderRecovery();
+  renderLocalSettings();
+  if (!needsLoad) return;
+  loadTasks();
+  loadDatasets();
+  loadRunHistory();
+}
+
+function suspendProjectScope() {
+  if (state.projectResolved) {
+    state.tasksController?.abort();
+    state.datasetsController?.abort();
+    state.tasksEpoch += 1;
+    state.datasetsEpoch += 1;
+    cancelTaskScopedRequests();
+    cancelRunScopedRequests();
+  }
+  state.projectResolved = false;
+  state.generationProjectMatched = false;
+  renderRecovery();
+  renderLocalSettings();
+}
+
+function switchProjectInPage(nextProjectId) {
+  if (
+    !isValidProjectId(nextProjectId)
+    || nextProjectId === state.projectId
+    || isProjectSwitchBlocked()
+  ) return;
+  const previousProjectId = state.projectId;
+  suspendProjectScope();
+  state.tasks = [];
+  state.datasets = [];
+  state.selectedTaskId = null;
+  state.selectedDatasetId = null;
+  state.tasksPending = true;
+  state.datasetsPending = true;
+  state.taskLoadError = null;
+  state.datasetLoadError = null;
+  resetRunScopedState();
+  state.recovery = { source: "current", stale: false };
+  resetTaskScopedState();
+  hydrateDatasetDraft(null);
+  state.projectId = nextProjectId;
+  rememberProjectIds(previousProjectId, nextProjectId);
+  state.generationProjectMatched = false;
+  state.loadedProjectId = null;
+  writeProjectId(nextProjectId);
+  renderLocalSettings();
+  renderTasks();
+  renderDatasets();
+  renderDatasetEditor();
+  renderBinding();
+  renderWorkflow();
+  renderRunCatalog();
+  renderRunPreview();
+  renderRunControls();
+  renderRunHistory();
+  renderRunDetail();
+  loadGenerationDoctor();
+}
+
+function normalizeTargetConfiguration(value) {
+  if (!value || typeof value !== "object") return null;
+  if (
+    value.targetClass === "neutral-loopback"
+    && value.editable === true
+    && value.persistence === "service-session"
+    && typeof value.baseUrl === "string"
+  ) {
+    try {
+      const parsed = new URL(value.baseUrl);
+      const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      if (
+        !["http:", "https:"].includes(parsed.protocol)
+        || !["127.0.0.1", "::1", "localhost"].includes(hostname)
+        || parsed.username
+        || parsed.password
+        || parsed.search
+        || parsed.hash
+      ) return null;
+      return { ...value };
+    } catch {
+      return null;
+    }
+  }
+  if (
+    value.targetClass === "reviewed-intranet"
+    && value.editable === false
+    && value.persistence === "sealed-profile"
+    && value.baseUrl === null
+  ) return { ...value };
+  return null;
+}
+
+function renderLocalSettings() {
+  const dictionary = copy[state.locale];
+  if (elements.scopeNote) {
+    elements.scopeNote.textContent = state.locale === "en"
+      ? `Local ${state.projectId} only · Operator ${ACTOR_ID}`
+      : `仅限本机 ${state.projectId} · 操作人 ${ACTOR_ID}`;
+  }
+  if (elements.projectSelector) {
+    const projectIds = [...new Set([
+      state.projectId,
+      ...state.projectHistory,
+      ...state.availableProjectIds,
+    ])].sort();
+    elements.projectSelector.innerHTML = "";
+    for (const projectId of projectIds) {
+      const option = document.createElement("option");
+      option.value = projectId;
+      option.textContent = projectId;
+      option.selected = projectId === state.projectId;
+      elements.projectSelector.append(option);
+    }
+    elements.projectSelector.disabled = projectIds.length < 2 || isProjectSwitchBlocked();
+  }
+  const configuration = state.targetConfiguration;
+  const editable = Boolean(
+    configuration?.editable
+    && state.projectResolved
+    && state.generationProjectMatched
+  );
+  const stale = Boolean(state.recovery?.stale || state.recovery?.source === "last-good");
+  if (elements.sutBaseUrl) {
+    if (document.activeElement !== elements.sutBaseUrl || !state.generationTargetPending) {
+      elements.sutBaseUrl.value = editable ? configuration.baseUrl : "";
+    }
+    elements.sutBaseUrl.disabled = !editable || stale || state.generationTargetPending;
+    elements.sutBaseUrl.required = editable;
+  }
+  if (elements.saveGenerationTarget) {
+    elements.saveGenerationTarget.disabled = !editable || stale || state.generationTargetPending;
+    elements.saveGenerationTarget.textContent = state.generationTargetPending
+      ? dictionary.savingGenerationTarget
+      : dictionary.saveGenerationTarget;
+  }
+  if (elements.sutBaseUrlHint) {
+    elements.sutBaseUrlHint.textContent = editable
+      ? dictionary.sutBaseUrlSessionHint
+      : configuration?.targetClass === "reviewed-intranet"
+        ? dictionary.sutBaseUrlSealedHint
+        : dictionary.sutBaseUrlUnavailable;
+  }
+  if (elements.targetPersistence) {
+    elements.targetPersistence.textContent = configuration?.persistence === "service-session"
+      ? dictionary.targetPersistenceSession
+      : configuration?.persistence === "sealed-profile"
+        ? dictionary.targetPersistenceSealed
+        : "—";
+  }
+  if (elements.generationTargetError) {
+    elements.generationTargetError.hidden = !state.generationTargetError;
+    elements.generationTargetError.textContent = state.generationTargetError
+      ? localizedError(state.generationTargetError, "generationTargetSaveFailed")
+      : "";
+  }
+}
+
+function isProjectSwitchBlocked() {
+  return Boolean(
+    state.taskMutationPending
+    || state.datasetMutationPending
+    || state.generationTargetPending
+    || (state.doctorPending && state.doctorOperation === "preflight")
+    || state.runPreviewPending
+    || state.runPending
+    || state.runCancelPending
+    || state.activeRunId
+    || state.projectRunActive
+    || state.runHistoryPending
+  );
+}
+
+function changeProject(event) {
+  const nextProjectId = event.currentTarget.value;
+  if (!isValidProjectId(nextProjectId) || nextProjectId === state.projectId) return;
+  if (isProjectSwitchBlocked()) {
+    renderLocalSettings();
+    return;
+  }
+  if (!globalThis.confirm(copy[state.locale].switchProjectConfirm)) {
+    renderLocalSettings();
+    return;
+  }
+  switchProjectInPage(nextProjectId);
+}
+
+async function saveGenerationTarget(event) {
+  event.preventDefault();
+  if (
+    state.generationTargetPending
+    || !state.generationProjectMatched
+    || !state.targetConfiguration?.editable
+  ) return;
+  const baseUrl = String(elements.sutBaseUrl?.value || "").trim();
+  state.generationTargetPending = true;
+  state.generationTargetError = null;
+  renderLocalSettings();
+  try {
+    const payload = await api("/api/intranet/generation/target", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": makeIdempotencyKey("ui-generation-target"),
+      },
+      body: JSON.stringify({ baseUrl }),
+    });
+    state.doctor = payload;
+    syncDoctorSettings(payload);
+    syncSelectedProfile();
+    showToast(copy[state.locale].generationTargetSaved);
+  } catch (error) {
+    state.generationTargetError = error;
+  } finally {
+    state.generationTargetPending = false;
+    renderLocalSettings();
+    renderDoctor();
+    renderProfiles();
+    renderGenerationControls();
+  }
 }
 
 async function loadGenerationDoctor() {
@@ -1177,6 +1630,7 @@ async function loadGenerationDoctor() {
     const payload = await api("/api/intranet/generation/doctor", { signal: controller.signal });
     if (epoch !== state.doctorEpoch) return;
     state.doctor = payload;
+    if (syncDoctorSettings(payload)) return;
     syncSelectedProfile();
   } catch (error) {
     if (error?.name === "AbortError" || epoch !== state.doctorEpoch) return;
@@ -1196,13 +1650,14 @@ async function loadGenerationDoctor() {
 }
 
 async function runGenerationPreflight() {
-  if (state.doctorPending) return;
+  if (state.doctorPending || !state.projectResolved || !state.generationProjectMatched) return;
   state.doctorPending = true;
   state.doctorOperation = "preflight";
   state.doctorError = null;
+  renderLocalSettings();
   renderDoctor();
   try {
-    state.doctor = await api("/api/intranet/generation/preflight", {
+    const payload = await api("/api/intranet/generation/preflight", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1210,12 +1665,15 @@ async function runGenerationPreflight() {
       },
       body: "{}",
     });
+    state.doctor = payload;
+    syncDoctorSettings(payload);
     syncSelectedProfile();
   } catch (error) {
     state.doctorError = error;
   } finally {
     state.doctorPending = false;
     state.doctorOperation = null;
+    renderLocalSettings();
     renderDoctor();
     renderProfiles();
     renderGenerationControls();
@@ -1234,7 +1692,9 @@ function renderDoctor() {
       : dictionary.refreshGenerationReadiness;
   }
   if (elements.generationPreflight) {
-    elements.generationPreflight.disabled = state.doctorPending;
+    elements.generationPreflight.disabled = state.doctorPending
+      || !state.projectResolved
+      || !state.generationProjectMatched;
     elements.generationPreflight.textContent = state.doctorPending && state.doctorOperation === "preflight"
       ? dictionary.runningGenerationPreflight
       : dictionary.runGenerationPreflight;
@@ -1417,7 +1877,15 @@ async function loadDatasets() {
     state.datasets = Array.isArray(payload.datasets) ? payload.datasets : [];
     if (payload.recovery?.stale) state.recovery = payload.recovery;
     if (!state.datasets.some((dataset) => dataset.id === state.selectedDatasetId)) {
-      state.selectedDatasetId = state.datasets[0]?.id || null;
+      const draftDatasetId = state.datasetDraft.datasetId;
+      state.selectedDatasetId = state.datasets.some((dataset) => dataset.id === draftDatasetId)
+        ? draftDatasetId
+        : state.datasetDraftDirty
+          ? null
+          : state.datasets[0]?.id || null;
+    }
+    if (!state.datasetDraftDirty) {
+      hydrateDatasetDraft(selectedDataset());
     }
   } catch (error) {
     if (error?.name === "AbortError" || epoch !== state.datasetsEpoch) return;
@@ -1428,6 +1896,7 @@ async function loadDatasets() {
       state.datasetsController = null;
       elements.datasetList.setAttribute("aria-busy", "false");
       renderDatasets();
+      renderDatasetEditor();
       renderBinding();
       renderWorkflow();
       renderRecovery();
@@ -1594,6 +2063,495 @@ function renderDatasets() {
   elements.datasetList.append(fragment);
 }
 
+function emptyDatasetDraft() {
+  return {
+    datasetId: null,
+    expectedVersion: null,
+    name: "",
+    records: [{ name: "default", enabled: true, data: {} }],
+  };
+}
+
+function cloneDatasetRecords(records) {
+  if (!Array.isArray(records) || records.length === 0) return emptyDatasetDraft().records;
+  return records.map((record) => ({
+    name: typeof record?.name === "string" ? record.name : "",
+    enabled: record?.enabled !== false,
+    data: record?.data && typeof record.data === "object" && !Array.isArray(record.data)
+      ? JSON.parse(JSON.stringify(record.data))
+      : {},
+  }));
+}
+
+function hydrateDatasetDraft(dataset) {
+  state.datasetDraft = dataset
+    ? {
+        datasetId: dataset.id || null,
+        expectedVersion: Number.isSafeInteger(dataset.version) ? dataset.version : null,
+        name: dataset.name || "",
+        records: cloneDatasetRecords(dataset.records),
+      }
+    : emptyDatasetDraft();
+  state.datasetEditorMode = "form";
+  state.activeDatasetRecordIndex = 0;
+  state.datasetValueDrafts = new Map();
+  state.datasetDraftDirty = false;
+  state.datasetJsonDraftText = serializeDatasetDraft();
+  state.datasetJsonDraftEdited = false;
+  state.datasetFormError = null;
+}
+
+function confirmDiscardDatasetDraft() {
+  return !state.datasetDraftDirty || globalThis.confirm(copy[state.locale].discardDatasetDraft);
+}
+
+function startNewDataset() {
+  if (state.recovery?.stale || !confirmDiscardDatasetDraft()) return;
+  state.selectedDatasetId = null;
+  hydrateDatasetDraft(null);
+  renderDatasets();
+  renderDatasetEditor();
+  renderBinding();
+}
+
+function updateDatasetName(event) {
+  state.datasetDraft.name = event.currentTarget.value;
+  markDatasetDraftDirty();
+}
+
+function currentDatasetDraftRecord() {
+  return state.datasetDraft.records[state.activeDatasetRecordIndex] || null;
+}
+
+function updateDatasetRecordName(event) {
+  const record = currentDatasetDraftRecord();
+  if (!record) return;
+  record.name = event.currentTarget.value;
+  markDatasetDraftDirty();
+  renderDatasetRecordTabs();
+}
+
+function updateDatasetRecordEnabled(event) {
+  const record = currentDatasetDraftRecord();
+  if (!record) return;
+  record.enabled = event.currentTarget.checked;
+  markDatasetDraftDirty();
+}
+
+function markDatasetDraftDirty(event) {
+  if (event?.currentTarget === elements.datasetJson) {
+    state.datasetJsonDraftText = elements.datasetJson.value;
+    state.datasetJsonDraftEdited = true;
+  }
+  state.datasetDraftDirty = true;
+  if (elements.datasetDraftStatus) elements.datasetDraftStatus.hidden = false;
+}
+
+function addDatasetRecord() {
+  if (state.recovery?.stale) return;
+  const usedNames = new Set(state.datasetDraft.records.map((record) => record.name));
+  let suffix = state.datasetDraft.records.length + 1;
+  let name = `record-${suffix}`;
+  while (usedNames.has(name)) name = `record-${++suffix}`;
+  state.datasetDraft.records.push({ name, enabled: true, data: {} });
+  state.activeDatasetRecordIndex = state.datasetDraft.records.length - 1;
+  markDatasetDraftDirty();
+  renderDatasetEditor();
+}
+
+function duplicateDatasetRecord() {
+  if (state.recovery?.stale) return;
+  const source = currentDatasetDraftRecord();
+  if (!source) return;
+  const usedNames = new Set(state.datasetDraft.records.map((record) => record.name));
+  let suffix = 1;
+  let name = `${source.name || "record"}-copy`;
+  while (usedNames.has(name)) name = `${source.name || "record"}-copy-${++suffix}`;
+  state.datasetDraft.records.push({
+    name,
+    enabled: source.enabled !== false,
+    data: JSON.parse(JSON.stringify(source.data || {})),
+  });
+  state.activeDatasetRecordIndex = state.datasetDraft.records.length - 1;
+  markDatasetDraftDirty();
+  renderDatasetEditor();
+}
+
+function deleteDatasetRecord() {
+  if (state.recovery?.stale || state.datasetDraft.records.length <= 1) return;
+  const [removed] = state.datasetDraft.records.splice(state.activeDatasetRecordIndex, 1);
+  state.datasetValueDrafts.delete(removed);
+  state.activeDatasetRecordIndex = Math.min(state.activeDatasetRecordIndex, state.datasetDraft.records.length - 1);
+  markDatasetDraftDirty();
+  renderDatasetEditor();
+}
+
+function addDatasetField() {
+  if (state.recovery?.stale) return;
+  const record = currentDatasetDraftRecord();
+  if (!record) return;
+  const usedNames = new Set(Object.keys(record.data));
+  let suffix = usedNames.size + 1;
+  let key = "field";
+  while (usedNames.has(key)) key = `field${suffix++}`;
+  record.data[key] = "";
+  markDatasetDraftDirty();
+  renderDatasetFieldRows();
+}
+
+function switchDatasetEditorMode(mode) {
+  if (mode !== "form" && mode !== "json") return;
+  if (mode === state.datasetEditorMode) return;
+  if (
+    mode === "form"
+    && (state.datasetJsonDraftEdited || !hasInvalidDatasetValueDraft())
+    && !applyJsonDraftToForm()
+  ) return;
+  if (mode === "json") {
+    state.datasetJsonDraftText = serializeDatasetDraft();
+    state.datasetJsonDraftEdited = false;
+  }
+  state.datasetEditorMode = mode;
+  renderDatasetEditor();
+}
+
+function applyJsonDraftToForm() {
+  try {
+    const parsed = JSON.parse(state.datasetJsonDraftText);
+    if (!parsed || !Array.isArray(parsed.records) || parsed.records.length === 0) {
+      throw Object.assign(new Error("records required"), { code: "UI_DATASET_RECORDS_REQUIRED" });
+    }
+    state.datasetDraft.records = cloneDatasetRecords(parsed.records);
+    state.datasetValueDrafts = new Map();
+    state.datasetJsonDraftEdited = false;
+    state.activeDatasetRecordIndex = Math.min(state.activeDatasetRecordIndex, state.datasetDraft.records.length - 1);
+    state.datasetFormError = null;
+    renderFormErrors();
+    return true;
+  } catch (error) {
+    state.datasetFormError = error?.code ? error : Object.assign(error, { code: "DATASET_JSON_INVALID" });
+    renderFormErrors();
+    return false;
+  }
+}
+
+function serializeDatasetDraft() {
+  return JSON.stringify({ records: state.datasetDraft.records }, null, 2);
+}
+
+function renderDatasetEditor() {
+  if (!elements.datasetForm) return;
+  const dictionary = copy[state.locale];
+  const stale = Boolean(state.recovery?.stale || state.recovery?.source === "last-good");
+  const controlsBlocked = stale || !state.projectResolved || state.datasetMutationPending;
+  elements.datasetName.value = state.datasetDraft.name;
+  elements.datasetFormMode.setAttribute("aria-pressed", String(state.datasetEditorMode === "form"));
+  elements.datasetJsonMode.setAttribute("aria-pressed", String(state.datasetEditorMode === "json"));
+  elements.datasetFormMode.disabled = controlsBlocked;
+  elements.datasetJsonMode.disabled = controlsBlocked;
+  elements.datasetFormEditor.hidden = state.datasetEditorMode !== "form";
+  elements.datasetJsonEditor.hidden = state.datasetEditorMode !== "json";
+  elements.datasetJson.value = state.datasetJsonDraftText || serializeDatasetDraft();
+  elements.datasetDraftStatus.hidden = !state.datasetDraftDirty;
+  elements.datasetDraftStatus.textContent = dictionary.datasetDraftUnsaved;
+  elements.newDataset.disabled = controlsBlocked;
+  elements.addDatasetRecord.disabled = controlsBlocked;
+  elements.addDatasetField.disabled = controlsBlocked;
+  elements.deleteDatasetRecord.disabled = controlsBlocked || state.datasetDraft.records.length <= 1;
+  elements.duplicateDatasetRecord.disabled = controlsBlocked || !currentDatasetDraftRecord();
+  renderDatasetRecordTabs();
+  const record = currentDatasetDraftRecord();
+  elements.datasetRecordName.value = record?.name || "";
+  elements.datasetRecordEnabled.checked = record?.enabled !== false;
+  elements.datasetRecordName.disabled = controlsBlocked || !record;
+  elements.datasetRecordEnabled.disabled = controlsBlocked || !record;
+  renderDatasetFieldRows();
+}
+
+function renderDatasetRecordTabs() {
+  if (!elements.datasetRecordTabs) return;
+  const dictionary = copy[state.locale];
+  elements.datasetRecordTabs.innerHTML = "";
+  state.datasetDraft.records.forEach((record, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "record-tab";
+    button.setAttribute("aria-pressed", String(index === state.activeDatasetRecordIndex));
+    button.setAttribute("aria-label", dictionary.editDatasetRecord(record.name || index + 1));
+    button.textContent = record.name || `#${index + 1}`;
+    button.disabled = Boolean(
+      state.recovery?.stale
+      || state.recovery?.source === "last-good"
+      || !state.projectResolved
+      || state.datasetMutationPending
+    );
+    button.addEventListener("click", () => {
+      state.activeDatasetRecordIndex = index;
+      renderDatasetEditor();
+    });
+    elements.datasetRecordTabs.append(button);
+  });
+}
+
+function datasetValueType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "object") return "object";
+  if (typeof value === "number" || typeof value === "boolean") return typeof value;
+  return "string";
+}
+
+function defaultDatasetValue(type) {
+  if (type === "number") return 0;
+  if (type === "boolean") return true;
+  if (type === "null") return null;
+  if (type === "object") return {};
+  if (type === "array") return [];
+  return "";
+}
+
+function datasetValueDraft(record, key) {
+  return state.datasetValueDrafts.get(record)?.get(key) || null;
+}
+
+function setDatasetValueDraft(record, key, text, code) {
+  let drafts = state.datasetValueDrafts.get(record);
+  if (!drafts) {
+    drafts = new Map();
+    state.datasetValueDrafts.set(record, drafts);
+  }
+  drafts.set(key, { text, invalid: true, code });
+}
+
+function clearDatasetValueDraft(record, key) {
+  const drafts = state.datasetValueDrafts.get(record);
+  if (!drafts) return;
+  drafts.delete(key);
+  if (drafts.size === 0) state.datasetValueDrafts.delete(record);
+}
+
+function moveDatasetValueDraft(record, fromKey, toKey) {
+  const draft = datasetValueDraft(record, fromKey);
+  if (!draft) return;
+  clearDatasetValueDraft(record, fromKey);
+  setDatasetValueDraft(record, toKey, draft.text, draft.code);
+}
+
+function firstInvalidDatasetValueDraft() {
+  for (const drafts of state.datasetValueDrafts.values()) {
+    for (const draft of drafts.values()) {
+      if (draft.invalid) return draft;
+    }
+  }
+  return null;
+}
+
+function hasInvalidDatasetValueDraft() {
+  return Boolean(firstInvalidDatasetValueDraft());
+}
+
+function renderDatasetFieldRows() {
+  if (!elements.datasetFieldRows) return;
+  const dictionary = copy[state.locale];
+  const stale = Boolean(state.recovery?.stale || state.recovery?.source === "last-good");
+  const controlsBlocked = stale || !state.projectResolved || state.datasetMutationPending;
+  const record = currentDatasetDraftRecord();
+  elements.datasetFieldRows.innerHTML = "";
+  if (!record) return;
+  Object.entries(record.data).forEach(([key, value], fieldIndex) => {
+    const index = fieldIndex + 1;
+    const row = document.createElement("div");
+    row.className = "dataset-field-row";
+
+    const name = document.createElement("input");
+    name.type = "text";
+    name.value = key;
+    name.disabled = controlsBlocked;
+    name.setAttribute("aria-label", dictionary.datasetFieldNameAt(index));
+    name.addEventListener("change", () => {
+      const nextKey = name.value.trim();
+      if (nextKey === key) {
+        name.value = key;
+        name.removeAttribute("aria-invalid");
+        return;
+      }
+      const errorCode = DANGEROUS_DATASET_KEYS.has(nextKey)
+        ? "DATASET_DANGEROUS_KEY"
+        : !nextKey || Object.hasOwn(record.data, nextKey)
+          ? "UI_DATASET_FIELD_NAME_INVALID"
+          : null;
+      if (errorCode) {
+        name.value = key;
+        name.setAttribute("aria-invalid", "true");
+        state.datasetFormError = { code: errorCode };
+        renderFormErrors();
+        return;
+      }
+      const fieldValue = record.data[key];
+      delete record.data[key];
+      record.data[nextKey] = fieldValue;
+      moveDatasetValueDraft(record, key, nextKey);
+      if (["DATASET_DANGEROUS_KEY", "UI_DATASET_FIELD_NAME_INVALID"].includes(state.datasetFormError?.code)) {
+        state.datasetFormError = null;
+        renderFormErrors();
+      }
+      markDatasetDraftDirty();
+      renderDatasetFieldRows();
+    });
+
+    const type = document.createElement("select");
+    type.disabled = controlsBlocked;
+    type.setAttribute("aria-label", dictionary.datasetFieldTypeAt(index));
+    for (const optionValue of ["string", "number", "boolean", "null", "object", "array"]) {
+      const option = document.createElement("option");
+      option.value = optionValue;
+      option.textContent = optionValue;
+      type.append(option);
+    }
+    type.value = datasetValueType(value);
+    type.addEventListener("change", () => {
+      clearDatasetValueDraft(record, key);
+      record.data[key] = defaultDatasetValue(type.value);
+      markDatasetDraftDirty();
+      renderDatasetFieldRows();
+    });
+
+    const valueEditor = makeDatasetValueEditor(record, key, value, index, controlsBlocked);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "field-remove-button";
+    remove.disabled = controlsBlocked;
+    remove.setAttribute("aria-label", `${dictionary.removeDatasetField}: ${key}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      clearDatasetValueDraft(record, key);
+      delete record.data[key];
+      markDatasetDraftDirty();
+      renderDatasetFieldRows();
+    });
+    row.append(name, type, valueEditor, remove);
+    elements.datasetFieldRows.append(row);
+  });
+}
+
+function makeDatasetValueEditor(record, key, value, index, stale) {
+  const type = datasetValueType(value);
+  const label = copy[state.locale].datasetFieldValueAt(index);
+  if (type === "boolean") {
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", label);
+    select.disabled = stale;
+    for (const optionValue of ["true", "false"]) {
+      const option = document.createElement("option");
+      option.value = optionValue;
+      option.textContent = optionValue;
+      select.append(option);
+    }
+    select.value = String(value);
+    select.addEventListener("change", () => {
+      record.data[key] = select.value === "true";
+      markDatasetDraftDirty();
+    });
+    return select;
+  }
+  if (type === "null") {
+    const output = document.createElement("output");
+    output.className = "null-value";
+    output.setAttribute("aria-label", label);
+    output.textContent = "null";
+    return output;
+  }
+  if (type === "object" || type === "array") {
+    const textarea = document.createElement("textarea");
+    textarea.rows = 2;
+    const persistedDraft = datasetValueDraft(record, key);
+    textarea.value = persistedDraft?.text ?? JSON.stringify(value);
+    textarea.disabled = stale;
+    textarea.spellcheck = false;
+    textarea.setAttribute("aria-label", label);
+    if (persistedDraft?.invalid) textarea.setAttribute("aria-invalid", "true");
+    textarea.addEventListener("input", () => {
+      try {
+        const parsed = JSON.parse(textarea.value);
+        if ((type === "array" && !Array.isArray(parsed)) || (type === "object" && (!parsed || Array.isArray(parsed) || typeof parsed !== "object"))) {
+          throw new Error("wrong JSON value type");
+        }
+        record.data[key] = parsed;
+        clearDatasetValueDraft(record, key);
+        textarea.removeAttribute("aria-invalid");
+        if (state.datasetFormError?.code === "UI_DATASET_VALUE_INVALID" && !hasInvalidDatasetValueDraft()) {
+          state.datasetFormError = null;
+          renderFormErrors();
+        }
+      } catch {
+        setDatasetValueDraft(record, key, textarea.value, "UI_DATASET_VALUE_INVALID");
+        textarea.setAttribute("aria-invalid", "true");
+        state.datasetFormError = { code: "UI_DATASET_VALUE_INVALID" };
+        renderFormErrors();
+      }
+      markDatasetDraftDirty();
+    });
+    return textarea;
+  }
+  const input = document.createElement("input");
+  input.type = type === "number" ? "number" : "text";
+  const persistedDraft = type === "number" ? datasetValueDraft(record, key) : null;
+  if (type === "number") input.step = "any";
+  input.value = persistedDraft?.text ?? String(value);
+  input.disabled = stale;
+  input.setAttribute("aria-label", label);
+  if (persistedDraft?.invalid) input.setAttribute("aria-invalid", "true");
+  input.addEventListener("input", () => {
+    if (type === "number") {
+      const raw = input.value.trim();
+      const numberValue = Number(raw);
+      if (!raw || !Number.isFinite(numberValue)) {
+        setDatasetValueDraft(record, key, input.value, "UI_DATASET_NUMBER_INVALID");
+        input.setAttribute("aria-invalid", "true");
+        state.datasetFormError = { code: "UI_DATASET_NUMBER_INVALID" };
+        renderFormErrors();
+      } else {
+        record.data[key] = numberValue;
+        clearDatasetValueDraft(record, key);
+        input.removeAttribute("aria-invalid");
+        if (state.datasetFormError?.code === "UI_DATASET_NUMBER_INVALID" && !hasInvalidDatasetValueDraft()) {
+          state.datasetFormError = null;
+          renderFormErrors();
+        }
+      }
+    } else {
+      record.data[key] = input.value;
+    }
+    markDatasetDraftDirty();
+  });
+  return input;
+}
+
+function validateDatasetFormDraft() {
+  if (!state.datasetDraft.records.length) return { code: "UI_DATASET_RECORDS_REQUIRED" };
+  const recordNames = state.datasetDraft.records.map((record) => record.name.trim());
+  if (recordNames.some((name) => !name) || new Set(recordNames).size !== recordNames.length) {
+    return { code: "UI_DATASET_RECORD_NAME_INVALID" };
+  }
+  if (!state.datasetDraft.records.some((record) => record.enabled !== false)) {
+    return { code: "UI_DATASET_NO_ENABLED_RECORDS" };
+  }
+  for (const record of state.datasetDraft.records) {
+    const fieldNames = Object.keys(record.data);
+    if (
+      fieldNames.some((name) => !name.trim() || DANGEROUS_DATASET_KEYS.has(name))
+      || new Set(fieldNames).size !== fieldNames.length
+    ) {
+      return { code: "UI_DATASET_FIELD_NAME_INVALID" };
+    }
+  }
+  const invalidValueDraft = firstInvalidDatasetValueDraft();
+  if (invalidValueDraft) {
+    return { code: invalidValueDraft.code || "UI_DATASET_VALUE_INVALID" };
+  }
+  return null;
+}
+
 function selectTask(taskId) {
   if (!state.tasks.some((task) => task.id === taskId)) return;
   if (taskId === state.selectedTaskId) return;
@@ -1613,8 +2571,12 @@ function selectTask(taskId) {
 
 function selectDataset(datasetId) {
   if (!state.datasets.some((dataset) => dataset.id === datasetId)) return;
+  if (datasetId === state.selectedDatasetId && state.datasetDraft.datasetId === datasetId) return;
+  if (!confirmDiscardDatasetDraft()) return;
   state.selectedDatasetId = datasetId;
+  hydrateDatasetDraft(selectedDataset());
   renderDatasets();
+  renderDatasetEditor();
   renderBinding();
 }
 
@@ -1625,7 +2587,7 @@ function renderBinding() {
   elements.selectedDatasetSummary.textContent = dataset
     ? `${dataset.id} · ${dataset.name} · ${copy[state.locale].version(dataset.version || 1)}`
     : copy[state.locale].nothingSelected;
-  elements.bindDataset.disabled = Boolean(state.recovery?.stale || !task || !dataset);
+  elements.bindDataset.disabled = Boolean(!state.projectResolved || state.recovery?.stale || !task || !dataset);
   elements.bindDataset.textContent = copy[state.locale].bindSelected;
 }
 
@@ -1831,6 +2793,8 @@ function renderGenerationControls() {
     && profile?.digest
     && state.preflight?.generationReady
     && state.doctor?.ready
+    && state.projectResolved
+    && state.generationProjectMatched
     && !state.recovery?.stale
     && !state.generationPending
     && !state.reviewPending
@@ -2084,13 +3048,13 @@ function renderScriptReview() {
   elements.approveConfirmation.checked = Boolean(draft.confirm);
   elements.rejectReason.value = draft.reason || "";
   const decided = Boolean(payload.reviewDecision);
-  elements.approveConfirmation.disabled = Boolean(decided || state.reviewPending || state.recovery?.stale);
-  elements.rejectReason.readOnly = Boolean(decided || state.reviewPending || state.recovery?.stale);
+  elements.approveConfirmation.disabled = Boolean(!state.projectResolved || decided || state.reviewPending || state.recovery?.stale);
+  elements.rejectReason.readOnly = Boolean(!state.projectResolved || decided || state.reviewPending || state.recovery?.stale);
   elements.approveScript.disabled = Boolean(
-    decided || state.reviewPending || state.recovery?.stale || !draft.confirm,
+    !state.projectResolved || decided || state.reviewPending || state.recovery?.stale || !draft.confirm,
   );
   elements.rejectScript.disabled = Boolean(
-    decided || state.reviewPending || state.recovery?.stale || !String(draft.reason || "").trim(),
+    !state.projectResolved || decided || state.reviewPending || state.recovery?.stale || !String(draft.reason || "").trim(),
   );
   elements.approveScript.textContent = state.reviewPending
     ? dictionary.approvingCandidate
@@ -2197,7 +3161,14 @@ function saveReviewDraft() {
 async function generateCandidate() {
   const task = selectedTask();
   const profile = selectedProfile();
-  if (!task?.digest || !profile?.id || !profile?.digest || !state.preflight?.generationReady || !state.doctor?.ready) return;
+  if (
+    !state.generationProjectMatched
+    || !task?.digest
+    || !profile?.id
+    || !profile?.digest
+    || !state.preflight?.generationReady
+    || !state.doctor?.ready
+  ) return;
   const taskId = task.id;
   const epoch = ++state.generationEpoch;
   state.generationController?.abort();
@@ -2409,6 +3380,58 @@ function resetTaskScopedState() {
   state.reviewError = null;
 }
 
+function cancelRunScopedRequests() {
+  state.runCatalogController?.abort();
+  state.runPreviewController?.abort();
+  state.runController?.abort();
+  state.runHistoryController?.abort();
+  state.runDetailController?.abort();
+  state.runCancelController?.abort();
+  state.runCatalogEpoch += 1;
+  state.runPreviewEpoch += 1;
+  state.runEpoch += 1;
+  state.runHistoryEpoch += 1;
+  state.runDetailEpoch += 1;
+  state.runCancelEpoch += 1;
+  stopRunDiscovery();
+  cancelArtifactTransfers();
+  for (const objectUrl of [...state.artifactObjectUrls]) revokeArtifactObjectUrl(objectUrl);
+  for (const operation of state.maintenanceHandoffOperations.values()) operation.controller?.abort();
+  state.maintenanceHandoffOperations.clear();
+  state.maintenanceHandoffConfirmations.clear();
+}
+
+function resetRunScopedState() {
+  state.runCatalog = [];
+  state.runCatalogPending = true;
+  state.runCatalogError = null;
+  state.runCatalogController = null;
+  state.runSelectionIds = [];
+  state.runPreview = null;
+  state.runPreviewPending = false;
+  state.runPreviewError = null;
+  state.runPreviewController = null;
+  state.runPreviewDirty = false;
+  state.runPending = false;
+  state.runError = null;
+  state.runController = null;
+  state.activeRunId = null;
+  state.activeRunSubmission = null;
+  state.projectRunActive = false;
+  state.runCancelPending = false;
+  state.runCancelController = null;
+  state.runHistory = [];
+  state.runHistoryPending = true;
+  state.runHistoryError = null;
+  state.runHistoryController = null;
+  state.selectedRunId = null;
+  state.runDetail = null;
+  state.runDetailPending = false;
+  state.runDetailError = null;
+  state.runDetailController = null;
+  if (elements.runConfirmation) elements.runConfirmation.checked = false;
+}
+
 function makeBlockerList(blockers, { showCode = true, localize = localizedBlocker } = {}) {
   const list = document.createElement("ul");
   list.className = "blocker-list";
@@ -2483,32 +3506,54 @@ function renderCandidateDiff(previous, candidate) {
 function renderRecovery() {
   if (!elements.recoveryBanner) return;
   const stale = Boolean(state.recovery?.stale || state.recovery?.source === "last-good");
+  const projectBlocked = !state.projectResolved;
+  const taskFormLocked = stale || state.taskMutationPending;
+  const datasetFormLocked = stale || projectBlocked || state.datasetMutationPending;
   elements.recoveryBanner.hidden = !stale;
   elements.recoveryBanner.textContent = stale
     ? copy[state.locale][`recovery_${state.recovery?.reason}`] || copy[state.locale].recoveryStale
     : "";
   document.body.toggleAttribute("data-readonly", stale);
-  elements.taskForm.querySelector('button[type="submit"]').disabled = stale;
-  elements.datasetForm.querySelector('button[type="submit"]').disabled = stale;
-  document.querySelectorAll("#taskForm input, #taskForm textarea, #datasetForm input, #datasetForm textarea").forEach((field) => {
-    field.readOnly = stale;
+  elements.taskForm.setAttribute("aria-busy", String(state.taskMutationPending));
+  elements.datasetForm.setAttribute("aria-busy", String(state.datasetMutationPending));
+  elements.taskForm.querySelector('button[type="submit"]').disabled = taskFormLocked || projectBlocked;
+  elements.datasetForm.querySelector('button[type="submit"]').disabled = datasetFormLocked;
+  document.querySelectorAll("#taskForm input, #taskForm textarea").forEach((field) => {
+    field.readOnly = taskFormLocked;
   });
+  document.querySelectorAll("#datasetForm input, #datasetForm textarea").forEach((field) => {
+    field.readOnly = datasetFormLocked;
+  });
+  document.querySelectorAll("#datasetForm select, #datasetForm [data-dataset-mutation]").forEach((control) => {
+    if (!(control instanceof HTMLInputElement) && !(control instanceof HTMLTextAreaElement)) {
+      control.disabled = stale || projectBlocked;
+    }
+  });
+  renderDatasetEditor();
   renderBinding();
   renderProfiles();
   renderGenerationControls();
   renderScriptReview();
   renderRunCatalog();
   renderRunControls();
+  if (projectBlocked) {
+    document.querySelectorAll("[data-mutation-control], [data-dataset-mutation]").forEach((control) => {
+      control.disabled = true;
+    });
+  }
 }
 
 async function createTask(event) {
   event.preventDefault();
-  if (state.recovery?.stale) return;
+  if (state.taskMutationPending || state.recovery?.stale || !state.projectResolved) return;
   const submit = elements.taskForm.querySelector('button[type="submit"]');
   const formData = new FormData(elements.taskForm);
   const title = String(formData.get("title") || "").trim();
   const scenario = String(formData.get("scenario") || "").trim();
   if (!title || !scenario) return;
+  state.taskMutationPending = true;
+  renderLocalSettings();
+  renderRecovery();
   elements.taskFormError.hidden = true;
   state.taskFormError = null;
   submit.disabled = true;
@@ -2545,51 +3590,91 @@ async function createTask(event) {
     state.taskFormError = error;
     renderFormErrors();
   } finally {
-    submit.disabled = Boolean(state.recovery?.stale);
+    state.taskMutationPending = false;
+    renderLocalSettings();
     submit.textContent = copy[state.locale].createTask;
+    renderRecovery();
   }
 }
 
 async function saveDataset(event) {
   event.preventDefault();
-  if (state.recovery?.stale) return;
+  if (state.datasetMutationPending || state.recovery?.stale || !state.projectResolved) return;
   const submit = elements.datasetForm.querySelector('button[type="submit"]');
-  const formData = new FormData(elements.datasetForm);
-  const name = String(formData.get("name") || "").trim();
-  const jsonText = String(formData.get("jsonText") || "");
-  if (!name || !jsonText.trim()) return;
+  const name = state.datasetDraft.name.trim();
+  if (!name) return;
+  const invalidValueDraft = firstInvalidDatasetValueDraft();
+  if (invalidValueDraft) {
+    state.datasetFormError = { code: invalidValueDraft.code || "UI_DATASET_VALUE_INVALID" };
+    renderFormErrors();
+    return;
+  }
+  let jsonText;
+  if (state.datasetEditorMode === "json") {
+    try {
+      const parsed = JSON.parse(state.datasetJsonDraftText);
+      if (!parsed || !Array.isArray(parsed.records) || parsed.records.length === 0) {
+        throw Object.assign(new Error("records required"), { code: "UI_DATASET_RECORDS_REQUIRED" });
+      }
+      jsonText = state.datasetJsonDraftText;
+    } catch (error) {
+      state.datasetFormError = error?.code ? error : Object.assign(error, { code: "DATASET_JSON_INVALID" });
+      renderFormErrors();
+      return;
+    }
+  } else {
+    const validationError = validateDatasetFormDraft();
+    if (validationError) {
+      state.datasetFormError = validationError;
+      renderFormErrors();
+      return;
+    }
+    jsonText = serializeDatasetDraft();
+  }
   elements.datasetFormError.hidden = true;
   state.datasetFormError = null;
+  state.datasetMutationPending = true;
+  renderLocalSettings();
+  renderRecovery();
   submit.disabled = true;
   submit.textContent = copy[state.locale].savingJson;
   try {
+    const requestBody = { name, jsonText };
+    if (state.datasetDraft.datasetId) {
+      requestBody.datasetId = state.datasetDraft.datasetId;
+      requestBody.expectedVersion = state.datasetDraft.expectedVersion;
+    }
     const payload = await api("/api/intranet/datasets", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Idempotency-Key": makeIdempotencyKey("ui-save-dataset"),
       },
-      body: JSON.stringify({ name, jsonText }),
+      body: JSON.stringify(requestBody),
     });
     if (payload.dataset) {
       invalidateDatasetListRequest();
       state.datasets = [payload.dataset, ...state.datasets.filter((dataset) => dataset.id !== payload.dataset.id)];
       state.selectedDatasetId = payload.dataset.id;
+      hydrateDatasetDraft(payload.dataset);
     }
     renderDatasets();
+    renderDatasetEditor();
     renderBinding();
     showToast(copy[state.locale].jsonSaved);
   } catch (error) {
     state.datasetFormError = error;
     renderFormErrors();
   } finally {
-    submit.disabled = Boolean(state.recovery?.stale);
-    submit.textContent = copy[state.locale].saveJson;
+    state.datasetMutationPending = false;
+    renderLocalSettings();
+    submit.textContent = copy[state.locale].saveDataset;
+    renderRecovery();
   }
 }
 
 async function bindDataset() {
-  if (state.recovery?.stale) return;
+  if (state.recovery?.stale || !state.projectResolved) return;
   const task = selectedTask();
   const dataset = selectedDataset();
   if (!task || !dataset) return;
@@ -2813,6 +3898,8 @@ function invalidateRunPreview(markDirty) {
     state.runPreviewController?.abort();
     state.runPreviewEpoch += 1;
     state.runPreviewPending = false;
+    state.runPreviewController = null;
+    renderLocalSettings();
   }
   if (markDirty) state.runPreviewDirty = true;
   if (elements.runConfirmation) elements.runConfirmation.checked = false;
@@ -2831,6 +3918,7 @@ async function previewRun() {
   state.runPreview = null;
   state.runPreviewDirty = false;
   elements.runConfirmation.checked = false;
+  renderLocalSettings();
   renderRunCatalog();
   renderRunPreview();
   renderRunControls();
@@ -2856,6 +3944,7 @@ async function previewRun() {
     if (epoch === state.runPreviewEpoch) {
       state.runPreviewPending = false;
       state.runPreviewController = null;
+      renderLocalSettings();
       renderRunCatalog();
       renderRunPreview();
       renderRunControls();
@@ -2962,9 +4051,11 @@ function renderRunControls() {
   if (!elements.previewRun) return;
   const dictionary = copy[state.locale];
   const waitingForCreate = state.runPending && !state.activeRunId;
-  const canConfirm = previewCanBeConfirmed() && !state.recovery?.stale;
-  elements.refreshRunCatalog.disabled = state.runCatalogPending || state.runPreviewPending || state.runPending || state.runCancelPending;
+  const projectBlocked = !state.projectResolved;
+  const canConfirm = previewCanBeConfirmed() && !state.recovery?.stale && !projectBlocked;
+  elements.refreshRunCatalog.disabled = projectBlocked || state.runCatalogPending || state.runPreviewPending || state.runPending || state.runCancelPending;
   elements.previewRun.disabled = state.runSelectionIds.length === 0
+    || projectBlocked
     || state.runCatalogPending
     || state.runPreviewPending
     || state.runPending
@@ -2977,7 +4068,7 @@ function renderRunControls() {
     || state.runCancelPending;
   elements.createRun.textContent = state.runPending ? dictionary.runningRun : dictionary.confirmAndRun;
   elements.cancelRun.hidden = !waitingForCreate && !state.activeRunId && !state.runCancelPending;
-  elements.cancelRun.disabled = state.runCancelPending || Boolean(state.recovery?.stale);
+  elements.cancelRun.disabled = projectBlocked || state.runCancelPending || Boolean(state.recovery?.stale);
   elements.cancelRun.textContent = state.runCancelPending
     ? dictionary.cancellingRun
     : state.activeRunId
@@ -2992,7 +4083,7 @@ function renderRunControls() {
 
 async function createRun(event) {
   event.preventDefault();
-  if (!previewCanBeConfirmed() || !elements.runConfirmation.checked || state.recovery?.stale) return;
+  if (!state.projectResolved || !previewCanBeConfirmed() || !elements.runConfirmation.checked || state.recovery?.stale) return;
   const selections = runRequestSelections();
   if (selections.length === 0 || state.runPending) return;
   const epoch = ++state.runEpoch;
@@ -3008,6 +4099,7 @@ async function createRun(event) {
   state.runError = null;
   state.activeRunId = null;
   state.activeRunSubmission = submission;
+  renderLocalSettings();
   renderRunCatalog();
   renderRunControls();
   renderWorkflow();
@@ -3041,7 +4133,7 @@ async function createRun(event) {
         code: "UI_RUN_SUBMISSION_BINDING_MISMATCH",
       });
     }
-    if (detail?.runRecord?.status === "running") state.activeRunId = runId;
+    if (isActiveRunStatus(detail?.runRecord?.status)) state.activeRunId = runId;
     else if (detail?.runRecord) state.activeRunId = null;
     showToast(copy[state.locale].runCreated);
   } catch (error) {
@@ -3053,6 +4145,7 @@ async function createRun(event) {
       state.runPending = false;
       state.runController = null;
       state.activeRunSubmission = null;
+      renderLocalSettings();
       renderRunCatalog();
       renderRunControls();
       renderRunHistory();
@@ -3077,6 +4170,7 @@ function startRunDiscovery(epoch) {
       if (active) {
         upsertRunDetail(active);
         state.activeRunId = active.runRecord.id;
+        renderLocalSettings();
         renderRunHistory();
         renderRunDetail();
         renderRunControls();
@@ -3121,6 +4215,14 @@ function matchesActiveRunSubmission(entry, submission = state.activeRunSubmissio
   );
 }
 
+function isActiveRunStatus(status) {
+  return new Set(["queued", "running", "cancelling"]).has(status);
+}
+
+function updateProjectRunActivity() {
+  state.projectRunActive = state.runHistory.some((entry) => isActiveRunStatus(entry.runRecord?.status));
+}
+
 async function cancelActiveRun() {
   if (state.runCancelPending) return;
   if (!state.activeRunId) {
@@ -3132,6 +4234,7 @@ async function cancelActiveRun() {
     state.activeRunSubmission = null;
     stopRunDiscovery();
     state.runError = { code: "UI_RUN_WAIT_STOPPED", fallbackKey: "runWaitStopped" };
+    renderLocalSettings();
     renderRunCatalog();
     renderRunControls();
     renderWorkflow();
@@ -3141,34 +4244,46 @@ async function cancelActiveRun() {
   }
   if (state.recovery?.stale) return;
   const runId = state.activeRunId;
+  const epoch = ++state.runCancelEpoch;
+  state.runCancelController?.abort();
+  const controller = new AbortController();
+  state.runCancelController = controller;
   state.runCancelPending = true;
   state.runError = null;
+  renderLocalSettings();
   renderRunControls();
   renderWorkflow();
   try {
     const payload = await api(`/api/intranet/runs/${encodeURIComponent(runId)}/cancel`, {
       method: "POST",
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
         "Idempotency-Key": makeIdempotencyKey("ui-cancel-run"),
       },
       body: JSON.stringify({}),
     });
+    if (epoch !== state.runCancelEpoch) return;
     const detail = normalizeRunDetail(payload);
     if (detail) upsertRunDetail(detail);
-    state.activeRunId = detail?.runRecord?.status === "running" ? runId : null;
+    state.activeRunId = isActiveRunStatus(detail?.runRecord?.status) ? runId : null;
     showToast(copy[state.locale][payload.cancelRequested === false ? "runAlreadyFinished" : "runCancelled"]);
     if (!detail) loadRunDetail(runId);
   } catch (error) {
+    if (error?.name === "AbortError" || epoch !== state.runCancelEpoch) return;
     state.runError = error;
     state.runError.fallbackKey = "runCancelFailed";
   } finally {
-    state.runCancelPending = false;
-    renderRunControls();
-    renderRunHistory();
-    renderRunDetail();
-    renderWorkflow();
-    if (state.runError) elements.runError?.focus({ preventScroll: true });
+    if (epoch === state.runCancelEpoch) {
+      state.runCancelPending = false;
+      state.runCancelController = null;
+      renderLocalSettings();
+      renderRunControls();
+      renderRunHistory();
+      renderRunDetail();
+      renderWorkflow();
+      if (state.runError) elements.runError?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -3180,17 +4295,20 @@ async function loadRunHistory() {
   state.runHistoryController = controller;
   state.runHistoryPending = true;
   state.runHistoryError = null;
+  renderLocalSettings();
   renderRunHistory();
   renderWorkflow();
   try {
     const payload = await api("/api/intranet/runs", { signal: controller.signal });
     if (epoch !== state.runHistoryEpoch) return;
     state.runHistory = (payload.runs || []).map(normalizeRunDetail).filter(Boolean);
+    updateProjectRunActivity();
     const active = state.runPending ? matchingActiveRun(state.runHistory) : null;
     if (active) {
       state.activeRunId = active.runRecord.id;
       state.selectedRunId = active.runRecord.id;
       state.runDetail = active;
+      renderLocalSettings();
     }
     if (payload.recovery?.stale) {
       state.recovery = payload.recovery;
@@ -3208,6 +4326,7 @@ async function loadRunHistory() {
     if (epoch === state.runHistoryEpoch) {
       state.runHistoryPending = false;
       state.runHistoryController = null;
+      renderLocalSettings();
       renderRunHistory();
       renderRunDetail();
       renderRunControls();
@@ -3224,7 +4343,7 @@ function renderRunHistory() {
   elements.runHistoryStatus.innerHTML = "";
   elements.runHistoryStatus.setAttribute("aria-busy", String(state.runHistoryPending));
   elements.runHistoryList.innerHTML = "";
-  elements.refreshRunHistory.disabled = state.runHistoryPending;
+  elements.refreshRunHistory.disabled = !state.projectResolved || state.runHistoryPending;
   if (state.runHistoryPending) {
     elements.runHistoryStatus.append(makeMessage(dictionary.loadingRunHistory, "loading-copy"));
   } else if (state.runHistoryError) {
@@ -3309,7 +4428,7 @@ function renderRunDetail() {
   if (!elements.runDetailContent) return;
   const dictionary = copy[state.locale];
   const detail = state.runDetail?.runRecord?.id === state.selectedRunId ? state.runDetail : null;
-  elements.reloadRunDetail.disabled = !state.selectedRunId || state.runDetailPending;
+  elements.reloadRunDetail.disabled = !state.projectResolved || !state.selectedRunId || state.runDetailPending;
   if (!detail) {
     const classificationSection = document.querySelector("#runClassificationSection");
     if (classificationSection) classificationSection.hidden = true;
@@ -3397,7 +4516,7 @@ function makeArtifactRow(runRecord, artifact) {
         : dictionary.openArtifact(actionId);
   action.textContent = actionLabel;
   action.setAttribute("aria-label", actionLabel);
-  action.disabled = !artifactId || (isHtmlReport && !hasReportSelection) || Boolean(transfer?.pending);
+  action.disabled = !state.projectResolved || !artifactId || (isHtmlReport && !hasReportSelection) || Boolean(transfer?.pending);
   action.addEventListener("click", () => openArtifact(runRecord, artifact, key));
   heading.append(identity, action);
 
@@ -3651,7 +4770,7 @@ function renderRunMaintenanceHandoff(detail, classificationSection) {
   const confirmation = document.createElement("input");
   confirmation.type = "checkbox";
   confirmation.checked = Boolean(key && state.maintenanceHandoffConfirmations.has(key));
-  confirmation.disabled = !key || Boolean(operation?.pending) || Boolean(state.recovery?.stale);
+  confirmation.disabled = !state.projectResolved || !key || Boolean(operation?.pending) || Boolean(state.recovery?.stale);
   confirmation.addEventListener("change", () => {
     if (!key) return;
     if (confirmation.checked) state.maintenanceHandoffConfirmations.add(key);
@@ -3670,6 +4789,7 @@ function renderRunMaintenanceHandoff(detail, classificationSection) {
       ? dictionary.retryMaintenanceHandoff
       : dictionary.createMaintenanceHandoff;
   action.disabled = !key
+    || !state.projectResolved
     || !state.maintenanceHandoffConfirmations.has(key)
     || Boolean(operation?.pending)
     || Boolean(state.recovery?.stale);
@@ -3694,7 +4814,7 @@ function maintenanceHandoffOperationKey(detail) {
 }
 
 async function createRunMaintenanceHandoff(detail, key = maintenanceHandoffOperationKey(detail)) {
-  if (!key || !state.maintenanceHandoffConfirmations.has(key)) return;
+  if (!state.projectResolved || !key || !state.maintenanceHandoffConfirmations.has(key)) return;
   const prior = state.maintenanceHandoffOperations.get(key);
   if (prior?.pending) return;
   const epoch = Number(prior?.epoch || 0) + 1;
@@ -3770,9 +4890,14 @@ function upsertRunDetail(detail) {
   const runId = detail.runRecord.id;
   if (state.selectedRunId && state.selectedRunId !== runId) cancelArtifactTransfers();
   state.runHistory = [detail, ...state.runHistory.filter((entry) => entry.runRecord.id !== runId)];
+  updateProjectRunActivity();
   state.selectedRunId = runId;
   state.runDetail = detail;
   state.runDetailError = null;
+  if (state.activeRunId === runId) {
+    state.activeRunId = isActiveRunStatus(detail.runRecord.status) ? runId : null;
+  }
+  renderLocalSettings();
   if (detail.recovery?.stale) {
     state.recovery = detail.recovery;
     renderRecovery();
@@ -3826,7 +4951,7 @@ async function openArtifact(runRecord, artifact, key = artifactTransferKey(runRe
 }
 
 async function openRegularArtifact(runId, artifact, key) {
-  if (!artifact.id || state.artifactTransfers.get(key)?.pending) return;
+  if (!state.projectResolved || !artifact.id || state.artifactTransfers.get(key)?.pending) return;
   const controller = new AbortController();
   state.artifactTransfers.set(key, { pending: true, error: null, controller });
   if (state.selectedRunId === runId) renderRunDetail();
@@ -3850,7 +4975,8 @@ async function openRegularArtifact(runId, artifact, key) {
 
 async function openHtmlReportSession(runRecord, artifact, key) {
   if (
-    !artifact.id
+    !state.projectResolved
+    || !artifact.id
     || !Number.isSafeInteger(artifact.selectionOrder)
     || artifact.selectionOrder < 0
     || state.artifactTransfers.get(key)?.pending
@@ -3946,7 +5072,7 @@ async function fetchArtifactBlob(runId, artifact, signal) {
       credentials: "same-origin",
       headers: {
         Accept: artifact.contentType || "application/octet-stream",
-        "X-AIAUTOTEST-PROJECT": PROJECT_ID,
+        "X-AIAUTOTEST-PROJECT": state.projectId,
         "X-AIAUTOTEST-ACTOR": ACTOR_ID,
       },
     },
@@ -4043,11 +5169,16 @@ function formatDuration(milliseconds) {
 }
 
 async function api(pathname, options = {}) {
+  if (!state.projectResolved && pathname !== "/api/intranet/generation/doctor") {
+    const error = new Error("Project scope has not been resolved by Generation doctor.");
+    error.code = "UI_PROJECT_SCOPE_UNRESOLVED";
+    throw error;
+  }
   const response = await fetch(pathname, {
     ...options,
     headers: {
       Accept: "application/json",
-      "X-AIAUTOTEST-PROJECT": PROJECT_ID,
+      "X-AIAUTOTEST-PROJECT": state.projectId,
       "X-AIAUTOTEST-ACTOR": ACTOR_ID,
       ...options.headers,
     },

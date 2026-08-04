@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { createIntranetProductionWorkbench } from "../scripts/lib/intranet-production-workbench.mjs";
 import { createIntranetWorkbenchHttp } from "../scripts/lib/intranet-workbench-http.mjs";
 import { createInstalledOpenCodeRuntime } from "../scripts/lib/intranet-opencode-runtime.mjs";
+import { createIntranetPlaywrightRunner } from "../scripts/lib/intranet-playwright-runner.mjs";
 import {
   planGenerationOnboarding,
   sealGenerationOnboarding,
@@ -797,6 +798,128 @@ test("a failed intranet start never overwrites another process pid file", { time
   assert.equal(await readFile(pidPath, "utf8"), existingOwner);
 });
 
+test("deterministic Run holds the runtime target lease until the child and post-barrier finish", {
+  timeout: 30_000,
+}, async (t) => {
+  const instanceRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-production-run-target-lease-"));
+  t.after(() => rm(instanceRoot, { recursive: true, force: true }));
+  const capabilityBindingDigest = "e".repeat(64);
+  let leaseHeld = false;
+  let leaseAcquireCalls = 0;
+  let leaseReleaseCalls = 0;
+  let releaseLease;
+  const leaseReleased = new Promise((resolve) => { releaseLease = resolve; });
+  const resolveTarget = async (input) => ({
+    baseURL: "http://127.0.0.1:1",
+    environment: {},
+    capabilityBindingDigest: input.capabilityBindingDigest,
+  });
+  resolveTarget.acquireLease = async () => {
+    leaseAcquireCalls += 1;
+    leaseHeld = true;
+    return Object.freeze({
+      resolve: resolveTarget,
+      async release() {
+        leaseReleaseCalls += 1;
+        leaseHeld = false;
+        releaseLease();
+      },
+    });
+  };
+  const runner = createIntranetPlaywrightRunner({
+    productRoot: repositoryRoot,
+    instanceRoot,
+    resolveTarget,
+  });
+  const specContent = [
+    'import { test } from "@playwright/test";',
+    'import { writeFile } from "node:fs/promises";',
+    'import { loadTestRecords } from "../../src/data/testData";',
+    'for (const rec of loadTestRecords("DATA-000001")) test(rec.name, async () => {',
+    '  await writeFile("test-results/target-lease-child-started.txt", "started\\n", "utf8");',
+    '  await new Promise((resolve) => setTimeout(resolve, 1_000));',
+    '});',
+    '',
+  ].join("\n");
+  const record = { name: "lease-record", enabled: true, data: { value: "fixture" } };
+  const recordDigest = fixtureDigest(record);
+  const selection = {
+    order: 0,
+    capabilityBindingDigest,
+    taskRef: { id: "AUT-000001", version: 1, digest: "a".repeat(64) },
+    scriptVersionRef: { id: "SCRIPT-000001", version: 1, digest: "b".repeat(64) },
+    profileRef: { id: "PROFILE-000001", version: 1, digest: "c".repeat(64) },
+    profileSnapshot: {
+      id: "PROFILE-000001",
+      projectId: "project-alpha",
+      version: 1,
+      digest: "c".repeat(64),
+      reviewStatus: "approved",
+      targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+      secretRefs: [],
+    },
+    datasetRef: { datasetId: "DATA-000001", version: 1, digest: "d".repeat(64) },
+    recordRefs: [{ name: record.name, ordinal: 0, digest: recordDigest }],
+    recordSnapshots: [{ name: record.name, ordinal: 0, digest: recordDigest, record }],
+    specSnapshot: {
+      path: "tests/generated/intranet-target-lease.spec.ts",
+      content: specContent,
+      digest: fixtureDigest(specContent),
+    },
+  };
+  const selections = [selection];
+  const runtimeIdentity = await runner.identity();
+  const eligibility = { eligible: true, blockers: [] };
+  const policyVersion = "intranet-run-eligibility.v1";
+  const runPayload = {
+    id: "RUN-TARGET-LEASE",
+    projectId: "project-alpha",
+    actorId: "local-operator",
+    idempotencyKey: "idempotency-run-target-lease",
+    policyVersion,
+    previewDigest: fixtureDigest({
+      projectId: "project-alpha",
+      policyVersion,
+      selections,
+      blockers: eligibility.blockers,
+    }),
+    selections: structuredClone(selections),
+    runtimeIdentity: structuredClone(runtimeIdentity),
+    runtimeIdentityDigest: fixtureDigest(runtimeIdentity),
+    eligibility,
+    createdAt: "2026-08-04T00:00:00.000Z",
+  };
+  const runIntent = { ...runPayload, digest: fixtureDigest(runPayload) };
+  const executePromise = runner.execute({ runIntent, selections });
+  const childMarker = path.join(
+    instanceRoot,
+    ".intranet-runtime",
+    "playwright-runs",
+    "project-alpha",
+    runIntent.id,
+    "stage",
+    "selection-001",
+    "test-results",
+    "target-lease-child-started.txt",
+  );
+  await waitForFixturePath(childMarker);
+
+  let configurationSettled = false;
+  const configurePromise = (async () => {
+    if (leaseHeld) await leaseReleased;
+    configurationSettled = true;
+  })();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(configurationSettled, false, "configure must wait while the Run child can affect the SUT");
+
+  const result = await executePromise;
+  await configurePromise;
+  assert.equal(result.status, "passed");
+  assert.equal(configurationSettled, true);
+  assert.equal(leaseAcquireCalls, 1);
+  assert.equal(leaseReleaseCalls, 1);
+});
+
 test("production workbench exposes the deployment-configured OpenCode runtime and reviewed profiles", async (t) => {
   const productRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-production-product-"));
   const instanceRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-production-instance-"));
@@ -899,8 +1022,128 @@ test("production workbench exposes the deployment-configured OpenCode runtime an
     path.join(repositoryRoot, "scripts", "lib", "intranet-production-workbench.mjs"),
     "utf8",
   );
-  assert.match(productionSource, /sensitiveValues:\s*runtime\.resolvedSensitiveValues/);
+  assert.match(productionSource, /sensitiveValues:\s*sessionSensitiveValues/);
   assert.match(productionSource, /runAuthorization:\s*runtime\.runAuthorization/);
+});
+
+test("production workbench scans generated content against target values added after reconfiguration", async (t) => {
+  const productRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-sensitive-product-"));
+  const instanceRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-sensitive-instance-"));
+  t.after(() => rm(productRoot, { recursive: true, force: true }));
+  t.after(() => rm(instanceRoot, { recursive: true, force: true }));
+  const generationProfile = {
+    id: "PROFILE-000001",
+    projectId: "project-local",
+    version: 1,
+    digest: "a".repeat(64),
+    reviewStatus: "approved",
+    targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  };
+  const combination = { provider: "fixture", model: "fixture/model" };
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-doctor.v1",
+    status: "passed",
+    combinationDigest: "c".repeat(64),
+    authentication: "passed",
+    tooling: "passed",
+    proofDecisionId: "FIXTURE-PROOF-0001",
+    proofDecisionDigest: "1".repeat(64),
+    cliDigest: "2".repeat(64),
+    argsContractDigest: "3".repeat(64),
+    mcpConfigDigest: "4".repeat(64),
+    promptPolicyDigest: "5".repeat(64),
+    stagingContractDigest: "6".repeat(64),
+    fixtureRef: { id: "FIXTURE-NEUTRAL-0001", digest: "7".repeat(64) },
+    roleDefinitions: [],
+  };
+  const doctorReceipt = { ...doctorPayload, digest: fixtureDigest(doctorPayload) };
+  let resolvedSensitiveValues = ["initial-sensitive-sentinel"];
+  const runtime = {
+    generationProfiles: [generationProfile],
+    get resolvedSensitiveValues() {
+      return Object.freeze([...resolvedSensitiveValues]);
+    },
+    scriptDevelopment: {
+      async configureTarget() {
+        resolvedSensitiveValues = ["new-target-sensitive-sentinel"];
+      },
+      async getTargetConfiguration() {
+        return {
+          targetClass: "neutral-loopback",
+          editable: true,
+          persistence: "service-session",
+          baseUrl: "http://127.0.0.1:4323",
+        };
+      },
+      async doctor() {
+        return {
+          ready: true,
+          blockers: [],
+          combination,
+          supportedCombination: combination,
+          doctorReceipt,
+        };
+      },
+      async develop() {
+        const output = fixtureCandidateOutput();
+        const leakedSpec = `${output.spec.content}// new-target-sensitive-sentinel\n`;
+        return {
+          ...output,
+          spec: { ...output.spec, content: leakedSpec },
+          files: [{ ...output.files[0], content: leakedSpec }],
+        };
+      },
+      async validate() {
+        throw new Error("not exercised");
+      },
+    },
+  };
+  const workbench = await createIntranetProductionWorkbench({
+    productRoot,
+    instanceRoot,
+    env: {},
+    runtimeFactory: async () => runtime,
+  });
+  const context = { projectId: "project-local", actorId: "local-operator" };
+  await workbench.configureGenerationTarget({
+    context: { ...context, idempotencyKey: "sensitive-reconfigure" },
+    baseUrl: "http://127.0.0.1:4323",
+  });
+  const { task } = await workbench.createTask({
+    context: { ...context, idempotencyKey: "sensitive-create-task" },
+    title: "Reject newly resolved target material",
+    scenario: "A generated candidate must not persist target-sensitive values.",
+  });
+  const { dataset } = await workbench.saveDataset({
+    context: { ...context, idempotencyKey: "sensitive-create-dataset" },
+    name: "sensitive-records",
+    jsonText: JSON.stringify({ records: [{ name: "one", data: { label: "ready" } }] }),
+  });
+  const { task: boundTask } = await workbench.bindDataset({
+    context: { ...context, idempotencyKey: "sensitive-bind-dataset" },
+    taskId: task.id,
+    expectedTaskVersion: task.version,
+    datasetId: dataset.id,
+    datasetVersion: dataset.version,
+    datasetDigest: dataset.digest,
+  });
+
+  await assert.rejects(
+    workbench.generateScriptCandidate({
+      context: { ...context, idempotencyKey: "sensitive-generate" },
+      taskId: boundTask.id,
+      expectedTaskVersion: boundTask.version,
+      expectedTaskDigest: boundTask.digest,
+      profileRef: {
+        id: generationProfile.id,
+        version: generationProfile.version,
+        digest: generationProfile.digest,
+      },
+    }),
+    (error) => error?.code === "GENERATION_SENSITIVE_CONTENT_REJECTED"
+      && error?.details?.blockers?.includes("RESOLVED_SENSITIVE_VALUE"),
+  );
 });
 
 async function prepareOfflineProductionRuntime(t) {
@@ -1343,6 +1586,19 @@ function fixtureCanonicalJson(value) {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${fixtureCanonicalJson(value[key])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+async function waitForFixturePath(filePath, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      await access(filePath);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  throw new Error(`fixture path was not created: ${filePath}`);
 }
 
 async function reserveLoopbackPort() {

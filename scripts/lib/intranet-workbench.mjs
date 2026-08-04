@@ -139,7 +139,7 @@ function publicGenerationCompatibility(diagnosis, blockers) {
   };
 }
 
-function publicGenerationProfileBinding(diagnosis, blockers, profiles) {
+function publicGenerationProfileBinding(diagnosis, blockers, profiles, availableProfileCount = profiles.length) {
   const source = diagnosis?.profileBinding || {};
   let passedToService = typeof source.passedToService === "boolean"
     ? source.passedToService
@@ -148,17 +148,70 @@ function publicGenerationProfileBinding(diagnosis, blockers, profiles) {
     passedToService = false;
   } else if (passedToService === null && (
     profiles.length > 0
+    || availableProfileCount > 0
     || diagnosis?.combination
     || blockers.some((code) => code.startsWith("GENERATION_PROFILE_") && code !== "GENERATION_PROFILE_PATH_MISSING")
   )) {
     passedToService = true;
   }
-  const loaded = typeof source.loaded === "boolean" ? source.loaded : profiles.length > 0;
+  const loaded = typeof source.loaded === "boolean" ? source.loaded : availableProfileCount > 0;
   return { passedToService, loaded };
 }
 
-function publicGenerationRecoveryActions({ compatibility, profileBinding }) {
+function publicGenerationTargetConfiguration(value) {
+  if (
+    !isPlainObject(value)
+    || Object.keys(value).sort().join("\n") !== ["baseUrl", "editable", "persistence", "targetClass"].join("\n")
+  ) {
+    return null;
+  }
+  if (value.targetClass === "neutral-loopback") {
+    let parsed;
+    try {
+      parsed = new URL(value.baseUrl);
+    } catch {
+      return null;
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      value.editable !== true
+      || value.persistence !== "service-session"
+      || !["http:", "https:"].includes(parsed.protocol)
+      || !["127.0.0.1", "::1", "localhost"].includes(hostname)
+      || parsed.username
+      || parsed.password
+      || parsed.search
+      || parsed.hash
+    ) return null;
+    return {
+      targetClass: value.targetClass,
+      editable: true,
+      persistence: value.persistence,
+      baseUrl: value.baseUrl,
+    };
+  }
+  if (
+    value.targetClass !== "reviewed-intranet"
+    || value.editable !== false
+    || value.persistence !== "sealed-profile"
+    || value.baseUrl !== null
+  ) return null;
+  return {
+    targetClass: value.targetClass,
+    editable: false,
+    persistence: value.persistence,
+    baseUrl: null,
+  };
+}
+
+function publicGenerationRecoveryActions({ compatibility, profileBinding, projectBinding }) {
   const actions = [];
+  if (projectBinding && !projectBinding.matched && projectBinding.recommendedProjectId) {
+    actions.push({
+      id: "select-generation-project",
+      label: "Switch the local workbench to the project bound by the sealed Generation profile.",
+    });
+  }
   if (profileBinding.passedToService === false) {
     actions.push({
       id: "provide-generation-profile",
@@ -269,6 +322,14 @@ export function createIntranetWorkbench({
     throw new Error("runAuthorization.subscribe must be a function when provided");
   }
   const generationProfileIndex = new Map(generationProfiles.map((profile) => [String(profile?.id || ""), structuredClone(profile)]));
+  const generationProjectIds = Object.freeze([...new Set(
+    [...generationProfileIndex.values()]
+      .filter((profile) => (
+        profile?.reviewStatus === "approved"
+        && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(String(profile?.projectId || ""))
+      ))
+      .map((profile) => profile.projectId),
+  )].sort());
 
   const workspacePath = path.resolve(workspaceRoot);
   const workbenchInstanceId = randomUUID();
@@ -333,6 +394,8 @@ export function createIntranetWorkbench({
   let mutationTail = Promise.resolve();
   const generationInFlight = new Map();
   const generationTaskInFlight = new Map();
+  const generationTargetInFlight = new Map();
+  const generationTargetIdempotency = new Map();
   const runInFlight = new Map();
   const runAbortControllers = new Map();
 
@@ -358,9 +421,18 @@ export function createIntranetWorkbench({
         "The configured Generation runtime does not expose explicit preflight.",
       );
     }
-    const buildReadiness = (diagnosis, { allowPendingPreauthorization = false } = {}) => {
+    const buildReadiness = (diagnosis, {
+      allowPendingPreauthorization = false,
+      targetConfiguration = null,
+    } = {}) => {
       const blockers = [...new Set(diagnosis?.blockers || [])].sort();
       const profiles = [];
+      const projectBinding = {
+        requestedProjectId: scope.projectId,
+        availableProjectIds: [...generationProjectIds],
+        matched: generationProjectIds.includes(scope.projectId),
+        recommendedProjectId: generationProjectIds.length === 1 ? generationProjectIds[0] : null,
+      };
       for (const profile of generationProfileIndex.values()) {
         if (profile.projectId !== scope.projectId || profile.reviewStatus !== "approved") continue;
         try {
@@ -381,10 +453,21 @@ export function createIntranetWorkbench({
         });
       }
       profiles.sort((left, right) => left.id.localeCompare(right.id) || left.version - right.version);
-      if (profiles.length === 0) blockers.push("EXECUTION_PROFILE_NOT_READY");
+      if (profiles.length === 0) {
+        blockers.push(
+          !projectBinding.matched && projectBinding.recommendedProjectId
+            ? "GENERATION_PROJECT_SCOPE_MISMATCH"
+            : "EXECUTION_PROFILE_NOT_READY",
+        );
+      }
       const stableBlockers = [...new Set(blockers)].sort();
       const compatibility = publicGenerationCompatibility(diagnosis, stableBlockers);
-      const profileBinding = publicGenerationProfileBinding(diagnosis, stableBlockers, profiles);
+      const profileBinding = publicGenerationProfileBinding(
+        diagnosis,
+        stableBlockers,
+        profiles,
+        generationProfileIndex.size,
+      );
       return {
         ready: Boolean(diagnosis?.ready) && stableBlockers.length === 0,
         blockers: stableBlockers,
@@ -395,15 +478,35 @@ export function createIntranetWorkbench({
         doctorReceipt: diagnosis?.doctorReceipt ? structuredClone(diagnosis.doctorReceipt) : null,
         compatibility,
         profileBinding,
-        recoveryActions: publicGenerationRecoveryActions({ compatibility, profileBinding }),
+        projectBinding,
+        targetConfiguration: structuredClone(targetConfiguration),
+        recoveryActions: publicGenerationRecoveryActions({ compatibility, profileBinding, projectBinding }),
         profiles,
       };
     };
     const localDiagnosis = await scriptDevelopment.doctor();
-    if (!runPreflight) return buildReadiness(localDiagnosis);
-    const locallyEligible = buildReadiness(localDiagnosis, { allowPendingPreauthorization: true });
+    const localTargetConfiguration = Object.hasOwn(localDiagnosis || {}, "targetConfiguration")
+      ? publicGenerationTargetConfiguration(localDiagnosis.targetConfiguration)
+      : !localDiagnosis?.doctorReceipt && typeof scriptDevelopment.getTargetConfiguration === "function"
+        ? publicGenerationTargetConfiguration(await scriptDevelopment.getTargetConfiguration())
+        : null;
+    if (!runPreflight) {
+      return buildReadiness(localDiagnosis, { targetConfiguration: localTargetConfiguration });
+    }
+    const locallyEligible = buildReadiness(localDiagnosis, {
+      allowPendingPreauthorization: true,
+      targetConfiguration: localTargetConfiguration,
+    });
     if (locallyEligible.profiles.length === 0) return locallyEligible;
-    return buildReadiness(await scriptDevelopment.preflight());
+    const preflightDiagnosis = await scriptDevelopment.preflight();
+    const preflightTargetConfiguration = Object.hasOwn(preflightDiagnosis || {}, "targetConfiguration")
+      ? publicGenerationTargetConfiguration(preflightDiagnosis.targetConfiguration)
+      : !preflightDiagnosis?.doctorReceipt && typeof scriptDevelopment.getTargetConfiguration === "function"
+        ? publicGenerationTargetConfiguration(await scriptDevelopment.getTargetConfiguration())
+        : null;
+    return buildReadiness(preflightDiagnosis, {
+      targetConfiguration: preflightTargetConfiguration,
+    });
   };
 
   const verifyScriptStaging = async (state, scriptVersion) => {
@@ -1254,6 +1357,66 @@ export function createIntranetWorkbench({
       return { ok: true, ...(await generationReadiness(scope)) };
     },
 
+    async configureGenerationTarget({ context, baseUrl } = {}) {
+      const scope = authorize(context, allowedActorId, { requireIdempotency: true });
+      if (!generationProjectIds.includes(scope.projectId)) {
+        throw workbenchError(
+          409,
+          generationProjectIds.length > 0
+            ? "GENERATION_PROJECT_SCOPE_MISMATCH"
+            : "EXECUTION_PROFILE_NOT_READY",
+          "The selected project is not bound to a loaded sealed Generation profile.",
+        );
+      }
+      if (typeof scriptDevelopment.configureTarget !== "function") {
+        throw workbenchError(
+          409,
+          "GENERATION_TARGET_CONFIGURATION_UNAVAILABLE",
+          "The configured Generation runtime does not allow target changes from the workbench.",
+        );
+      }
+      if (typeof baseUrl !== "string") {
+        throw workbenchError(
+          400,
+          "GENERATION_TARGET_INPUT_INVALID",
+          "The SUT base URL must be a primitive string.",
+        );
+      }
+      const normalizedBaseUrl = baseUrl.trim();
+      const commandDigest = digest({ operation: "configure-generation-target", baseUrl: normalizedBaseUrl });
+      const key = idempotencyIndex(scope);
+      const prior = generationTargetIdempotency.get(key);
+      if (prior) {
+        if (prior.commandDigest !== commandDigest) {
+          throw workbenchError(409, "IDEMPOTENCY_KEY_REUSED", "The idempotency key was already used for different input.");
+        }
+        return structuredClone(prior.response);
+      }
+      const active = generationTargetInFlight.get(key);
+      if (active) {
+        if (active.commandDigest !== commandDigest) {
+          throw workbenchError(409, "IDEMPOTENCY_KEY_REUSED", "The idempotency key was already used for different input.");
+        }
+        return structuredClone(await active.operation);
+      }
+      let operation;
+      operation = Promise.resolve().then(async () => {
+        await scriptDevelopment.configureTarget({ baseUrl: normalizedBaseUrl });
+        const response = { ok: true, ...(await generationReadiness(scope)) };
+        if (generationTargetIdempotency.size >= 256) {
+          generationTargetIdempotency.delete(generationTargetIdempotency.keys().next().value);
+        }
+        generationTargetIdempotency.set(key, { commandDigest, response: structuredClone(response) });
+        return response;
+      }).finally(() => {
+        if (generationTargetInFlight.get(key)?.operation === operation) {
+          generationTargetInFlight.delete(key);
+        }
+      });
+      generationTargetInFlight.set(key, { commandDigest, operation });
+      return structuredClone(await operation);
+    },
+
     async preflightGeneration({ context } = {}) {
       const scope = authorize(context, allowedActorId, { requireIdempotency: true });
       return { ok: true, ...(await generationReadiness(scope, { runPreflight: true })) };
@@ -1343,6 +1506,7 @@ export function createIntranetWorkbench({
         );
       }
       const capabilityBindingDigest = requireCapabilityBindingDigest(diagnosis);
+      const doctorReceiptSnapshot = canonicalJson(diagnosis.doctorReceipt);
       const frozenInput = freezeGenerationInput({ task, dataset, profile: frozenProfile, diagnosis });
       const inputDigest = digest(frozenInput);
       const generationRequestId = `GEN-${commandDigest.slice(0, 24).toUpperCase()}`;
@@ -1422,7 +1586,10 @@ export function createIntranetWorkbench({
         if (!currentDiagnosis?.ready || digest(currentDiagnosis.combination) !== digest(diagnosis.combination)) {
           throw workbenchError(409, "GENERATION_TOOLCHAIN_CHANGED", "The fixed generation toolchain changed before the candidate commit barrier.");
         }
-        if (requireCapabilityBindingDigest(currentDiagnosis) !== capabilityBindingDigest) {
+        if (
+          requireCapabilityBindingDigest(currentDiagnosis) !== capabilityBindingDigest
+          || canonicalJson(currentDiagnosis.doctorReceipt) !== doctorReceiptSnapshot
+        ) {
           throw workbenchError(409, "GENERATION_DOCTOR_CHANGED", "The generation doctor receipt changed before the candidate commit barrier.");
         }
 
