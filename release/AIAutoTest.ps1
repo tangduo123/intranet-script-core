@@ -390,7 +390,7 @@ $selectedCommand = if ([string]::IsNullOrWhiteSpace($Command)) {
     $Command.ToLowerInvariant()
 }
 
-if (@("install", "configure", "doctor", "verify", "start", "stop", "backup", "restore", "rollback", "generation-init", "generation-plan", "generation-seal", "generation-verify") -notcontains $selectedCommand) {
+if (@("install", "setup", "configure", "doctor", "verify", "start", "stop", "backup", "restore", "rollback", "generation-init", "generation-plan", "generation-seal", "generation-verify") -notcontains $selectedCommand) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_COMMAND_INVALID"
 }
 
@@ -402,7 +402,7 @@ if ($selectedCommand -ne "install" -and -not [string]::IsNullOrWhiteSpace($Paylo
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
-if ($selectedCommand -ne "start" -and -not [string]::IsNullOrWhiteSpace($Port)) {
+if (@("setup", "start") -notcontains $selectedCommand -and -not [string]::IsNullOrWhiteSpace($Port)) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
@@ -491,8 +491,7 @@ if ($selectedCommand -ne "generation-init" -and (
 if ($selectedCommand -eq "generation-init" -and (
     [string]::IsNullOrWhiteSpace($Provider) -or
     [string]::IsNullOrWhiteSpace($Model) -or
-    [string]::IsNullOrWhiteSpace($ProjectId) -or
-    [string]::IsNullOrWhiteSpace($TargetClass))) {
+    [string]::IsNullOrWhiteSpace($ProjectId))) {
     Exit-LifecycleFailure 2 $selectedCommand "LIFECYCLE_ARGUMENT_INVALID"
 }
 
@@ -582,7 +581,7 @@ if ($selectedCommand -eq "configure") {
 if ($selectedCommand -eq "doctor") {
     $cliArguments += @("--scope", $Scope)
 }
-if ($selectedCommand -eq "start" -and -not [string]::IsNullOrWhiteSpace($Port)) {
+if (@("setup", "start") -contains $selectedCommand -and -not [string]::IsNullOrWhiteSpace($Port)) {
     $cliArguments += @("--port", $Port)
 }
 if ($selectedCommand -eq "backup") {
@@ -602,9 +601,11 @@ if ($selectedCommand -eq "generation-init") {
         "--output-root", $OutputRoot,
         "--provider", $Provider,
         "--model", $Model,
-        "--project-id", $ProjectId,
-        "--target-class", $TargetClass
+        "--project-id", $ProjectId
     )
+    if (-not [string]::IsNullOrWhiteSpace($TargetClass)) {
+        $cliArguments += @("--target-class", $TargetClass)
+    }
 }
 if ($selectedCommand -eq "generation-seal") {
     $cliArguments += @(

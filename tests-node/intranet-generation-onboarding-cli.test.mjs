@@ -49,6 +49,11 @@ test("generation-plan freezes the complete reviewed operator-contract identity",
     path.join(releaseRoot, "config", "intranet-opencode-supported-combinations.json"),
     "utf8",
   )).combinations[0];
+  const {
+    openCodeVersion: _legacyOpenCodeVersion,
+    openCodeVersionPolicy: _legacyOpenCodeVersionPolicy,
+    ...publicToolchain
+  } = supported;
 
   assert.equal(fixture.planned.status, "PASS");
   assert.equal(plan.schemaVersion, "intranet-generation-onboarding-plan.v2");
@@ -59,7 +64,7 @@ test("generation-plan freezes the complete reviewed operator-contract identity",
     childEnvironment: "allowlist-contract-reviewed",
     targetSecrets: "out-of-band-contract-reviewed",
   });
-  assert.deepEqual(plan.toolchain, supported);
+  assert.deepEqual(plan.toolchain, publicToolchain);
   assert.equal(plan.reviewDigest, digest(withoutKey(plan, "reviewDigest")));
   assert.equal(JSON.stringify(plan).includes(authToken), false);
 
@@ -157,6 +162,59 @@ test("generation-verify returns only local binding and anti-drift evidence", asy
     "attestationPayloadDigest", "command", "osVerificationExecuted", "profileSha256",
     "releaseDigest", "reviewDigest", "sealDigest", "status", "verificationMode",
   ].sort());
+});
+
+test("runtime-configurable profiles seal and verify without a SUT URL", async (t) => {
+  const root = await temporaryFixtureRoot(t);
+  const initialized = await initializeGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    outputRoot: path.join(root, "initialized"),
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    projectId: "project-local",
+  });
+  const env = {
+    INTRANET_MODEL_ENDPOINT_HOST: baseEnv.INTRANET_MODEL_ENDPOINT_HOST,
+    INTRANET_BINDING_MAC_KEY: baseEnv.INTRANET_BINDING_MAC_KEY,
+    OPENCODE_AUTH_CONTENT: baseEnv.OPENCODE_AUTH_CONTENT,
+  };
+
+  const sealed = await sealGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    planFile: initialized.planPath,
+    confirmReviewDigest: initialized.reviewDigest,
+    outputRoot: path.join(root, "sealed"),
+    env,
+  });
+  const verified = await verifyGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    profileFile: sealed.profilePath,
+    env,
+  });
+
+  assert.equal(verified.status, "PASS");
+  assert.equal(verified.verifiedProfile.targetBinding.targetClass, "runtime-configurable");
+  assert.equal(verified.verifiedAttestation.capabilityBindings.baseUrlMac, null);
+  assert.equal(verified.verifiedProfile.targetBinding.networkReceipt, null);
+});
+
+test("Generation onboarding does not freeze an OpenCode version into its public toolchain", async (t) => {
+  const root = await temporaryFixtureRoot(t);
+  const initialized = await initializeGenerationOnboarding({
+    releaseRoot,
+    releaseDigest,
+    outputRoot: path.join(root, "initialized"),
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    projectId: "project-local",
+  });
+  const plan = JSON.parse(await readFile(initialized.planPath, "utf8"));
+
+  assert.equal(Object.hasOwn(plan.toolchain, "openCodeVersion"), false);
+  assert.equal(Object.hasOwn(plan.toolchain, "openCodeVersionPolicy"), false);
 });
 
 test("reviewed hostname approval is canonical, HMAC-bound, and reverified without DNS probes", async (t) => {

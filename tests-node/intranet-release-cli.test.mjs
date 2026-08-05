@@ -1731,7 +1731,7 @@ test("dependency manifest 必须逐项绑定实际打包 runtime identity 与 to
         releaseInputId: null,
         name: "OpenCode",
         kind: "external-prerequisite",
-        versionSource: "config/intranet-opencode-supported-combinations.json",
+        capabilitySource: "config/intranet-opencode-supported-combinations.json",
         packaged: false,
         fileCount: null,
         sizeBytes: null,
@@ -1810,7 +1810,7 @@ test("dependency manifest 必须逐项绑定实际打包 runtime identity 与 to
   assert.equal(bad.stderr, "");
 
   const invalidExternalManifest = dependencyManifest(sha256(nodeBytes));
-  invalidExternalManifest.components[1].versionSource = "config/unreviewed-combinations.json";
+  invalidExternalManifest.components[1].capabilitySource = "config/unreviewed-combinations.json";
   const invalidExternalBytes = Buffer.from(
     `${JSON.stringify(invalidExternalManifest, null, 2)}\n`,
   );
@@ -1830,6 +1830,30 @@ test("dependency manifest 必须逐项绑定实际打包 runtime identity 与 to
   assert.notEqual(invalidExternal.status, 0);
   assert.match(invalidExternal.stdout, /^CODE=RELEASE_DEPENDENCY_MANIFEST_INVALID$/m);
   assert.equal(invalidExternal.stderr, "");
+
+  const legacyExternalManifest = dependencyManifest(sha256(nodeBytes));
+  legacyExternalManifest.components[1].versionSource =
+    legacyExternalManifest.components[1].capabilitySource;
+  delete legacyExternalManifest.components[1].capabilitySource;
+  const legacyExternalBytes = Buffer.from(
+    `${JSON.stringify(legacyExternalManifest, null, 2)}\n`,
+  );
+  await writeFile(
+    path.join(runtimeRoot, "metadata", "dependencies.json"),
+    legacyExternalBytes,
+  );
+  const legacyExternalPlan = await writePlan(legacyExternalBytes);
+  const legacyExternal = runCli([
+    "build",
+    "--source-root", sourceRoot,
+    "--runtime-root", runtimeRoot,
+    "--manifest", legacyExternalPlan.manifestPath,
+    "--manifest-sha256", legacyExternalPlan.manifestSha256,
+    "--output-root", path.join(fixtureRoot, "out-legacy-external"),
+  ], fixtureRoot);
+  assert.notEqual(legacyExternal.status, 0);
+  assert.match(legacyExternal.stdout, /^CODE=RELEASE_DEPENDENCY_MANIFEST_INVALID$/m);
+  assert.equal(legacyExternal.stderr, "");
 
   const pendingLegalManifest = dependencyManifest(sha256(nodeBytes));
   const pendingLegalEntry = pendingLegalManifest.legalMaterialPolicy.requiredExternalInputs
@@ -2195,7 +2219,7 @@ test("SBOM 必须绑定产品、实际打包 runtime identity 与 external-only 
         releaseInputId: null,
         name: "OpenCode",
         kind: "external-prerequisite",
-        versionSource: "config/intranet-opencode-supported-combinations.json",
+        capabilitySource: "config/intranet-opencode-supported-combinations.json",
         packaged: false,
         fileCount: null,
         sizeBytes: null,
@@ -2493,7 +2517,7 @@ test("打包 npm runtime 时必须有与 dependency closure 精确一致的 priv
         releaseInputId: null,
         name: "OpenCode",
         kind: "external-prerequisite",
-        versionSource: "config/intranet-opencode-supported-combinations.json",
+        capabilitySource: "config/intranet-opencode-supported-combinations.json",
         packaged: false,
         fileCount: null,
         sizeBytes: null,

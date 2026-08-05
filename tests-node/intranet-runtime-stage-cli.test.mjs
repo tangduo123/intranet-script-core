@@ -56,7 +56,7 @@ async function inventory(root, relative = "") {
   return result;
 }
 
-async function createFixture(fixtureRoot) {
+async function createFixture(fixtureRoot, { legacyVersionSource = false } = {}) {
   const nodePath = path.join(fixtureRoot, "acquired", "node.exe");
   const nodeModulesRoot = path.join(fixtureRoot, "acquired", "node_modules");
   const browserCacheRoot = path.join(fixtureRoot, "acquired", "ms-playwright");
@@ -134,6 +134,8 @@ async function createFixture(fixtureRoot) {
         id: "opencode-external-prerequisite",
         name: "OpenCode",
         kind: "external-prerequisite",
+        [legacyVersionSource ? "versionSource" : "capabilitySource"]:
+          "config/intranet-opencode-supported-combinations.json",
         releaseInputId: null,
         packaged: false,
         fileCount: null,
@@ -231,6 +233,20 @@ test("runtime staging excludes only the declared Chromium debug residue and publ
     "node_modules/playwright/package.json",
     "playwright-browsers/chromium_headless_shell-1228/chrome-headless-shell-win64/headless_shell.exe",
   ]);
+});
+
+test("runtime staging rejects a legacy OpenCode versionSource dependency declaration", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-runtime-stage-legacy-source-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const fixture = await createFixture(fixtureRoot, { legacyVersionSource: true });
+  const outputRoot = path.join(fixtureRoot, "runtime");
+
+  const result = runCli(argsFor(fixture, outputRoot), fixtureRoot);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RUNTIME_STAGE_DEPENDENCY_MANIFEST_INVALID$/m);
+  await assert.rejects(stat(outputRoot), { code: "ENOENT" });
 });
 
 test("runtime staging rejects any undeclared residue and leaves no output root", async (t) => {

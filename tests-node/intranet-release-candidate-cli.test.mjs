@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const cliPath = fileURLToPath(
   new URL("../scripts/intranet-release-candidate-cli.mjs", import.meta.url),
 );
-const TAG = "intranet-script-core-0.1.0-rc.14";
+const TAG = "intranet-script-core-0.1.0-rc.15";
 const FROZEN_TAG = "intranet-script-core-0.1.0-rc.11";
 
 function run(command, args, cwd) {
@@ -122,10 +122,10 @@ async function installMainDriftReferenceTransactionHook(fixture, driftCommit) {
   const hookPath = path.join(hooksPath, "reference-transaction");
   await writeFile(hookPath, `#!/bin/sh
 updates=$(cat)
-if [ "$1" = "prepared" ] && [ -z "$RC14_REFERENCE_TRANSACTION_NESTED" ]; then
+if [ "$1" = "prepared" ] && [ -z "$RC15_REFERENCE_TRANSACTION_NESTED" ]; then
   case "$updates" in
     *" refs/tags/${TAG}"*)
-      RC14_REFERENCE_TRANSACTION_NESTED=1 git update-ref refs/heads/main "$RC14_DRIFT_COMMIT"
+      RC15_REFERENCE_TRANSACTION_NESTED=1 git update-ref refs/heads/main "$RC15_DRIFT_COMMIT"
       exit $?
       ;;
   esac
@@ -135,7 +135,7 @@ exit 0
   await chmod(hookPath, 0o755);
   return Object.freeze({
     ...process.env,
-    RC14_DRIFT_COMMIT: driftCommit,
+    RC15_DRIFT_COMMIT: driftCommit,
   });
 }
 

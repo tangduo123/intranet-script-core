@@ -11,6 +11,16 @@ const REQUIRED_POSITIONING_FILES = Object.freeze([
   "web/intranet-workbench.html",
   "web/assets/intranet-workbench.js",
 ]);
+const CLEAN_PUBLIC_SURFACE_FILES = Object.freeze([
+  "README.md",
+  "release/README.md",
+  "release/docs/INSTALLATION.zh-CN.md",
+  "web/intranet-workbench.html",
+  "web/assets/intranet-workbench.js",
+]);
+const OPENCODE_VERSION_METADATA_FILES = Object.freeze([
+  "config/intranet-opencode-supported-combinations.json",
+]);
 
 const FIRST_PARTY_ROOTS = Object.freeze(["config", "scripts", "src", "source", "release", "web"]);
 const TEXT_EXTENSIONS = new Set([
@@ -53,10 +63,6 @@ const withdrawnTrackerPattern = wholeWordPattern("ji", "ra");
 const withdrawnQueryPattern = wholeWordPattern("j", "ql");
 const withdrawnVendorPattern = wholeWordPattern("at", "lassian");
 const FORBIDDEN_RULES = Object.freeze([
-  Object.freeze({
-    code: "EXACT_OPENCODE_VERSION_ADMISSION",
-    pattern: /(?:only\s+(?:supports?|accepts?|allows?)\s+OpenCode\s+1\.18\.9|(?:只支持|仅支持|必须精确(?:使用|等于)?)\s*OpenCode\s*1\.18\.9)/giu,
-  }),
   Object.freeze({ code: "WITHDRAWN_HOST", pattern: withdrawnHostPattern }),
   Object.freeze({ code: "WITHDRAWN_CHAT_HOST", pattern: withdrawnChatHostPattern }),
   Object.freeze({ code: "WITHDRAWN_TRACKER", pattern: withdrawnTrackerPattern }),
@@ -81,16 +87,31 @@ const FORBIDDEN_RULES = Object.freeze([
 ]);
 
 const POSITIONING_REQUIREMENTS = Object.freeze([
-  Object.freeze({ code: "MVP1", pattern: /\bMVP1\b/iu }),
+  Object.freeze({ code: "OPENCODE", pattern: /\bOpenCode\b/iu }),
+  Object.freeze({ code: "PLAYWRIGHT", pattern: /\bPlaywright\b/iu }),
+  Object.freeze({ code: "TEST_CASE_TO_SCRIPT", pattern: /(?:test\s+case|用例)[^\r\n]{0,160}(?:script|脚本)/iu }),
+]);
+
+const PUBLIC_JARGON_RULES = Object.freeze([
+  Object.freeze({ code: "MVP1", pattern: /\bMVP1\b/giu }),
   Object.freeze({
-    code: "OPENCODE_CAPABILITY_CONTRACT",
-    pattern: /OpenCode[^\r\n]{0,120}(?:capability\s+contract|能力合同)/iu,
+    code: "CAPABILITY_CONTRACT",
+    pattern: /(?:capability\s+contract|能力合同)/giu,
   }),
+  Object.freeze({ code: "PROVENANCE", pattern: /\bprovenance\b/giu }),
   Object.freeze({
-    code: "AUTOMATION_GENERATION_ONLY",
-    pattern: /(?:核心仅限于?自动化脚本生成及其确定性生命周期|core\s+is\s+limited\s+to\s+automation\s+script\s+generation\s+and\s+its\s+deterministic\s+lifecycle)/iu,
+    code: "DETERMINISTIC_LIFECYCLE",
+    pattern: /(?:deterministic\s+lifecycle|确定性生命周期)/giu,
   }),
 ]);
+const PUBLIC_OPENCODE_VERSION_RULE = Object.freeze({
+  code: "PUBLIC_OPENCODE_VERSION",
+  pattern: /(?:OpenCode[^\r\n]{0,80}\b\d+\.\d+\.\d+\b|\b\d+\.\d+\.\d+\b[^\r\n]{0,80}OpenCode)/giu,
+});
+const OPENCODE_VERSION_FIELD_RULE = Object.freeze({
+  code: "OPENCODE_VERSION_FIELD",
+  pattern: /"(?:openCodeVersion|openCodeVersionPolicy)"\s*:/giu,
+});
 
 function optionValue(name) {
   const index = process.argv.indexOf(name);
@@ -159,6 +180,55 @@ for (const relativePath of REQUIRED_POSITIONING_FILES) {
       code: "POSITIONING_REQUIREMENT_MISSING",
       path: relativePath,
       requirements: missing,
+    });
+  }
+}
+
+for (const relativePath of CLEAN_PUBLIC_SURFACE_FILES) {
+  let content;
+  try {
+    content = await fs.readFile(path.join(root, relativePath), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") continue;
+    throw error;
+  }
+  for (const rule of PUBLIC_JARGON_RULES) {
+    const lines = matchingLines(content, rule.pattern);
+    if (lines.length > 0) {
+      violations.push({
+        code: "FORBIDDEN_PUBLIC_JARGON",
+        path: relativePath,
+        rule: rule.code,
+        lines,
+      });
+    }
+  }
+  const versionLines = matchingLines(content, PUBLIC_OPENCODE_VERSION_RULE.pattern);
+  if (versionLines.length > 0) {
+    violations.push({
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: relativePath,
+      rule: PUBLIC_OPENCODE_VERSION_RULE.code,
+      lines: versionLines,
+    });
+  }
+}
+
+for (const relativePath of OPENCODE_VERSION_METADATA_FILES) {
+  let content;
+  try {
+    content = await fs.readFile(path.join(root, relativePath), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") continue;
+    throw error;
+  }
+  const lines = matchingLines(content, OPENCODE_VERSION_FIELD_RULE.pattern);
+  if (lines.length > 0) {
+    violations.push({
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: relativePath,
+      rule: OPENCODE_VERSION_FIELD_RULE.code,
+      lines,
     });
   }
 }

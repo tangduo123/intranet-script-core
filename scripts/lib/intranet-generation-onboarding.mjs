@@ -38,8 +38,6 @@ const SEED_MANIFEST_SCHEMA = "intranet-playwright-seed-bundle.v1";
 const SEED_MANIFEST_PATH = "config/intranet-opencode/seed/manifest.json";
 const TOOLCHAIN_KEYS = Object.freeze([
   "id",
-  "openCodeVersion",
-  "openCodeVersionPolicy",
   "openCodeCapabilityContractId",
   "openCodeCapabilityContractDigest",
   "nodeVersion",
@@ -58,11 +56,15 @@ const TOOLCHAIN_KEYS = Object.freeze([
   "promptSetDigest",
   "roleContractDigest",
 ]);
+const LEGACY_OPENCODE_VERSION_KEYS = Object.freeze([
+  "openCodeVersion",
+  "openCodeVersionPolicy",
+]);
 const TOOLCHAIN_DIGEST_KEYS = Object.freeze([
   "playwrightSpecParserDigest", "agentToolContractDigest", "dataLoaderDigest",
   "mcpLauncherDigest", "configDigest", "openCodeCapabilityContractDigest", "promptSetDigest", "roleContractDigest",
 ]);
-const TOOLCHAIN_SEMVER_KEYS = Object.freeze(["openCodeVersion", "nodeVersion", "playwrightVersion"]);
+const TOOLCHAIN_SEMVER_KEYS = Object.freeze(["nodeVersion", "playwrightVersion"]);
 
 export class GenerationOnboardingError extends Error {
   constructor(exitCode, code, message, cause) {
@@ -82,6 +84,7 @@ export async function initializeGenerationOnboarding({
   projectId,
   targetClass,
 }) {
+  targetClass ||= "runtime-configurable";
   const verifiedReleaseRoot = await requireSecureDirectory(releaseRoot, {
     code: "LIFECYCLE_GENERATION_RELEASE_INVALID",
     label: "release root",
@@ -101,7 +104,7 @@ export async function initializeGenerationOnboarding({
     || !MODEL_PATTERN.test(String(model || ""))
     || !model.startsWith(`${provider}/`)
     || !SAFE_IDENTIFIER_PATTERN.test(String(projectId || ""))
-    || !["neutral-loopback", "reviewed-intranet"].includes(targetClass)
+    || !["runtime-configurable", "neutral-loopback", "reviewed-intranet"].includes(targetClass)
   ) {
     throw onboardingError(2, "LIFECYCLE_GENERATION_INIT_INPUT_INVALID", "The Generation initialization choices are invalid.");
   }
@@ -114,7 +117,11 @@ export async function initializeGenerationOnboarding({
   const endpointPolicyId = identifier("model-endpoint-policy");
   const networkPolicyId = identifier("network-policy");
   const targetRef = Object.freeze({
-    kind: targetClass === "reviewed-intranet" ? "reviewed-intranet-target" : "neutral-target",
+    kind: targetClass === "reviewed-intranet"
+      ? "reviewed-intranet-target"
+      : targetClass === "neutral-loopback"
+        ? "neutral-target"
+        : "runtime-configurable-target",
     id: targetId,
   });
   const networkPolicyDocument = targetClass === "reviewed-intranet"
@@ -200,12 +207,14 @@ export async function initializeGenerationOnboarding({
     }),
   });
   const runtimeConfiguration = Object.freeze({
-    schemaVersion: "intranet-runtime-config.v1",
+    schemaVersion: targetClass === "runtime-configurable"
+      ? "intranet-runtime-config.v2"
+      : "intranet-runtime-config.v1",
     control: Object.freeze({ port: 4318 }),
     environmentReferences: Object.freeze({
       openCodeCliPath: "OPENCODE_CLI_PATH",
       generationProfilePath: "INTRANET_GENERATION_PROFILE_PATH",
-      targetBaseUrl: "INTRANET_TARGET_BASE_URL",
+      targetBaseUrl: targetClass === "runtime-configurable" ? null : "INTRANET_TARGET_BASE_URL",
       credentialRefs: Object.freeze([
         "INTRANET_BINDING_MAC_KEY",
         "INTRANET_MODEL_ENDPOINT_HOST",
@@ -261,7 +270,7 @@ export async function initializeGenerationOnboarding({
       "INTRANET_BINDING_MAC_KEY",
       "INTRANET_GENERATION_PROFILE_PATH",
       "INTRANET_MODEL_ENDPOINT_HOST",
-      "INTRANET_TARGET_BASE_URL",
+      ...(targetClass === "runtime-configurable" ? [] : ["INTRANET_TARGET_BASE_URL"]),
       ...(targetClass === "reviewed-intranet" ? ["INTRANET_TARGET_HOST_APPROVAL"] : []),
       "OPENCODE_AUTH_CONTENT",
       "OPENCODE_CLI_PATH",
@@ -566,7 +575,7 @@ export async function sealGenerationOnboarding({
   const installedToolchain = await readFrozenToolchain(verifiedReleaseRoot);
   const installedSeedBundle = await readFrozenSeedBundle(verifiedReleaseRoot);
   if (
-    canonicalJson(plan.toolchain) !== canonicalJson(installedToolchain)
+    canonicalJson(publicToolchain(plan.toolchain)) !== canonicalJson(installedToolchain)
     || canonicalJson(plan.seedBundle) !== canonicalJson(installedSeedBundle)
   ) throw onboardingError(12, "LIFECYCLE_GENERATION_PLAN_RELEASE_DRIFT", "The Generation plan no longer matches the verified installation.");
   if (
@@ -867,7 +876,7 @@ export async function verifyGenerationOnboarding({
   if (canonicalJson(profile.targetBinding.seedBundle) !== canonicalJson(installedSeedBundle)) {
     throw onboardingError(12, "LIFECYCLE_GENERATION_PLAN_RELEASE_DRIFT", "The Generation profile seed bundle no longer matches the verified installation.");
   }
-  const reviewedPlanPayload = {
+  let reviewedPlanPayload = {
     schemaVersion: PLAN_SCHEMA,
     assuranceClass: "operator-reviewed-contract",
     controlDeclarations: isolationControlDeclarations(),
@@ -885,7 +894,12 @@ export async function verifyGenerationOnboarding({
     targetPolicyDigest,
   };
   if (digest(reviewedPlanPayload) !== seal.reviewDigest) {
-    throw onboardingError(12, "LIFECYCLE_GENERATION_SEAL_INVALID", "The Generation seal review lineage is invalid.");
+    const legacyToolchain = await readFrozenToolchain(verifiedReleaseRoot, { includeLegacy: true });
+    const legacyReviewedPlanPayload = { ...reviewedPlanPayload, toolchain: legacyToolchain };
+    if (digest(legacyReviewedPlanPayload) !== seal.reviewDigest) {
+      throw onboardingError(12, "LIFECYCLE_GENERATION_SEAL_INVALID", "The Generation seal review lineage is invalid.");
+    }
+    reviewedPlanPayload = legacyReviewedPlanPayload;
   }
   const attestationDocument = await readReferencedDocument(
     profileRoot,
@@ -924,7 +938,7 @@ export async function verifyGenerationOnboarding({
     reviewDigest: seal.reviewDigest,
     generationProfileDigest: profile.generationProfile.digest,
     targetPolicyDigest,
-    toolchain: installedToolchain,
+    toolchain: reviewedPlanPayload.toolchain,
     targetBinding: targetCapabilityPolicy(profile.targetBinding),
     generationProfile: profile.generationProfile,
   };
@@ -1306,8 +1320,10 @@ function validatePlanDocument(plan, releaseDigest) {
 
 async function bindReferencedValues({ plan, env, verifiedBindingMacKey = null }) {
   const binding = plan.targetBinding;
-  const baseUrl = requireEnvironmentValue(env, binding.baseUrlRef, "LIFECYCLE_GENERATION_BASE_URL_MISSING");
-  const baseUrlHostname = validateBaseUrl(baseUrl, binding.targetClass);
+  const baseUrl = binding.targetClass === "runtime-configurable"
+    ? null
+    : requireEnvironmentValue(env, binding.baseUrlRef, "LIFECYCLE_GENERATION_BASE_URL_MISSING");
+  const baseUrlHostname = baseUrl === null ? null : validateBaseUrl(baseUrl, binding.targetClass);
   const configuredBindingMacKey = requireEnvironmentValue(
     env,
     binding.bindingMacKeyRef,
@@ -1543,7 +1559,7 @@ function bindTargetHostnameApproval({
   reference,
   targetClass,
 }) {
-  if (targetClass === "neutral-loopback") return null;
+  if (["runtime-configurable", "neutral-loopback"].includes(targetClass)) return null;
   const source = requireEnvironmentValue(
     env,
     reference,
@@ -1933,7 +1949,7 @@ function validatePlanInput(value) {
     || !SAFE_IDENTIFIER_PATTERN.test(String(binding.id || ""))
     || binding.version !== 2
     || binding.bindingMacKeyRef !== "INTRANET_BINDING_MAC_KEY"
-    || !["neutral-loopback", "reviewed-intranet"].includes(binding.targetClass)
+    || !["runtime-configurable", "neutral-loopback", "reviewed-intranet"].includes(binding.targetClass)
     || canonicalJson(profile.targetRef) !== canonicalJson(binding.targetRef)
     || binding.credentialRef.kind !== "opencode-auth"
     || !SAFE_IDENTIFIER_PATTERN.test(String(binding.credentialRef.id || ""))
@@ -1942,15 +1958,15 @@ function validatePlanInput(value) {
     || !["direct", "playwright-proxy"].includes(binding.browserTransport.strategy)
     || (binding.browserTransport.strategy === "direct" && binding.browserTransport.proxyRef !== null)
     || (binding.browserTransport.strategy === "playwright-proxy" && binding.browserTransport.proxyRef === null)
-    || (binding.targetClass === "neutral-loopback" && binding.networkPolicyRef !== null)
+    || (["runtime-configurable", "neutral-loopback"].includes(binding.targetClass) && binding.networkPolicyRef !== null)
     || (binding.targetClass === "reviewed-intranet" && binding.networkPolicyRef === null)
-    || (binding.targetClass === "neutral-loopback" && binding.hostnameApprovalRef !== null)
+    || (["runtime-configurable", "neutral-loopback"].includes(binding.targetClass) && binding.hostnameApprovalRef !== null)
     || (binding.targetClass === "reviewed-intranet" && !validEnvironmentReference(binding.hostnameApprovalRef))
   ) throw onboardingError(2, "LIFECYCLE_GENERATION_INPUT_INVALID", "The Generation onboarding input is invalid.");
   return clone(value);
 }
 
-async function readFrozenToolchain(releaseRoot) {
+async function readFrozenToolchain(releaseRoot, { includeLegacy = false } = {}) {
   const manifest = await readJsonInside(releaseRoot, "config/intranet-opencode-supported-combinations.json", {
     exitCode: 12,
     code: "LIFECYCLE_GENERATION_TOOLCHAIN_INVALID",
@@ -1963,13 +1979,16 @@ async function readFrozenToolchain(releaseRoot) {
   ) throw onboardingError(12, "LIFECYCLE_GENERATION_TOOLCHAIN_INVALID", "The installed supported-combination manifest is invalid.");
   const combination = manifest.combinations[0];
   if (
-    !hasExactKeys(combination, TOOLCHAIN_KEYS)
+    !hasToolchainKeys(combination)
     || !SAFE_IDENTIFIER_PATTERN.test(String(combination?.id || ""))
     || TOOLCHAIN_KEYS.some((key) => typeof combination[key] !== "string" || !combination[key] || combination[key].length > 160)
     || TOOLCHAIN_SEMVER_KEYS.some((key) => !/^\d+\.\d+\.\d+$/u.test(combination[key]))
     || TOOLCHAIN_DIGEST_KEYS.some((key) => !SHA256_PATTERN.test(combination[key]))
   ) throw onboardingError(12, "LIFECYCLE_GENERATION_TOOLCHAIN_INVALID", "The installed Generation toolchain identity is invalid.");
-  return Object.freeze(Object.fromEntries(TOOLCHAIN_KEYS.map((key) => [key, combination[key]])));
+  const selectedKeys = includeLegacy
+    ? [...TOOLCHAIN_KEYS, ...LEGACY_OPENCODE_VERSION_KEYS.filter((key) => Object.hasOwn(combination, key))]
+    : TOOLCHAIN_KEYS;
+  return Object.freeze(Object.fromEntries(selectedKeys.map((key) => [key, combination[key]])));
 }
 
 async function readFrozenSeedBundle(releaseRoot) {
@@ -2396,11 +2415,30 @@ function validReceiptReference(value, nullable) {
 }
 
 function validFrozenToolchain(value) {
-  return hasExactKeys(value, TOOLCHAIN_KEYS)
+  return hasToolchainKeys(value)
     && SAFE_IDENTIFIER_PATTERN.test(String(value.id || ""))
     && TOOLCHAIN_KEYS.every((key) => typeof value[key] === "string" && value[key] && value[key].length <= 160)
     && TOOLCHAIN_SEMVER_KEYS.every((key) => /^\d+\.\d+\.\d+$/u.test(value[key]))
     && TOOLCHAIN_DIGEST_KEYS.every((key) => SHA256_PATTERN.test(value[key]));
+}
+
+function hasToolchainKeys(value) {
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  const allowed = new Set([...TOOLCHAIN_KEYS, ...LEGACY_OPENCODE_VERSION_KEYS]);
+  return TOOLCHAIN_KEYS.every((key) => Object.hasOwn(value, key))
+    && keys.every((key) => allowed.has(key))
+    && LEGACY_OPENCODE_VERSION_KEYS.every((key) => (
+      !Object.hasOwn(value, key) || typeof value[key] === "string"
+    ))
+    && (!Object.hasOwn(value, "openCodeVersion")
+      || /^\d+\.\d+\.\d+$/u.test(value.openCodeVersion))
+    && (!Object.hasOwn(value, "openCodeVersionPolicy")
+      || value.openCodeVersionPolicy === "diagnostic-provenance-only");
+}
+
+function publicToolchain(value) {
+  return Object.fromEntries(TOOLCHAIN_KEYS.map((key) => [key, value[key]]));
 }
 
 function validFrozenSeedBundle(value) {

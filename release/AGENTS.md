@@ -1,144 +1,73 @@
-# AIAutoTest Intranet Script Core operator contract
+# Extracted bundle operator rules
 
-These instructions apply to the extracted release bundle and every automated
-operator acting on it. They do not grant permission to publish the bundle,
-reach an external service, or validate a separate environment.
+These rules apply to a person or automation operating an extracted
+`intranet-script-core` bundle. They do not authorize publishing, model calls,
+or access to an external SUT.
 
-## Immutable boundaries
+## First-use contract
 
-- Use Windows PowerShell 5.1 in non-interactive mode and invoke only
-  `release/AIAutoTest.ps1` for lifecycle work.
-- Do not edit payload files, installed release trees, pointers, receipts,
-  backups, or lifecycle state by hand.
-- Do not run `npm install`, `npx`, a package manager, a downloader, or the
-  bundled Node executable directly.
-- OpenCode is an external prerequisite for candidate generation. It is
-  `packaged=false`: this release must not install, upgrade, uninstall, copy,
-  search for, or automatically read OpenCode's global authentication material.
-  Only the human operator may explicitly choose the auth.json path shown by
-  `opencode auth list` and place the selected provider entry (not a blind copy
-  of a multi-provider file) in `OPENCODE_AUTH_CONTENT`. Generation may consume
-  only that controlled process-environment value and must never persist, log,
-  or echo it.
-- `install`, `configure`, `doctor -Scope Platform`, `verify`, `start`, `stop`,
-  `backup`, `restore`, `rollback`, `generation-plan`, `generation-seal`, and
-  `generation-verify`, plus `generation-init`, are model-off operations. They
-  must not invoke OpenCode,
-  a model, a network service, or an OS canary. The Generation commands author
-  and verify a local, operator-reviewed contract attestation; it is not OS proof.
-- Configuration stores reviewed provider/model identifiers plus symbolic
-  environment-variable names and file references. Never place a resolved
-  endpoint, credential, certificate, proxy, secret, or other
-  environment-specific value in a command line, payload, receipt, log, or
-  generated document; provider/model identifiers belong only in the reviewed
-  plan/profile contract and must not be inferred or logged as live proof.
-- The service host is fixed to loopback. Do not expose this single-user build
-  on a shared interface.
-
-## Deterministic command surface
-
-Replace angle-bracket tokens with operator-supplied absolute paths or with an
-exact identifier returned by an earlier lifecycle receipt. Do not infer them.
+Use Windows PowerShell 5.1 with `-NoProfile -NonInteractive` and invoke only the
+shipped `release/AIAutoTest.ps1` dispatcher:
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -PayloadRoot "<PAYLOAD_ROOT>" -InstallRoot "<INSTALL_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-init -InstallRoot "<INSTALL_ROOT>" -OutputRoot "<OUTPUT_ROOT>" -Provider "<PROVIDER>" -Model "<PROVIDER/MODEL>" -ProjectId "<PROJECT_NAME>" -TargetClass "<TARGET_CLASS>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-seal -InstallRoot "<INSTALL_ROOT>" -PlanFile "<GENERATION_PLAN_PATH>" -ConfirmReviewDigest "<REVIEW_DIGEST>" -OutputRoot "<GENERATION_PROFILE_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-verify -InstallRoot "<INSTALL_ROOT>" -ProfileFile "<GENERATION_PROFILE_PATH>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" configure -InstallRoot "<INSTALL_ROOT>" -ConfigFile "<RUNTIME_CONFIG_FILE>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" doctor -InstallRoot "<INSTALL_ROOT>" -Scope Platform
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" verify -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>" -Port 4318
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" backup -InstallRoot "<INSTALL_ROOT>" -BackupRoot "<BACKUP_ROOT>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" restore -InstallRoot "<INSTALL_ROOT>" -BackupPath "<BACKUP_PATH>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" rollback -InstallRoot "<INSTALL_ROOT>" -ReleaseId "<RELEASE_ID>"
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" generation-plan -InstallRoot "<INSTALL_ROOT>" -InputFile "<ONBOARDING_INPUT_FILE>" -OutputRoot "<ONBOARDING_PLAN_ROOT>"
 ```
 
-Run `stop` before `backup`, `restore`, or `rollback`. Although the operator
-parameter is named `-ReleaseId`, its only valid value is the exact 64-hex
-`RELEASE_DIGEST` from a verified lifecycle result. It is never the health
-identity shaped as `product.id@version`, and there is no implicit “previous
-release”.
+`setup` is idempotent and target-independent. Its only inputs are `InstallRoot`
+and the optional loopback `Port`; configure the SUT URL later in the loopback UI.
 
-## Result handling
+Treat exit code `0` plus `INTRANET_LIFECYCLE=PASS|NOOP` as success. Treat every
+nonzero exit or `INTRANET_LIFECYCLE=FAIL` as failure; do not wrap it as success.
 
-Treat stdout as UTF-8 `KEY=VALUE` records. Success or idempotent no-op begins
-with `INTRANET_LIFECYCLE=PASS` or `INTRANET_LIFECYCLE=NOOP`; failure begins
-with `INTRANET_LIFECYCLE=FAIL` and a stable `CODE`. Backup and restore results
-must retain the returned identifier, path, and receipt path as an atomic
-evidence set; rollback must retain `RELEASE_DIGEST`, `RELEASE_PATH`, and its
-receipt path. Never convert a nonzero exit into success.
+## OpenCode and authentication
 
-Stable process exit codes are:
+- OpenCode is external and is discovered from `PATH`. Operators and operator-side
+  automation must not manually bundle, install, upgrade, pin, copy, or replace
+  OpenCode, and must not choose it by a version string.
+- The product may, after a user's explicit Generation request and for that single
+  request only, create one hash-verified temporary private execution copy of the
+  discovered executable. The copy must stay inside request-private staging and
+  be removed when the request finishes, whether it succeeds or fails.
+- This private execution copy does not install, pin, or replace external OpenCode
+  and must never be reused by another request.
+- If it is missing, stop and ask the human to install OpenCode or add its native
+  executable to `PATH`.
+- If login is missing, stop and ask the human to run `opencode auth login`, then
+  `opencode auth list`.
+- Never locate, read, copy, parse, persist, log, or print `auth.json`. Never ask
+  the human to paste authentication-file contents into the product.
 
-| Code | Meaning |
-|---:|---|
-| 0 | verified success or verified no-op |
-| 2 | invalid command, argument, or configuration schema |
-| 10 | not ready |
-| 11 | lifecycle or running-state conflict |
-| 12 | payload, installation, pointer, or receipt integrity failure |
-| 13 | backup or restore integrity failure |
-| 14 | recovery required or running identity cannot be proven |
-| 15 | internal lifecycle failure |
+Install, setup, start, stop, verify, doctor, backup, restore, rollback, page
+load, and SUT URL edits are model-off. Only a user's explicit click on “生成
+Playwright 脚本” authorizes the product to call OpenCode for that request.
 
-## Generation gate
+## Safety boundaries
 
-The normal lifecycle ends after model-off verification and operation. Starting
-the service and opening or refreshing the workbench must remain model-off; the
-initial Generation doctor state is `NOT_RUN`. Only the warned, explicit
-Generation-preflight action and candidate generation may invoke the reviewed
-OpenCode/model path. OpenCode interoperability is a separate, explicitly
-authorized Generation gate bound to a supported combination. Merely finding
-OpenCode or its environment references does not open that gate. Stop and
-request the exact authorization instead of invoking it or claiming
-compatibility. External interoperability proof remains a separate project gate;
-a local operator action must not be promoted into that proof.
+- Do not edit extracted payload files, installed releases, pointers, receipts,
+  backups, or lifecycle state by hand.
+- Do not run `npm install`, `npx`, a package manager, downloader, or bundled Node
+  executable directly.
+- Use fresh absolute payload/install paths. Do not use links, junctions, path
+  traversal, or overlapping payload and install roots.
+- Keep the control service on loopback. Do not expose it through a shared
+  interface, proxy, or port forward.
+- Do not print credentials, internal URLs, user cases, or generated scripts in
+  automation logs.
 
-`generation-plan` emits a `REVIEW_DIGEST`; a human must review the frozen plan.
-The ordinary customer path uses `generation-init` to derive the onboarding
-input, runtime config, endpoint policy, plan, internal identifiers, and policy
-digest from the human's explicit provider/model/project/target choices. Do not
-ask the operator to invent those internal values or copy the deliberately
-unusable schema example. `generation-init` must report
-`OS_VERIFICATION_EXECUTED=false` and must not discover credentials or invoke a
-model. It stages and verifies the complete initialization tree before one
-atomic publication; after a pre-publication failure, fix the reported cause and
-repeat the same command instead of hand-editing an output tree.
-The human chooses `neutral-loopback` for a loopback SUT URL or
-`reviewed-intranet` for an organization-approved intranet SUT. In the reviewed
-case, require `NETWORK_POLICY_PATH` and `NETWORK_POLICY_SHA256`, verify the
-digest of the generated canonical policy, and include it in the plan review.
-The policy must declare `hostnameApproval.reference` as
-`INTRANET_TARGET_HOST_APPROVAL`, accept only `exact:<hostname>` or
-`suffix:<dns-suffix>`, compare suffixes on a complete DNS-label boundary, and
-declare `dnsResolution=not-performed`. The operator must inject one matching
-rule before sealing. Missing, malformed, mismatched, or changed approval fails
-closed; an IP address may use only the exact form. The neutral case has no
-target-network-policy or hostname-approval prerequisite. Never place the
-resolved SUT URL, approved hostname, or approved suffix in an artifact: inject
-the URL through `INTRANET_TARGET_BASE_URL` and the reviewed rule through
-`INTRANET_TARGET_HOST_APPROVAL`. Seal receipts contain only the approval mode
-and its HMAC. The control service remains bound to loopback in both cases; that
-service boundary is separate from the SUT target. These checks perform no DNS
-lookup, reverse lookup, or network probe.
-After the exact digest is confirmed and every declared environment reference is
-bound, `generation-seal` authors
-`intranet-execution-isolation-contract-attestation.v1` with assurance class
-`operator-reviewed-contract`. Its four non-enforcing reviewed declarations are
-`runtime-stage-contract-reviewed`, `deployment-policy-contract-reviewed`,
-`allowlist-contract-reviewed`, and `out-of-band-contract-reviewed`; the full
-payload is protected by a digest and HMAC. `generation-verify` rechecks the exact
-inventory, schema, digest, HMAC, capability bindings, policy references, and
-anti-drift state. Success reports
-`GENERATION_VERIFICATION_MODE=local-schema-digest-hmac-binding-anti-drift` and
-`OS_VERIFICATION_EXECUTED=false`.
+## Advanced operations
 
-This attestation is a local configuration contract, not an OS-enforcement
-claim. The OS-enforced canary is a separate external gate with status
-`NOT_REQUESTED`; it is absent from the ordinary bundle, is not a Generation
-prerequisite, and must never be invoked by these commands.
+These are not part of first use. Run `stop` before backup, restore, or rollback:
 
-Read `README.md` and the documents under `docs/` before making any change.
+```powershell
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" verify -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" doctor -InstallRoot "<INSTALL_ROOT>" -Scope Platform
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" backup -InstallRoot "<INSTALL_ROOT>" -BackupRoot "<BACKUP_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" restore -InstallRoot "<INSTALL_ROOT>" -BackupPath "<BACKUP_PATH>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" rollback -InstallRoot "<INSTALL_ROOT>" -ReleaseId "<RELEASE_DIGEST>"
+```
+
+Retain the complete returned identifier/path set. Do not guess a previous
+release, ignore integrity failures, or kill a PID whose identity is not proven.

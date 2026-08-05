@@ -995,10 +995,10 @@ test("Generation readiness exposes only safe compatibility and profile handoff d
 
   assert.deepEqual(readiness.compatibility, {
     status: "unsupported",
-    observedVersion: "1.19.4",
+    toolAvailable: false,
+    toolStatus: "unavailable",
     executablePath,
     contractId: "intranet-opencode-capability-contract.v1",
-    verifiedReferenceVersion: "1.18.9",
     contractDigest: "d".repeat(64),
     verifiedCapabilities: ["cli.direct-spawn"],
     deferredCapabilities: ["generation.role-output-v2"],
@@ -1020,6 +1020,8 @@ test("Generation readiness exposes only safe compatibility and profile handoff d
   const serialized = JSON.stringify(readiness);
   assert.equal(serialized.includes(rawProfilePath), false);
   assert.equal(serialized.includes(rawSecret), false);
+  assert.equal(serialized.includes("1.19.4"), false);
+  assert.equal(serialized.includes("1.18.9"), false);
   assert.equal(serialized.includes("stdout"), false);
   assert.equal(serialized.includes("stderr"), false);
 });

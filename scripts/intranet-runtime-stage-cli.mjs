@@ -198,9 +198,22 @@ function validateDependencyManifest(value, productId, runtimeInputs) {
       throw stageError("RUNTIME_STAGE_DEPENDENCY_MANIFEST_INVALID", "A dependency component is invalid.");
     }
     if (!component.packaged) {
-      if (component.id !== "opencode-external-prerequisite"
+      if (!hasExactKeys(component, [
+        "capabilitySource",
+        "fileCount",
+        "id",
+        "integrity",
+        "kind",
+        "name",
+        "packaged",
+        "releaseInputId",
+        "sizeBytes",
+      ])
+        || component.id !== "opencode-external-prerequisite"
+        || component.name !== "OpenCode"
         || component.releaseInputId !== null
         || component.kind !== "external-prerequisite"
+        || component.capabilitySource !== "config/intranet-opencode-supported-combinations.json"
         || component.fileCount !== null
         || component.sizeBytes !== null
         || component.integrity !== null) {
@@ -651,6 +664,14 @@ function sortValue(value) {
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
     && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function hasExactKeys(value, keys) {
+  if (!isPlainObject(value)) return false;
+  const actual = Object.keys(value).sort((left, right) => left.localeCompare(right, "en"));
+  const expected = [...keys].sort((left, right) => left.localeCompare(right, "en"));
+  return actual.length === expected.length
+    && actual.every((key, index) => key === expected[index]);
 }
 
 function sha256(value) {

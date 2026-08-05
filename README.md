@@ -1,83 +1,49 @@
 # intranet-script-core
 
-`intranet-script-core` is an MVP1, standalone Windows product for an external
-OpenCode host validated by the shipped capability contract. 核心仅限自动化脚本生成及其确定性生命周期：从冻结的自动化任务生成、人工批准、验证、运行和维护 Playwright 脚本。
+输入用例，由 OpenCode 驱动 Playwright 生成可复制、可下载的自动化脚本。
+这是产品的完整核心流程，不要求安装时绑定某个被测平台。
 
-OpenCode is an external prerequisite and is not bundled in the release. The
-product keeps provider credentials and model selection outside the repository
-and outside the install payload. The generated scripts remain reviewable,
-versioned product artifacts; running an already generated script is model-off.
+## 快速开始
 
-## Customer start here
+从 GitHub Release 下载同一版本的三个自定义资产（不要下载 GitHub 自动生成的
+Source code 压缩包）：
 
-[客户自助：从 Release 链接到首次 Generation](release/docs/USER-GUIDE.zh-CN.md)
-is the single ordered customer journey. It covers asset verification, install,
-OpenCode provenance and provider/model discovery without a model call, guided
-Generation onboarding, local sealing, start, and the exact point where the
-customer may choose to hand off to the first real Generation preflight.
+- `intranet-script-core-<VERSION>.zip`
+- `intranet-script-core-<VERSION>.zip.sha256`
+- `intranet-script-core-<VERSION>.build-receipt.json`
 
-Already running rc.8? Follow the packaged [rc.8 to rc.14 upgrade
-path](release/docs/INSTALLATION.zh-CN.md#rc8-到-rc14-升级); it preserves the old
-content digest for rollback and recreates, rather than silently reusing, the
-release-bound Generation profile.
+校验 ZIP 的 SHA-256 和 build receipt，解包后依次执行：
 
-rc.9, rc.10, rc.11, rc.12, and rc.13 are immutable local failed candidates. None
-was published; none may be downloaded or installed. rc.14 is the distinct release
-candidate and does not rewrite, move, delete, rebuild, or reuse any failed identity.
-rc.13 failed closed because its clean-checkout LF data-loader digest
-`51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831`
-did not match the stale CRLF working-tree digest
-`826f5d817343f525080a46e295c898b21dfd49c681a3e951ad46f828e651f79a`.
+```powershell
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
+```
 
-## Install the prerelease
+打开 `http://127.0.0.1:4318/intranet`，在设置中填写被测系统 URL，然后输入用例并点击
+“生成 Playwright 脚本”。URL 可在页面中修改，不属于安装参数。
 
-Download exactly these three custom assets from the matching GitHub prerelease:
+[首次使用完整指南](release/docs/USER-GUIDE.zh-CN.md)提供可直接复制的校验、解包和启动命令。
 
-- `intranet-script-core-0.1.0-rc.14.zip`
-- `intranet-script-core-0.1.0-rc.14.zip.sha256`
-- `intranet-script-core-0.1.0-rc.14.build-receipt.json`
+## OpenCode 前提
 
-Do not install from GitHub's automatic source archives. Verify the checksum and
-receipt, extract the ZIP to a fresh directory, then follow the ordered customer
-guide above. [Installation reference](release/docs/INSTALLATION.zh-CN.md)
-documents the narrower install contract. The dispatcher supports deterministic
-install, configure, doctor, verify, start, stop, backup, restore, and rollback
-operations without invoking a model.
+OpenCode 由使用方在产品之外安装并登录，产品会从 `PATH` 自动发现它。若未发现，先安装
+OpenCode 或将原生可执行文件加入 `PATH`；若未登录，只运行 `opencode auth login`，再用
+`opencode auth list` 确认状态。产品和自动化操作者都不会读取或打印 `auth.json`。
 
-## Supported generation contract
+安装、setup、start 和打开页面都不会调用 OpenCode 或模型。只有用户点击“生成
+Playwright 脚本”时，产品才会调用 OpenCode。
 
-- Host: an operator-supplied OpenCode native executable that passes the shipped
-  CLI, JSON/event, transcript, permission/agent, Generation and configuration-
-  isolation capability contract. OpenCode 1.18.9 remains the verified reference
-  version; the observed version is provenance, not the sole admission rule.
-- Generator assets: the exact Playwright 1.61.0 Planner → Generator → Healer
-  prompts and tool contract.
-- Browser/runtime: the reviewed Node.js 24.14.1 and Playwright 1.61.0 offline
-  closure bundled in the install ZIP.
-- Network boundary: the control service binds to loopback. A SUT target may be
-  `neutral-loopback` or an operator-reviewed `reviewed-intranet`; the latter
-  receives a generated, digest-bound network policy. Resolved target and model
-  endpoint values remain environment-only, never repository literals.
+## 文档
 
-The local deployment proof uses
-`intranet-execution-isolation-contract-attestation.v1` with the
-`operator-reviewed-contract` trust mode and the
-`local-schema-digest-hmac-binding-anti-drift` mechanism. The reviewed
-declarations are `runtime-stage-contract-reviewed`,
-`deployment-policy-contract-reviewed`, `allowlist-contract-reviewed`, and
-`out-of-band-contract-reviewed`. An ordinary offline validation records
-`OS_VERIFICATION_EXECUTED=false`; it does not require an OS canary. Target
-configuration uses `INTRANET_TARGET_BASE_URL`, with
-`AIAUTOTEST_TARGET_BASE_URL` retained as the packaged compatibility alias.
+- [首次使用](release/docs/USER-GUIDE.zh-CN.md)
+- [安装与升级](release/docs/INSTALLATION.zh-CN.md)
+- [设置](release/docs/CONFIGURATION.zh-CN.md)
+- [日常运维](release/docs/OPERATIONS.zh-CN.md)
+- [备份、恢复与回滚](release/docs/RECOVERY.zh-CN.md)
+- [安全与离线边界](release/docs/SECURITY-AND-OFFLINE.zh-CN.md)
 
-## Repository verification
-
-This repository contains the complete product source, tests, release builder,
-legal notices, SBOM, and offline lifecycle tooling. Its intentionally constrained
-history is the frozen product-only rc.4 root, the retained failed rc.5 and rc.6
-audit commits, the immutable rc.7 customer-self-service release, the immutable
-rc.8 capability/profile release, the immutable failed rc.9 through rc.13 audit
-commits, and the single product-only rc.14 release candidate child of rc.13.
+## 开发验证
 
 ```powershell
 npm test
@@ -86,6 +52,4 @@ npm run guard:positioning
 npm run guard:repository
 ```
 
-The root `LICENSE` is Apache-2.0. Third-party notices and the narrowly reviewed
-Playwright vendor exception are documented in `NOTICE` and the release legal
-materials.
+许可证为 Apache-2.0；第三方声明见 `NOTICE` 和 Release 法律材料。

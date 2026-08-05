@@ -1,3 +1,44 @@
+# intranet-script-core 0.1.0-rc.15
+
+`0.1.0-rc.15` returns the product to one clear job: give it a test case and a
+target URL, let OpenCode drive Playwright, and receive an automation script that
+can be reviewed, copied, downloaded, or regenerated.
+
+输入测试用例，生成 Playwright 自动化脚本。
+
+What changed for users:
+
+- Windows-native Node and Playwright paths are normalized before OpenCode reads
+  its generated configuration, so backslashes can no longer turn valid tool
+  paths into invalid JSON.
+- Installation and first start no longer bind the product to one system under
+  test. The target URL is entered later in Settings and can be changed before
+  generation.
+- The workbench now focuses on Generate Script, Script Library, and Settings.
+  Use-case entry remains available even when OpenCode still needs setup, and
+  technical diagnostics no longer occupy the main workflow.
+- OpenCode readiness is decided by whether the required generation commands
+  work, not by an OpenCode release number. Routine product screens do not show
+  release-reference or internal verification details.
+- The GitHub documentation presents one short setup path and a direct
+  test-case-to-script workflow that an OpenCode agent or a person can follow.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.15.zip`
+- `intranet-script-core-0.1.0-rc.15.zip.sha256`
+- `intranet-script-core-0.1.0-rc.15.build-receipt.json`
+
+This candidate was verified without calling a real model or an external system
+under test. Those connections remain deliberate user actions after local setup.
+
+The published rc.14 history remains immutable: commit
+`969a6cf3d62d9d70d759511964099a607b788fc0`, tree
+`669621e38ba255fe13c29ec699c1f674432d05cc`, annotated tag object
+`57914213f0891869bc89b00d89638dc02bb84317`, and release digest
+`d1bf9ff82d311e0845c5a81aaa974ffd2399f019816ed79fc346923013bb121e`.
+rc.15 is its single direct child and does not rewrite the rc.14 release.
+
 # intranet-script-core 0.1.0-rc.14
 
 `0.1.0-rc.14` preserves the validated post-rc.8 product, source-closure,

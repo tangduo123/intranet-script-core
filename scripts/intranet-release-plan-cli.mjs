@@ -438,9 +438,22 @@ async function verifyDependencyManifestBinding({
       throw planError("RELEASE_PLAN_DEPENDENCY_MANIFEST_INVALID");
     }
     if (!component.packaged) {
-      if (component.id !== "opencode-external-prerequisite"
+      if (!hasExactKeys(component, [
+        "capabilitySource",
+        "fileCount",
+        "id",
+        "integrity",
+        "kind",
+        "name",
+        "packaged",
+        "releaseInputId",
+        "sizeBytes",
+      ])
+        || component.id !== "opencode-external-prerequisite"
+        || component.name !== "OpenCode"
         || component.releaseInputId !== null
         || component.kind !== "external-prerequisite"
+        || component.capabilitySource !== "config/intranet-opencode-supported-combinations.json"
         || component.fileCount !== null
         || component.sizeBytes !== null
         || component.integrity !== null) {

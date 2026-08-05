@@ -28,7 +28,9 @@ const POINTER_SCHEMA = "intranet-current-release.v1";
 const STATE_SCHEMA = "intranet-lifecycle-state.v1";
 const HEALTH_SCHEMA = "intranet-server-health.v1";
 const STOP_SCHEMA = "intranet-server-stop.v1";
-const RUNTIME_CONFIG_SCHEMA = "intranet-runtime-config.v1";
+const RUNTIME_CONFIG_SCHEMA_V1 = "intranet-runtime-config.v1";
+const RUNTIME_CONFIG_SCHEMA_V2 = "intranet-runtime-config.v2";
+const RUNTIME_CONFIG_SCHEMA_V3 = "intranet-runtime-config.v3";
 const RUNTIME_CONFIG_RECEIPT_SCHEMA = "intranet-runtime-config-receipt.v1";
 const LIFECYCLE_LOCK_SCHEMA = "intranet-lifecycle-lock.v1";
 const BACKUP_SCHEMA = "intranet-lifecycle-backup.v1";
@@ -69,6 +71,18 @@ const RESERVED_RUNTIME_ENVIRONMENT_REFERENCES = new Set([
   "TEMP",
   "TMP",
   "WINDIR",
+]);
+const SIMPLE_RUNTIME_HOST_ENVIRONMENT_KEYS = Object.freeze([
+  "PATH",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
 ]);
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const REQUIRED_PAYLOAD_IDENTITIES = Object.freeze([
@@ -223,6 +237,11 @@ export async function configureInstallation(input) {
   return withLifecycleLock(root, "configure", () => configureInstallationUnlocked(input));
 }
 
+export async function setupInstallation(input) {
+  const root = await inspectInstalledRoot(input.installRoot);
+  return withLifecycleLock(root, "setup", () => setupInstallationUnlocked(input));
+}
+
 export async function initializeGenerationInstallation({
   installRoot,
   outputRoot,
@@ -324,6 +343,33 @@ export async function verifyGenerationInstallation({ installRoot, profileFile })
 }
 
 async function configureInstallationUnlocked({ installRoot, configFile }) {
+  const prepared = await prepareRuntimeConfigurationUpdate(installRoot);
+  const configuration = await readRuntimeConfigurationInput(configFile);
+  return bindRuntimeConfiguration({
+    ...prepared,
+    configuration,
+    command: "configure",
+  });
+}
+
+async function setupInstallationUnlocked({ installRoot, port = 4318 }) {
+  const prepared = await prepareRuntimeConfigurationUpdate(installRoot);
+  const configuration = validateRuntimeConfiguration({
+    schemaVersion: RUNTIME_CONFIG_SCHEMA_V3,
+    mode: "simple",
+    control: { port: parsePort(port) },
+  }, {
+    exitCode: 2,
+    code: "LIFECYCLE_RUNTIME_CONFIG_INVALID",
+  });
+  return bindRuntimeConfiguration({
+    ...prepared,
+    configuration,
+    command: "setup",
+  });
+}
+
+async function prepareRuntimeConfigurationUpdate(installRoot) {
   const verified = await verifyInstallation({ installRoot });
   const root = path.dirname(path.dirname(verified.releaseRoot));
   const statePath = path.join(root, "lifecycle-state.json");
@@ -337,7 +383,10 @@ async function configureInstallationUnlocked({ installRoot, configFile }) {
     }
     await rm(statePath, { force: true });
   }
-  const configuration = await readRuntimeConfigurationInput(configFile);
+  return Object.freeze({ verified, root });
+}
+
+async function bindRuntimeConfiguration({ verified, root, configuration, command }) {
   const configDigest = sha256(canonicalJson(configuration));
   const instanceRoot = path.join(root, "instance");
   const configRoot = path.join(instanceRoot, "config");
@@ -346,6 +395,7 @@ async function configureInstallationUnlocked({ installRoot, configFile }) {
   await ensureRealDirectory(configRoot, { create: true, parentRoot: instanceRoot });
   await ensureRealDirectory(receiptsRoot, { create: true, parentRoot: configRoot });
   const receipt = createRuntimeConfigurationReceipt({
+    configSchemaVersion: configuration.schemaVersion,
     configDigest,
     releaseDigest: verified.pointer.releaseDigest,
   });
@@ -380,7 +430,7 @@ async function configureInstallationUnlocked({ installRoot, configFile }) {
     && receiptExisted) {
     return Object.freeze({
       status: "NOOP",
-      command: "configure",
+      command,
       pointer: verified.pointer,
       configDigest,
       receiptDigest,
@@ -389,7 +439,7 @@ async function configureInstallationUnlocked({ installRoot, configFile }) {
   await writeJsonAtomic(configRoot, "intranet-runtime.json", configuration);
   return Object.freeze({
     status: "PASS",
-    command: "configure",
+    command,
     pointer: verified.pointer,
     configDigest,
     receiptDigest,
@@ -1072,6 +1122,7 @@ export async function doctorInstallation({ installRoot, scope }) {
     });
     const configDigest = sha256(canonicalJson(configuration));
     const expectedReceipt = createRuntimeConfigurationReceipt({
+      configSchemaVersion: configuration.schemaVersion,
       configDigest,
       releaseDigest: verified.pointer.releaseDigest,
     });
@@ -1120,10 +1171,10 @@ export async function doctorInstallation({ installRoot, scope }) {
   }
 }
 
-function createRuntimeConfigurationReceipt({ configDigest, releaseDigest }) {
+function createRuntimeConfigurationReceipt({ configSchemaVersion, configDigest, releaseDigest }) {
   return Object.freeze({
     schemaVersion: RUNTIME_CONFIG_RECEIPT_SCHEMA,
-    configSchemaVersion: RUNTIME_CONFIG_SCHEMA,
+    configSchemaVersion,
     configDigest,
     releaseDigest,
   });
@@ -1143,6 +1194,7 @@ async function readBoundRuntimeConfiguration({ root, pointer }) {
   });
   const configDigest = sha256(canonicalJson(configuration));
   const expectedReceipt = createRuntimeConfigurationReceipt({
+    configSchemaVersion: configuration.schemaVersion,
     configDigest,
     releaseDigest: pointer.releaseDigest,
   });
@@ -1232,16 +1284,26 @@ function validateRuntimeConfiguration(value, { exitCode, code }) {
   const invalid = () => {
     throw lifecycleError(exitCode, code, "The runtime configuration contract is invalid.");
   };
-  if (!isPlainObject(value) || !hasExactKeys(value, [
-    "schemaVersion",
-    "control",
-    "environmentReferences",
-  ]) || value.schemaVersion !== RUNTIME_CONFIG_SCHEMA) invalid();
+  if (!isPlainObject(value)) invalid();
   if (!isPlainObject(value.control)
     || !hasExactKeys(value.control, ["port"])
     || !Number.isInteger(value.control.port)
     || value.control.port < 1
     || value.control.port > 65_535) invalid();
+  if (value.schemaVersion === RUNTIME_CONFIG_SCHEMA_V3) {
+    if (!hasExactKeys(value, ["schemaVersion", "mode", "control"])
+      || value.mode !== "simple") invalid();
+    return Object.freeze({
+      schemaVersion: RUNTIME_CONFIG_SCHEMA_V3,
+      mode: "simple",
+      control: Object.freeze({ port: value.control.port }),
+    });
+  }
+  if (!hasExactKeys(value, [
+    "schemaVersion",
+    "control",
+    "environmentReferences",
+  ]) || ![RUNTIME_CONFIG_SCHEMA_V1, RUNTIME_CONFIG_SCHEMA_V2].includes(value.schemaVersion)) invalid();
   if (!isPlainObject(value.environmentReferences)
     || !hasExactKeys(value.environmentReferences, [
       "openCodeCliPath",
@@ -1254,7 +1316,10 @@ function validateRuntimeConfiguration(value, { exitCode, code }) {
     ])
     || value.environmentReferences.openCodeCliPath !== "OPENCODE_CLI_PATH"
     || value.environmentReferences.generationProfilePath !== "INTRANET_GENERATION_PROFILE_PATH"
-    || value.environmentReferences.targetBaseUrl !== "INTRANET_TARGET_BASE_URL") invalid();
+    || (value.schemaVersion === RUNTIME_CONFIG_SCHEMA_V1
+      && value.environmentReferences.targetBaseUrl !== "INTRANET_TARGET_BASE_URL")
+    || (value.schemaVersion === RUNTIME_CONFIG_SCHEMA_V2
+      && value.environmentReferences.targetBaseUrl !== null)) invalid();
   const references = value.environmentReferences;
   if (!Array.isArray(references.credentialRefs)
     || references.credentialRefs.some((entry) => (
@@ -1272,7 +1337,7 @@ function validateRuntimeConfiguration(value, { exitCode, code }) {
     )) invalid();
   }
   return Object.freeze({
-    schemaVersion: RUNTIME_CONFIG_SCHEMA,
+    schemaVersion: value.schemaVersion,
     control: Object.freeze({ port: value.control.port }),
     environmentReferences: Object.freeze({
       openCodeCliPath: value.environmentReferences.openCodeCliPath,
@@ -1343,9 +1408,9 @@ async function startInstallationUnlocked({ installRoot, port }) {
     }
     await rm(statePath, { force: true });
   }
-  const runtimeEnvironmentSnapshot = captureRuntimeEnvironmentReferences(
-    runtimeBinding.configuration.environmentReferences,
-  );
+  const runtimeEnvironmentSnapshot = runtimeBinding.configuration.schemaVersion === RUNTIME_CONFIG_SCHEMA_V3
+    ? captureSimpleRuntimeHostEnvironment()
+    : captureRuntimeEnvironmentReferences(runtimeBinding.configuration.environmentReferences);
   const instanceRoot = path.join(root, "instance");
   await ensureRealDirectory(instanceRoot, {
     create: true,
@@ -1583,6 +1648,22 @@ function createServerEnvironment({
       "cli.js",
     ),
   };
+}
+
+function captureSimpleRuntimeHostEnvironment() {
+  const entries = [];
+  for (const key of SIMPLE_RUNTIME_HOST_ENVIRONMENT_KEYS) {
+    const value = readHostEnvironmentValue(key);
+    if (typeof value === "string" && value) entries.push([key, value]);
+  }
+  return Object.freeze(Object.fromEntries(entries));
+}
+
+function readHostEnvironmentValue(key) {
+  if (typeof process.env[key] === "string") return process.env[key];
+  if (process.platform !== "win32") return undefined;
+  const observedKey = Object.keys(process.env).find((candidate) => candidate.toUpperCase() === key);
+  return observedKey ? process.env[observedKey] : undefined;
 }
 
 function captureRuntimeEnvironmentReferences(environmentReferences) {
@@ -2946,6 +3027,7 @@ function parseArguments(argv) {
   const [command, ...rest] = argv;
   if (!new Set([
     "install",
+    "setup",
     "configure",
     "doctor",
     "verify",
@@ -2994,6 +3076,7 @@ function parseArguments(argv) {
   }
   const allowedOptions = {
     install: new Set(["payload-root", "install-root"]),
+    setup: new Set(["install-root", "port"]),
     configure: new Set(["install-root", "config-file"]),
     doctor: new Set(["install-root", "scope"]),
     verify: new Set(["install-root"]),
@@ -3027,7 +3110,7 @@ function parseArguments(argv) {
             : command === "rollback"
               ? ["install-root", "release-id"]
               : command === "generation-init"
-                ? ["install-root", "output-root", "provider", "model", "project-id", "target-class"]
+                ? ["install-root", "output-root", "provider", "model", "project-id"]
               : command === "generation-plan"
                 ? ["install-root", "input-file", "output-root"]
                 : command === "generation-seal"
@@ -3055,7 +3138,7 @@ function parseArguments(argv) {
       provider: values.provider,
       model: values.model,
       projectId: values["project-id"],
-      targetClass: values["target-class"],
+      targetClass: values["target-class"] || "runtime-configurable",
     } : {}),
     ...(command === "generation-plan" ? {
       inputFile: values["input-file"],
@@ -3068,7 +3151,9 @@ function parseArguments(argv) {
     } : {}),
     ...(command === "generation-verify" ? { profileFile: values["profile-file"] } : {}),
     installRoot: values["install-root"],
-    ...(command === "start" && values.port !== undefined ? { port: parsePort(values.port) } : {}),
+    ...(["setup", "start"].includes(command) && values.port !== undefined
+      ? { port: parsePort(values.port) }
+      : {}),
   });
 }
 
@@ -3080,31 +3165,33 @@ async function main() {
     input = parseArguments(process.argv.slice(2));
     command = input.command;
     resultChannel = await openStartResultChannel(command);
-    const result = input.command === "install"
-      ? await installRelease(input)
-      : input.command === "configure"
-        ? await configureInstallation(input)
-        : input.command === "doctor"
-          ? await doctorInstallation(input)
-          : input.command === "verify"
-            ? await verifyInstallation(input)
-            : input.command === "start"
-              ? await startInstallation(input)
-              : input.command === "stop"
-                ? await stopInstallation(input)
-                : input.command === "backup"
-                  ? await backupInstallation(input)
-                  : input.command === "restore"
-                    ? await restoreInstallation(input)
-                    : input.command === "rollback"
-                    ? await rollbackInstallation(input)
-                      : input.command === "generation-init"
-                        ? await initializeGenerationInstallation(input)
-                        : input.command === "generation-plan"
-                          ? await planGenerationInstallation(input)
-                          : input.command === "generation-seal"
-                            ? await sealGenerationInstallation(input)
-                            : await verifyGenerationInstallation(input);
+    const result = input.command === "setup"
+      ? await setupInstallation(input)
+      : input.command === "install"
+        ? await installRelease(input)
+        : input.command === "configure"
+          ? await configureInstallation(input)
+          : input.command === "doctor"
+            ? await doctorInstallation(input)
+            : input.command === "verify"
+              ? await verifyInstallation(input)
+              : input.command === "start"
+                ? await startInstallation(input)
+                : input.command === "stop"
+                  ? await stopInstallation(input)
+                  : input.command === "backup"
+                    ? await backupInstallation(input)
+                    : input.command === "restore"
+                      ? await restoreInstallation(input)
+                      : input.command === "rollback"
+                        ? await rollbackInstallation(input)
+                        : input.command === "generation-init"
+                          ? await initializeGenerationInstallation(input)
+                          : input.command === "generation-plan"
+                            ? await planGenerationInstallation(input)
+                            : input.command === "generation-seal"
+                              ? await sealGenerationInstallation(input)
+                              : await verifyGenerationInstallation(input);
     const output = [
       `INTRANET_LIFECYCLE=${result.status}`,
       `COMMAND=${result.command}`,

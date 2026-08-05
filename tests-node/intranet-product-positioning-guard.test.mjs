@@ -19,9 +19,8 @@ const requiredPositioningFiles = [
 ];
 
 const canonicalPositioning = [
-  "MVP1",
-  "OpenCode host validated by the shipped capability contract",
-  "Core is limited to automation script generation and its deterministic lifecycle.",
+  "OpenCode drives Playwright to generate an automation script from a test case.",
+  "输入用例，生成 Playwright 自动化脚本。",
 ].join("\n");
 
 function runGuard(root) {
@@ -43,7 +42,7 @@ async function createPositionedFixture(overrides = {}) {
   return root;
 }
 
-test("the positioning guard rejects a required user-facing file that omits the OpenCode capability-contract MVP1 positioning", async () => {
+test("the positioning guard requires the simple test-case to Playwright-script journey", async () => {
   const root = await createPositionedFixture({ "README.md": "# Intranet Script Core\n" });
   try {
     const execution = runGuard(root);
@@ -61,7 +60,7 @@ test("the positioning guard rejects a required user-facing file that omits the O
       {
         code: "POSITIONING_REQUIREMENT_MISSING",
         path: "README.md",
-        requirements: ["MVP1", "OPENCODE_CAPABILITY_CONTRACT", "AUTOMATION_GENERATION_ONLY"],
+        requirements: ["OPENCODE", "PLAYWRIGHT", "TEST_CASE_TO_SCRIPT"],
       },
     ]);
   } finally {
@@ -69,9 +68,9 @@ test("the positioning guard rejects a required user-facing file that omits the O
   }
 });
 
-test("the positioning guard rejects a public claim that only OpenCode 1.18.9 is admissible", async () => {
+test("the positioning guard rejects any public OpenCode version coupling", async () => {
   const root = await createPositionedFixture({
-    "release/docs/INSTALLATION.zh-CN.md": `${canonicalPositioning}\n只支持 OpenCode 1.18.9。\n`,
+    "release/docs/INSTALLATION.zh-CN.md": `${canonicalPositioning}\n已验证参考 OpenCode 版本：1.18.9。\n`,
   });
   try {
     const execution = runGuard(root);
@@ -79,9 +78,64 @@ test("the positioning guard rejects a public claim that only OpenCode 1.18.9 is 
     assert.deepEqual(JSON.parse(execution.stdout).violations, [{
       code: "FORBIDDEN_FIRST_PARTY_TERM",
       path: "release/docs/INSTALLATION.zh-CN.md",
-      rule: "EXACT_OPENCODE_VERSION_ADMISSION",
-      lines: [4],
+      rule: "PUBLIC_OPENCODE_VERSION",
+      lines: [3],
     }]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the positioning guard removes OpenCode version fields without mistaking Playwright versions for them", async () => {
+  const root = await createPositionedFixture();
+  try {
+    await fs.mkdir(path.join(root, "config"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "config", "intranet-opencode-supported-combinations.json"),
+      '{"id":"opencode-playwright-1.61.0"}\n{"openCodeVersion":"9.8.7"}\n',
+      "utf8",
+    );
+
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [{
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: "config/intranet-opencode-supported-combinations.json",
+      rule: "OPENCODE_VERSION_FIELD",
+      lines: [2],
+    }]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the positioning guard rejects internal lifecycle jargon on a public product surface", async () => {
+  const root = await createPositionedFixture({
+    "web/intranet-workbench.html": `${canonicalPositioning}\nOpenCode 能力合同、provenance 与确定性生命周期\n`,
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [
+      {
+        code: "FORBIDDEN_PUBLIC_JARGON",
+        path: "web/intranet-workbench.html",
+        rule: "CAPABILITY_CONTRACT",
+        lines: [3],
+      },
+      {
+        code: "FORBIDDEN_PUBLIC_JARGON",
+        path: "web/intranet-workbench.html",
+        rule: "PROVENANCE",
+        lines: [3],
+      },
+      {
+        code: "FORBIDDEN_PUBLIC_JARGON",
+        path: "web/intranet-workbench.html",
+        rule: "DETERMINISTIC_LIFECYCLE",
+        lines: [3],
+      },
+    ]);
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -104,7 +158,7 @@ test("the positioning guard rejects a legacy Codex host claim on a first-party p
         code: "FORBIDDEN_FIRST_PARTY_TERM",
         path: "web/assets/intranet-workbench.js",
         rule: "WITHDRAWN_HOST",
-        lines: [4],
+        lines: [3],
       },
     ]);
   } finally {

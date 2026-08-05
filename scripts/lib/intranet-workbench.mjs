@@ -105,10 +105,6 @@ function publicGenerationCompatibility(diagnosis, blockers) {
   const status = explicitlyUnsupported
     ? "unsupported"
     : explicitStatus || (diagnosis?.doctorReceipt ? "compatible" : "revalidation-required");
-  const observedVersion = safeGenerationDiagnosticValue(
-    source.observedVersion ?? diagnosis?.observedVersion,
-    { maxLength: 128 },
-  );
   const executablePath = safeGenerationExecutablePath(
     source.executablePath
       ?? diagnosis?.openCodeExecutablePath
@@ -118,20 +114,26 @@ function publicGenerationCompatibility(diagnosis, blockers) {
   const contractId = safeGenerationDiagnosticToken(
     source.contractId ?? diagnosis?.capabilityContractId,
   );
-  const verifiedReferenceVersion = safeGenerationDiagnosticValue(
-    source.verifiedReferenceVersion,
-    { maxLength: 128 },
-  );
+  const toolAvailable = typeof source.toolAvailable === "boolean"
+    ? source.toolAvailable
+    : typeof diagnosis?.toolAvailable === "boolean"
+      ? diagnosis.toolAvailable
+      : Boolean(diagnosis?.doctorReceipt);
+  const toolStatus = ["available", "unavailable"].includes(source.toolStatus)
+    ? source.toolStatus
+    : ["available", "unavailable"].includes(diagnosis?.toolStatus)
+      ? diagnosis.toolStatus
+      : toolAvailable ? "available" : "unavailable";
   const contractDigest = typeof source.contractDigest === "string"
     && /^[a-f0-9]{64}$/u.test(source.contractDigest)
     ? source.contractDigest
     : null;
   return {
     status,
-    observedVersion,
+    toolAvailable,
+    toolStatus,
     executablePath,
     contractId,
-    verifiedReferenceVersion,
     contractDigest,
     verifiedCapabilities: normalizeGenerationCapabilityIds(source.verifiedCapabilities),
     deferredCapabilities: normalizeGenerationCapabilityIds(source.deferredCapabilities),
@@ -165,7 +167,20 @@ function publicGenerationTargetConfiguration(value) {
   ) {
     return null;
   }
-  if (value.targetClass === "neutral-loopback") {
+  if (["runtime-configurable", "neutral-loopback"].includes(value.targetClass)) {
+    if (
+      value.editable !== true
+      || value.persistence !== "service-session"
+      || (value.baseUrl !== null && typeof value.baseUrl !== "string")
+    ) return null;
+    if (value.baseUrl === null) {
+      return {
+        targetClass: value.targetClass,
+        editable: true,
+        persistence: value.persistence,
+        baseUrl: null,
+      };
+    }
     let parsed;
     try {
       parsed = new URL(value.baseUrl);
@@ -177,7 +192,8 @@ function publicGenerationTargetConfiguration(value) {
       value.editable !== true
       || value.persistence !== "service-session"
       || !["http:", "https:"].includes(parsed.protocol)
-      || !["127.0.0.1", "::1", "localhost"].includes(hostname)
+      || (value.targetClass === "neutral-loopback"
+        && !["127.0.0.1", "::1", "localhost"].includes(hostname))
       || parsed.username
       || parsed.password
       || parsed.search
@@ -470,6 +486,8 @@ export function createIntranetWorkbench({
       );
       return {
         ready: Boolean(diagnosis?.ready) && stableBlockers.length === 0,
+        toolAvailable: compatibility.toolAvailable,
+        toolStatus: compatibility.toolStatus,
         blockers: stableBlockers,
         combination: diagnosis?.combination ? structuredClone(diagnosis.combination) : null,
         supportedCombination: diagnosis?.supportedCombination

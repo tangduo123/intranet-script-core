@@ -3,7 +3,6 @@
   "autoupdate": false,
   "share": "disabled",
   "snapshot": false,
-  "model": "{env:OPENCODE_MODEL}",
   "mcp": {
     "playwright-test": {
       "type": "local",
@@ -23,7 +22,7 @@
   },
   "agent": {
     "intranet-script-core-orchestrator": {
-      "description": "Delegate the governed intranet-script-core MVP1 workflow to its official Planner, Generator, and Healer subagents.",
+      "description": "Turn one user test case into a Playwright script through the official Planner, Generator, and Healer subagents.",
       "mode": "primary",
       "tools": {
         "*": false,

@@ -903,7 +903,7 @@ function runtimeConfigurationReceiptIdentity(configuration, releaseDigest) {
   const configDigest = sha256(canonicalJson(configuration));
   const receipt = {
     schemaVersion: "intranet-runtime-config-receipt.v1",
-    configSchemaVersion: "intranet-runtime-config.v1",
+    configSchemaVersion: configuration.schemaVersion,
     configDigest,
     releaseDigest,
   };
@@ -1448,6 +1448,66 @@ test("configure writes a canonical runtime config and content-addressed receipt 
     )),
     receipt,
   );
+});
+
+test("setup creates the minimal target-independent runtime configuration and is idempotent", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-setup-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const fixture = await createPayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const invocationMarker = path.join(fixtureRoot, "opencode-invoked.txt");
+  const fakeOpenCode = path.join(fixtureRoot, "opencode.cmd");
+  await writeFile(fakeOpenCode, `@echo invoked>"${invocationMarker}"\r\n`, "utf8");
+  const environment = {
+    ...process.env,
+    OPENCODE_CLI_PATH: fakeOpenCode,
+    OPENCODE_AUTH_CONTENT: '{"fixture":{"type":"api","key":"must-not-be-read"}}',
+    INTRANET_TARGET_BASE_URL: "https://must-not-be-bound.invalid",
+  };
+  const installed = runCli([
+    "install",
+    "--payload-root", fixture.payloadRoot,
+    "--install-root", installRoot,
+  ], fixtureRoot, { env: environment });
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+
+  const setupArguments = ["setup", "--install-root", installRoot];
+  const first = runCli(setupArguments, fixtureRoot, { env: environment });
+  const repeated = runCli(setupArguments, fixtureRoot, { env: environment });
+
+  const configuration = {
+    schemaVersion: "intranet-runtime-config.v3",
+    mode: "simple",
+    control: { port: 4318 },
+  };
+  const { configDigest, receipt, receiptDigest } = runtimeConfigurationReceiptIdentity(
+    configuration,
+    fixture.releaseDigest,
+  );
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  assert.equal(first.stderr, "");
+  assert.match(first.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  assert.match(first.stdout, /^COMMAND=setup$/m);
+  assert.match(first.stdout, new RegExp(`^CONFIG_DIGEST=${configDigest}$`, "m"));
+  assert.equal(repeated.status, 0, repeated.stdout || repeated.stderr);
+  assert.equal(repeated.stderr, "");
+  assert.match(repeated.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(repeated.stdout, /^COMMAND=setup$/m);
+  assert.deepEqual(await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "intranet-runtime.json",
+  )), configuration);
+  assert.deepEqual(await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "receipts",
+    `${receiptDigest}.json`,
+  )), receipt);
+  await assert.rejects(readFile(invocationMarker), { code: "ENOENT" });
+  assert.doesNotMatch(`${first.stdout}${repeated.stdout}`, /must-not-be-read|must-not-be-bound/u);
 });
 
 test("Platform doctor reports ready false with exit 10 when runtime configuration is absent", async (t) => {
@@ -2877,6 +2937,86 @@ test("install configure start forwards only explicitly declared runtime environm
   }
 });
 
+test("start uses simple setup without sealed environment and forwards only safe OpenCode discovery paths", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-simple-start-"));
+  const safeKeys = [
+    "PATH",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+  ];
+  const forbiddenKeys = [
+    "OPENCODE_CLI_PATH",
+    "OPENCODE_AUTH_CONTENT",
+    "OPENCODE_MODEL",
+    "OPENAI_API_KEY",
+    "HTTPS_PROXY",
+  ];
+  const fixture = await createRunnablePayload(fixtureRoot, {
+    environmentProbeKeys: [...safeKeys, ...forbiddenKeys],
+  });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // The lifecycle may already be stopped or may have failed before spawning.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const port = await getFreeLoopbackPort();
+  const safeValues = {
+    PATH: [path.join(fixtureRoot, "opencode-bin"), process.env.PATH || ""].join(path.delimiter),
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+    USERPROFILE: path.join(fixtureRoot, "profile"),
+    APPDATA: path.join(fixtureRoot, "profile", "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(fixtureRoot, "profile", "AppData", "Local"),
+    HOME: path.join(fixtureRoot, "home"),
+    XDG_CONFIG_HOME: path.join(fixtureRoot, "xdg", "config"),
+    XDG_DATA_HOME: path.join(fixtureRoot, "xdg", "data"),
+    XDG_CACHE_HOME: path.join(fixtureRoot, "xdg", "cache"),
+    XDG_STATE_HOME: path.join(fixtureRoot, "xdg", "state"),
+  };
+  const startEnvironment = {
+    ...process.env,
+    ...safeValues,
+    OPENCODE_CLI_PATH: path.join(fixtureRoot, "must-not-be-pinned.exe"),
+    OPENCODE_AUTH_CONTENT: '{"fixture":{"type":"api","key":"must-not-cross"}}',
+    OPENCODE_MODEL: "must-not-cross/model",
+    OPENAI_API_KEY: "must-not-cross-openai",
+    HTTPS_PROXY: "http://must-not-cross.invalid:9443",
+  };
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot, { env: startEnvironment }).status, 0);
+  const setup = runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot, { env: startEnvironment });
+  assert.equal(setup.status, 0, setup.stdout || setup.stderr);
+
+  const started = runCli([
+    "start", "--install-root", installRoot,
+  ], fixtureRoot, { env: startEnvironment, omitRuntimeEnvironmentDefaults: true });
+
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  assert.equal(started.stderr, "");
+  const runtime = await (await fetch(`http://127.0.0.1:${port}/__fixture/runtime`)).json();
+  for (const [key, value] of Object.entries(safeValues)) {
+    assert.equal(runtime.probedEnvironment[key], value, key);
+  }
+  for (const key of forbiddenKeys) {
+    assert.equal(runtime.probedEnvironment[key], null, key);
+    assert.equal(runtime.environmentKeys.includes(key), false, key);
+  }
+});
+
 test("start reports every non-empty declared environment reference that is absent without spawning or leaking values", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-env-not-ready-"));
   const fixture = await createRunnablePayload(fixtureRoot);
@@ -3723,6 +3863,50 @@ test("the canonical offline runner rejects an extra installed release from its f
   );
 });
 
+test("generation-init leaves the SUT target unbound when TargetClass is omitted", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatch-generation-init-unbound-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const fixture = await createDispatcherPayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const outputRoot = path.join(fixtureRoot, "customer-onboarding");
+  const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
+  const installed = runDispatcher(packagedDispatcher, [
+    "install",
+    "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const pointer = await readJson(path.join(installRoot, "current-release.json"));
+  const installedDispatcher = path.join(
+    installRoot,
+    ...pointer.releasePath.split("/"),
+    "release",
+    "AIAutoTest.ps1",
+  );
+
+  const initialized = runDispatcher(installedDispatcher, [
+    "generation-init",
+    "-InstallRoot", installRoot,
+    "-OutputRoot", outputRoot,
+    "-Provider", "fixture-provider",
+    "-Model", "fixture-provider/fixture-model",
+    "-ProjectId", "customer-project",
+  ], fixtureRoot);
+
+  assert.equal(initialized.status, 0, initialized.stdout || initialized.stderr);
+  const onboarding = await readJson(outputValue(initialized.stdout, "ONBOARDING_INPUT_PATH"));
+  const runtimeConfig = await readJson(outputValue(initialized.stdout, "RUNTIME_CONFIG_PATH"));
+  assert.equal(onboarding.targetBinding.targetClass, "runtime-configurable");
+  assert.equal(onboarding.targetBinding.targetRef.kind, "runtime-configurable-target");
+  assert.equal(runtimeConfig.schemaVersion, "intranet-runtime-config.v2");
+  assert.equal(runtimeConfig.environmentReferences.targetBaseUrl, null);
+  assert.equal(
+    outputValue(initialized.stdout, "REQUIRED_ENVIRONMENT_REFERENCES")
+      .split(",")
+      .includes("INTRANET_TARGET_BASE_URL"),
+    false,
+  );
+});
+
 test("the installed PowerShell dispatcher initializes a model-off Generation plan from non-secret choices", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatch-generation-init-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
@@ -4111,6 +4295,89 @@ test("a customer can install initialize seal configure and run the reviewed-intr
   const observableOutput = observableResults.map(({ stdout, stderr }) => `${stdout}${stderr}`).join("\n");
   for (const value of Object.values(deploymentValues)) assert.equal(observableOutput.includes(value), false);
   assert.equal(observableOutput.includes(fakeOpenCode), false);
+  await assert.rejects(readFile(invocationMarker), { code: "ENOENT" });
+});
+
+test("the Platform lifecycle starts a runtime-configurable profile without a SUT URL", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-runtime-configurable-"));
+  let installedDispatcher = null;
+  let startedPid = null;
+  t.after(async () => {
+    if (installedDispatcher !== null && startedPid !== null) {
+      const stopped = runDispatcher(installedDispatcher, [
+        "stop",
+        "-InstallRoot", path.join(fixtureRoot, "install"),
+      ], fixtureRoot);
+      if (stopped.status === 0) startedPid = null;
+    }
+    if (startedPid !== null) await terminateFixtureProcess(startedPid);
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const fixture = await createDispatcherPayload(fixtureRoot, {
+    controlCenterBytes: createLifecycleControlCenterBytes(),
+  });
+  const installRoot = path.join(fixtureRoot, "install");
+  const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
+  const installed = runDispatcher(packagedDispatcher, [
+    "install",
+    "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const pointer = await readJson(path.join(installRoot, "current-release.json"));
+  installedDispatcher = path.join(
+    installRoot,
+    ...pointer.releasePath.split("/"),
+    "release",
+    "AIAutoTest.ps1",
+  );
+  const fakeOpenCode = path.join(fixtureRoot, "fake-opencode.cmd");
+  const invocationMarker = path.join(fixtureRoot, "fake-opencode-was-invoked.txt");
+  await writeFile(fakeOpenCode, `@echo invoked>"${invocationMarker}"\r\n`, "utf8");
+  const baseEnvironment = {
+    ...process.env,
+    OPENCODE_CLI_PATH: fakeOpenCode,
+    OPENCODE_AUTH_CONTENT: '{"synthetic-provider":{"type":"api","key":"synthetic-auth-secret"}}',
+    INTRANET_BINDING_MAC_KEY: "Synthetic-Strong-MAC-Key-0123456789-abcdef",
+    INTRANET_MODEL_ENDPOINT_HOST: "synthetic-model-gateway.corp.internal",
+  };
+  const invoke = (args, env = baseEnvironment) => {
+    const result = runDispatcher(installedDispatcher, args, fixtureRoot, { env });
+    assert.equal(result.status, 0, result.stdout || result.stderr);
+    return result;
+  };
+  const initialized = invoke([
+    "generation-init",
+    "-InstallRoot", installRoot,
+    "-OutputRoot", path.join(fixtureRoot, "initialized"),
+    "-Provider", "synthetic-provider",
+    "-Model", "synthetic-provider/synthetic-model",
+    "-ProjectId", "customer-project",
+  ]);
+  const sealed = invoke([
+    "generation-seal",
+    "-InstallRoot", installRoot,
+    "-PlanFile", outputValue(initialized.stdout, "GENERATION_PLAN_PATH"),
+    "-ConfirmReviewDigest", outputValue(initialized.stdout, "REVIEW_DIGEST"),
+    "-OutputRoot", path.join(fixtureRoot, "sealed"),
+  ]);
+  const runtimeEnvironment = {
+    ...baseEnvironment,
+    INTRANET_GENERATION_PROFILE_PATH: outputValue(sealed.stdout, "GENERATION_PROFILE_PATH"),
+  };
+  const runtimeConfig = await readJson(outputValue(initialized.stdout, "RUNTIME_CONFIG_PATH"));
+  runtimeConfig.control.port = await getFreeLoopbackPort();
+  const runtimeConfigPath = path.join(fixtureRoot, "runtime-config.json");
+  await writeFile(runtimeConfigPath, `${canonicalJson(runtimeConfig)}\n`, "utf8");
+  invoke([
+    "configure",
+    "-InstallRoot", installRoot,
+    "-ConfigFile", runtimeConfigPath,
+  ], runtimeEnvironment);
+  const started = invoke(["start", "-InstallRoot", installRoot], runtimeEnvironment);
+  startedPid = Number(outputValue(started.stdout, "PID"));
+
+  assert.equal(Number.isInteger(startedPid), true);
+  assert.equal(runtimeConfig.environmentReferences.targetBaseUrl, null);
   await assert.rejects(readFile(invocationMarker), { code: "ENOENT" });
 });
 
@@ -5195,6 +5462,61 @@ test("the PowerShell 5.1 dispatcher configures and runs model-free Platform doct
   assert.match(diagnosed.stdout, /^READY=true$/m);
 });
 
+test("the PowerShell 5.1 dispatcher performs target-independent setup with an optional port", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatch-setup-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const fixture = await createDispatcherPayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const packagedDispatcher = path.join(fixture.payloadRoot, "release", "AIAutoTest.ps1");
+  const installed = runDispatcher(packagedDispatcher, [
+    "install",
+    "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const installedDispatcher = path.join(
+    installRoot,
+    "releases",
+    fixture.releaseDigest,
+    "release",
+    "AIAutoTest.ps1",
+  );
+  const port = await getFreeLoopbackPort();
+  const setupArguments = [
+    "setup",
+    "-InstallRoot", installRoot,
+    "-Port", String(port),
+  ];
+
+  const first = runDispatcher(installedDispatcher, setupArguments, fixtureRoot, {
+    env: {
+      ...process.env,
+      OPENCODE_AUTH_CONTENT: '{"fixture":{"type":"api","key":"must-not-be-read"}}',
+      INTRANET_TARGET_BASE_URL: "https://must-not-be-bound.invalid",
+    },
+  });
+  const repeated = runDispatcher(installedDispatcher, setupArguments, fixtureRoot);
+
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  assert.equal(first.stderr, "");
+  assert.match(first.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  assert.match(first.stdout, /^COMMAND=setup$/m);
+  assert.equal(repeated.status, 0, repeated.stdout || repeated.stderr);
+  assert.equal(repeated.stderr, "");
+  assert.match(repeated.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(repeated.stdout, /^COMMAND=setup$/m);
+  assert.deepEqual(await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "intranet-runtime.json",
+  )), {
+    schemaVersion: "intranet-runtime-config.v3",
+    mode: "simple",
+    control: { port },
+  });
+  assert.doesNotMatch(`${first.stdout}${repeated.stdout}`, /must-not-be-read|must-not-be-bound/u);
+});
+
 test("the PowerShell 5.1 dispatcher forwards backup restore and exact-digest rollback", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatcher-recovery-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
@@ -5240,6 +5562,149 @@ test("the PowerShell 5.1 dispatcher forwards backup restore and exact-digest rol
   assert.equal(rolledBack.status, 0, rolledBack.stdout || rolledBack.stderr);
   assert.match(rolledBack.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
   assert.match(rolledBack.stdout, /^ROLLBACK_RECEIPT_PATH=.+$/m);
+});
+
+test("a v1 backup makes a pointer-only v3 rollback startable only after restore by the new dispatcher", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-upgrade-rollback-restore-"));
+  const installRoot = path.join(fixtureRoot, "install");
+  let recoveryDispatcher = null;
+  let startedPid = null;
+  t.after(async () => {
+    if (recoveryDispatcher !== null && startedPid !== null) {
+      const stopped = runDispatcher(recoveryDispatcher, [
+        "stop", "-InstallRoot", installRoot,
+      ], fixtureRoot);
+      if (stopped.status === 0) startedPid = null;
+    }
+    if (startedPid !== null) await terminateFixtureProcess(startedPid);
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+
+  const controlCenterBytes = createLifecycleControlCenterBytes();
+  const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
+    version: "0.1.0-rc.14-fixture",
+    controlCenterBytes,
+  });
+  const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
+    version: "0.1.0-rc.15-fixture",
+    controlCenterBytes,
+  });
+  assert.notEqual(baseline.releaseDigest, candidate.releaseDigest);
+
+  const baselinePayloadDispatcher = path.join(baseline.payloadRoot, "release", "AIAutoTest.ps1");
+  const installedBaseline = runDispatcher(baselinePayloadDispatcher, [
+    "install", "-PayloadRoot", baseline.payloadRoot, "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(installedBaseline.status, 0, installedBaseline.stdout || installedBaseline.stderr);
+  const baselineDispatcher = path.join(
+    installRoot,
+    "releases",
+    baseline.releaseDigest,
+    "release",
+    "AIAutoTest.ps1",
+  );
+  const port = await getFreeLoopbackPort();
+  const baselineConfigPath = await writeRuntimeConfigurationInput(
+    fixtureRoot,
+    createRuntimeConfiguration({ control: { port } }),
+  );
+  const configured = runDispatcher(baselineDispatcher, [
+    "configure", "-InstallRoot", installRoot, "-ConfigFile", baselineConfigPath,
+  ], fixtureRoot);
+  assert.equal(configured.status, 0, configured.stdout || configured.stderr);
+  const sentinelPath = path.join(installRoot, "instance", "data", "pre-upgrade-sentinel.txt");
+  await mkdir(path.dirname(sentinelPath), { recursive: true });
+  await writeFile(sentinelPath, "rc14-v1-state\n", "utf8");
+
+  const backupRoot = path.join(fixtureRoot, "backups");
+  const backup = runDispatcher(baselineDispatcher, [
+    "backup", "-InstallRoot", installRoot, "-BackupRoot", backupRoot,
+  ], fixtureRoot);
+  assert.equal(backup.status, 0, backup.stdout || backup.stderr);
+  const backupId = outputValue(backup.stdout, "BACKUP_ID");
+  const backupPath = outputValue(backup.stdout, "BACKUP_PATH");
+  assert.match(outputValue(backup.stdout, "BACKUP_RECEIPT_PATH"), /.+/u);
+
+  const candidatePayloadDispatcher = path.join(candidate.payloadRoot, "release", "AIAutoTest.ps1");
+  const upgraded = runDispatcher(candidatePayloadDispatcher, [
+    "install", "-PayloadRoot", candidate.payloadRoot, "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(upgraded.status, 0, upgraded.stdout || upgraded.stderr);
+  recoveryDispatcher = path.join(
+    installRoot,
+    "releases",
+    candidate.releaseDigest,
+    "release",
+    "AIAutoTest.ps1",
+  );
+  const setup = runDispatcher(recoveryDispatcher, [
+    "setup", "-InstallRoot", installRoot, "-Port", String(port),
+  ], fixtureRoot);
+  assert.equal(setup.status, 0, setup.stdout || setup.stderr);
+  assert.equal((await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "intranet-runtime.json",
+  ))).schemaVersion, "intranet-runtime-config.v3");
+  await writeFile(sentinelPath, "rc15-v3-state\n", "utf8");
+
+  const rolledBack = runDispatcher(recoveryDispatcher, [
+    "rollback", "-InstallRoot", installRoot, "-ReleaseId", baseline.releaseDigest,
+  ], fixtureRoot);
+  assert.equal(rolledBack.status, 0, rolledBack.stdout || rolledBack.stderr);
+  assert.match(rolledBack.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  assert.match(outputValue(rolledBack.stdout, "ROLLBACK_RECEIPT_PATH"), /.+/u);
+  assert.equal(
+    (await readJson(path.join(installRoot, "current-release.json"))).releaseDigest,
+    baseline.releaseDigest,
+  );
+  assert.equal((await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "intranet-runtime.json",
+  ))).schemaVersion, "intranet-runtime-config.v3");
+
+  const bareStart = runDispatcher(recoveryDispatcher, [
+    "start", "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(bareStart.status, 12, bareStart.stdout || bareStart.stderr);
+  assert.match(bareStart.stdout, /^CODE=LIFECYCLE_RUNTIME_CONFIG_RECEIPT_DRIFT$/m);
+
+  const restored = runDispatcher(recoveryDispatcher, [
+    "restore", "-InstallRoot", installRoot, "-BackupPath", backupPath,
+  ], fixtureRoot);
+  assert.equal(restored.status, 0, restored.stdout || restored.stderr);
+  assert.match(restored.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
+  assert.equal(outputValue(restored.stdout, "BACKUP_ID"), backupId);
+  assert.equal(path.resolve(outputValue(restored.stdout, "BACKUP_PATH")), path.resolve(backupPath));
+  assert.match(outputValue(restored.stdout, "RESTORE_RECEIPT_PATH"), /.+/u);
+  assert.equal(await readFile(sentinelPath, "utf8"), "rc14-v1-state\n");
+  assert.equal((await readJson(path.join(
+    installRoot,
+    "instance",
+    "config",
+    "intranet-runtime.json",
+  ))).schemaVersion, "intranet-runtime-config.v1");
+
+  const verified = runDispatcher(recoveryDispatcher, [
+    "verify", "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(verified.status, 0, verified.stdout || verified.stderr);
+  assert.equal(outputValue(verified.stdout, "RELEASE_DIGEST"), baseline.releaseDigest);
+  const diagnosed = runDispatcher(recoveryDispatcher, [
+    "doctor", "-InstallRoot", installRoot, "-Scope", "Platform",
+  ], fixtureRoot);
+  assert.equal(diagnosed.status, 0, diagnosed.stdout || diagnosed.stderr);
+  assert.match(diagnosed.stdout, /^READY=true$/m);
+  const started = runDispatcher(recoveryDispatcher, [
+    "start", "-InstallRoot", installRoot,
+  ], fixtureRoot);
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  assert.equal(outputValue(started.stdout, "RELEASE_DIGEST"), baseline.releaseDigest);
+  startedPid = Number(outputValue(started.stdout, "PID"));
+  assert.equal(Number.isInteger(startedPid), true);
 });
 
 test("the lifecycle CLI rejects options that do not belong to the selected command", async (t) => {

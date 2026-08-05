@@ -63,9 +63,6 @@ export function createOpenCodeGenerationAdapter({
     const blockers = [];
     if (isPlaceholder(configuration.model)) blockers.push("GENERATION_MODEL_PLACEHOLDER");
     if (isPlaceholder(configuration.provider)) blockers.push("GENERATION_PROVIDER_PLACEHOLDER");
-    if (isPlaceholder(configuration.openCodeVersion)) {
-      blockers.push("GENERATION_OPEN_CODE_VERSION_MISSING");
-    }
     for (const field of [
       "nodeVersion",
       "playwrightVersion",
@@ -80,7 +77,6 @@ export function createOpenCodeGenerationAdapter({
       }
     }
     for (const field of [
-      "openCodeVersionPolicy",
       "openCodeCapabilityContractId",
       "openCodeCapabilityContractDigest",
     ]) {
@@ -628,7 +624,10 @@ export function resolveDoctorCapabilityBindingDigest(receipt, { allowLegacyMissi
     expected = digest(legacyDoctorCapabilityPayload(receipt));
     if (!provided && allowLegacyMissing) return expected;
   } else if (
-    receipt.schemaVersion === "intranet-opencode-runtime-doctor.v3"
+    [
+      "intranet-opencode-runtime-doctor.v3",
+      "intranet-opencode-runtime-doctor.v4",
+    ].includes(receipt.schemaVersion)
     && isPlainObject(receipt.capabilityBinding)
   ) {
     expected = digest(receipt.capabilityBinding);
@@ -647,8 +646,6 @@ function isCanonicalUtcInstant(value) {
 
 function publicCombination(value) {
   return {
-    openCodeVersion: String(value.openCodeVersion || ""),
-    openCodeVersionPolicy: String(value.openCodeVersionPolicy || ""),
     openCodeCapabilityContractId: String(value.openCodeCapabilityContractId || ""),
     openCodeCapabilityContractDigest: String(value.openCodeCapabilityContractDigest || ""),
     nodeVersion: String(value.nodeVersion || ""),

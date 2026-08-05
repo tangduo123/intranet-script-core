@@ -51,15 +51,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.14";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.15";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-04T10:17:34Z";
+const EXPECTED_SBOM_CREATED = "2026-08-05T13:40:00Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.14 candidate declares one product identity, records failed rc.9 through rc.13, and preserves published rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.14";
+test("the rc.15 candidate declares one product identity and preserves published rc.14 and rc.8 notes", async () => {
+  const expectedVersion = "0.1.0-rc.15";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -94,16 +94,26 @@ test("the rc.14 candidate declares one product identity, records failed rc.9 thr
   );
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.14.zip",
-    "intranet-script-core-0.1.0-rc.14.zip.sha256",
-    "intranet-script-core-0.1.0-rc.14.build-receipt.json",
+    "intranet-script-core-<VERSION>.zip",
+    "intranet-script-core-<VERSION>.zip.sha256",
+    "intranet-script-core-<VERSION>.build-receipt.json",
   ]) {
-    assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
+    assert.ok(rootReadme.includes(assetName), `README must name ${assetName}`);
   }
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.14（Windows prerelease）$/mu);
+  assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.14",
+    "# intranet-script-core 0.1.0-rc.15",
+  );
+
+  const rc14Heading = Buffer.from("# intranet-script-core 0.1.0-rc.14", "utf8");
+  const rc14Offset = releaseNotes.indexOf(rc14Heading);
+  assert.notEqual(rc14Offset, -1);
+  const frozenRc14Suffix = releaseNotes.subarray(rc14Offset);
+  assert.equal(frozenRc14Suffix.byteLength, 18081);
+  assert.equal(
+    createHash("sha256").update(frozenRc14Suffix).digest("hex"),
+    "d71f739b6083503a4dc20def6021a320fac01c056b18163f576187c5b9ff3676",
   );
 
   const rc8Heading = Buffer.from("# intranet-script-core 0.1.0-rc.8", "utf8");
@@ -164,7 +174,7 @@ test("the rc.14 candidate declares one product identity, records failed rc.9 thr
   assert.match(currentNotes, /rc\.13 has no GitHub tag, Release, or published assets and must not be downloaded or installed\./u);
 });
 
-test("the source and distributable metadata declare one rc.14 product identity", async () => {
+test("the source and distributable metadata declare one rc.15 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -184,9 +194,13 @@ test("the source and distributable metadata declare one rc.14 product identity",
     `urn:aiautotest:sbom:intranet-script-core:${EXPECTED_PRODUCT_VERSION}`,
   );
   assert.equal(product.versionInfo, EXPECTED_PRODUCT_VERSION);
+  assert.equal(
+    rootPackageManifest.description,
+    "Turn a test case into a Playwright script with OpenCode.",
+  );
 });
 
-test("the public release surfaces declare rc.14 assets and preserve rc.8, rc.7, and failed-candidate audit truth", async () => {
+test("the public release surfaces use version-neutral install examples and preserve release history", async () => {
   const [rootReadme, releaseReadme, releaseNotes] = await Promise.all([
     readFile(rootReadmePath, "utf8"),
     readFile(releaseReadmePath, "utf8"),
@@ -195,18 +209,19 @@ test("the public release surfaces declare rc.14 assets and preserve rc.8, rc.7, 
   const normalizedReleaseNotes = releaseNotes.replace(/\s+/gu, " ");
 
   for (const assetName of [
-    "intranet-script-core-0.1.0-rc.14.zip",
-    "intranet-script-core-0.1.0-rc.14.zip.sha256",
-    "intranet-script-core-0.1.0-rc.14.build-receipt.json",
+    "intranet-script-core-<VERSION>.zip",
+    "intranet-script-core-<VERSION>.zip.sha256",
+    "intranet-script-core-<VERSION>.build-receipt.json",
   ]) {
-    assert.match(rootReadme, new RegExp(`\\b${assetName.replaceAll(".", "\\.")}\\b`, "u"));
+    assert.ok(rootReadme.includes(assetName), `README must name ${assetName}`);
   }
   assert.doesNotMatch(
     rootReadme,
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
-  assert.match(releaseReadme, /^# intranet-script-core 0\.1\.0-rc\.14（Windows prerelease）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.14");
+  assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.15");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.14$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.8$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.7$/mu);
   assert.match(
@@ -390,6 +405,14 @@ test("the fixed Node.js 24.14.1 runtime carries its installer-bound license text
 
 test("the dependency manifest binds reviewed product, Node.js, and winldd legal bytes", async () => {
   const manifest = JSON.parse(await readFile(dependencyManifestPath, "utf8"));
+  const externalOpenCode = manifest.components.find(
+    ({ id }) => id === "opencode-external-prerequisite",
+  );
+  assert.equal(
+    externalOpenCode.capabilitySource,
+    "config/intranet-opencode-supported-combinations.json",
+  );
+  assert.equal(Object.hasOwn(externalOpenCode, "versionSource"), false);
   const required = new Map(
     manifest.legalMaterialPolicy.requiredExternalInputs.map((entry) => [entry.id, entry]),
   );

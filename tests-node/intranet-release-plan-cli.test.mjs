@@ -330,7 +330,10 @@ async function commitPolicyAndRebindAllowlist(fixture, policy) {
   });
 }
 
-async function bindDependencyManifest(fixture, { includeVendorManifest = false } = {}) {
+async function bindDependencyManifest(
+  fixture,
+  { includeVendorManifest = false, legacyVersionSource = false } = {},
+) {
   const runtimeTreeSize = fixture.runtimeTreeEntries
     .reduce((total, entry) => total + entry.bytes.length, 0);
   const dependencyManifest = {
@@ -376,7 +379,8 @@ async function bindDependencyManifest(fixture, { includeVendorManifest = false }
         id: "opencode-external-prerequisite",
         name: "OpenCode",
         kind: "external-prerequisite",
-        versionSource: "config/intranet-opencode-supported-combinations.json",
+        [legacyVersionSource ? "versionSource" : "capabilitySource"]:
+          "config/intranet-opencode-supported-combinations.json",
         releaseInputId: null,
         packaged: false,
         fileCount: null,
@@ -1003,6 +1007,18 @@ test("a matching tracked dependency manifest preserves successful plan creation"
   assert.match(result.stdout, /^INPUT_COUNT=7$/m);
   const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
   assert.equal(manifest.inputs.at(-1).id, "dependency-manifest");
+});
+
+test("a legacy OpenCode versionSource dependency declaration fails closed", async (t) => {
+  const fixture = await createFixture(t);
+  await bindDependencyManifest(fixture, { legacyVersionSource: true });
+
+  const result = runCli(fixture);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_DEPENDENCY_MANIFEST_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
 });
 
 test("a secondary reviewed dependency-manifest payload does not replace the component inventory", async (t) => {

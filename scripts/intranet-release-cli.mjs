@@ -408,13 +408,13 @@ function verifyDependencyManifestBinding({ plan, payloadEntries }) {
         "packaged",
         "releaseInputId",
         "sizeBytes",
-        "versionSource",
+        "capabilitySource",
       ])
         || component.id !== "opencode-external-prerequisite"
         || component.name !== "OpenCode"
         || component.releaseInputId !== null
         || component.kind !== "external-prerequisite"
-        || component.versionSource !== "config/intranet-opencode-supported-combinations.json"
+        || component.capabilitySource !== "config/intranet-opencode-supported-combinations.json"
         || component.fileCount !== null
         || component.sizeBytes !== null
         || component.integrity !== null) {

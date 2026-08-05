@@ -11,6 +11,7 @@ import {
   createOpenCodeGenerationAdapter as createRawOpenCodeGenerationAdapter,
   digestGenerationCombination,
   readOfficialPlaywrightRoleDefinitions,
+  resolveDoctorCapabilityBindingDigest,
 } from "../scripts/lib/intranet-opencode-generation.mjs";
 import {
   computeOfficialRoleHarnessBindingDigest,
@@ -105,6 +106,26 @@ test("doctor receipts fail closed for missing, auth, tooling, combination, and r
     );
   }
   assert.equal(processCalls, 0);
+});
+
+test("OpenCode version metadata is optional and never gates generation", async () => {
+  const supportedCombination = fixtureCombination();
+  delete supportedCombination.openCodeVersion;
+  delete supportedCombination.openCodeVersionPolicy;
+  const configuration = { ...supportedCombination };
+  const adapter = createRawOpenCodeGenerationAdapter({
+    supportedCombination,
+    configuration,
+    requireDoctorReceipt: false,
+    processHarness: { async run() { return fixtureRoleOutput(); } },
+  });
+
+  const diagnosis = await adapter.doctor();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  assert.equal(diagnosis.blockers.some((blocker) => blocker.includes("VERSION")), false);
+  assert.equal(Object.hasOwn(diagnosis.combination, "openCodeVersion"), false);
+  assert.equal(Object.hasOwn(diagnosis.supportedCombination, "openCodeVersionPolicy"), false);
 });
 
 test("placeholder provider or model blocks generation before a process starts or a candidate exists", async (t) => {
@@ -359,6 +380,7 @@ test("a legacy doctor receipt cannot retain its capability digest while drifting
 test("a valid frozen input publishes one immutable candidate while execution remains closed", async (t) => {
   let processCalls = 0;
   const supportedCombination = fixtureCombination();
+  const expectedPublicCombination = fixturePublicCombination();
   const planContent = "# Plan\n\nExercise the frozen AutomationTask with its exact data and profile references.";
   const specContent = [
     'import { test, expect } from "@playwright/test";',
@@ -447,7 +469,9 @@ test("a valid frozen input publishes one immutable candidate while execution rem
     version: 1,
     digest: "a".repeat(64),
   });
-  assert.deepEqual(generated.body.scriptVersion.provenance.toolchain, supportedCombination);
+  assert.deepEqual(generated.body.scriptVersion.provenance.toolchain, expectedPublicCombination);
+  assert.equal(Object.hasOwn(generated.body.scriptVersion.provenance.toolchain, "openCodeVersion"), false);
+  assert.equal(Object.hasOwn(generated.body.scriptVersion.provenance.toolchain, "openCodeVersionPolicy"), false);
   assert.equal(generated.body.scriptVersion.provenance.doctorReceipt.id, "DOCTOR-FIXTURE-0001");
   assert.match(generated.body.scriptVersion.provenance.doctorReceipt.digest, /^[a-f0-9]{64}$/);
   assert.deepEqual(
@@ -908,7 +932,7 @@ test("the managed real-child role harness plugs into HTTP candidate publication 
   const stagingRoot = path.join(stagingParent, "attempts");
   await fsMkdir(stagingRoot);
   t.after(() => rm(stagingParent, { recursive: true, force: true }));
-  const combination = fixtureCombination();
+  const combination = fixturePublicCombination();
   const prefixArgs = [
     path.resolve("tests-node", "fixtures", "intranet-opencode-fake-cli.mjs"),
     "official-role",
@@ -4618,9 +4642,12 @@ test("a profile secret reference requires reviewed preauthentication without rea
   assert.equal(JSON.stringify(generated.body).includes("inline-secret"), false);
 });
 
-test("doctor and task preflight expose the exact supported toolchain and reviewed profile readiness", async (t) => {
+test("doctor and task preflight expose generation readiness without OpenCode version metadata", async (t) => {
   const harness = await createReadyGenerationHarness(t);
   const task = await createDataReadyTask(harness.url);
+  const expectedCombination = fixtureCombination();
+  delete expectedCombination.openCodeVersion;
+  delete expectedCombination.openCodeVersionPolicy;
 
   const doctor = await requestJson(harness.url, "/api/intranet/generation/doctor", {
     headers: projectHeaders,
@@ -4631,8 +4658,12 @@ test("doctor and task preflight expose the exact supported toolchain and reviewe
 
   assert.equal(doctor.status, 200, JSON.stringify(doctor.body));
   assert.equal(doctor.body.ready, true);
-  assert.deepEqual(doctor.body.combination, fixtureCombination());
-  assert.deepEqual(doctor.body.supportedCombination, fixtureCombination());
+  assert.equal(Object.hasOwn(doctor.body.compatibility, "observedVersion"), false);
+  assert.equal(Object.hasOwn(doctor.body.compatibility, "verifiedReferenceVersion"), false);
+  assert.equal(doctor.body.toolAvailable, true);
+  assert.equal(doctor.body.toolStatus, "available");
+  assert.deepEqual(doctor.body.combination, expectedCombination);
+  assert.deepEqual(doctor.body.supportedCombination, expectedCombination);
   assert.deepEqual(doctor.body.profiles, [{
     id: "PROFILE-000001",
     version: 1,
@@ -4644,7 +4675,39 @@ test("doctor and task preflight expose the exact supported toolchain and reviewe
   assert.equal(preflight.body.generationReady, true);
   assert.deepEqual(preflight.body.generation.blockers, []);
   assert.deepEqual(preflight.body.generation.profiles, doctor.body.profiles);
-  assert.deepEqual(preflight.body.generation.combination, fixtureCombination());
+  assert.deepEqual(preflight.body.generation.combination, expectedCombination);
+});
+
+test("simple runtime doctor receipts bind the observed local model without a sealed profile", () => {
+  const capabilityBinding = {
+    schemaVersion: "intranet-opencode-capability-binding.simple.v1",
+    generationProfileDigest: "a".repeat(64),
+    targetBindingDigest: "b".repeat(64),
+    targetGeneration: 1,
+    targetSnapshotDigest: "c".repeat(64),
+    provider: "fixture-provider",
+    model: "fixture-provider/fixture-model",
+    cliIdentityDigest: "d".repeat(64),
+    nodeIdentityDigest: "e".repeat(64),
+    playwrightCliIdentityDigest: "f".repeat(64),
+  };
+  const receipt = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v4",
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+  };
+
+  assert.equal(
+    resolveDoctorCapabilityBindingDigest(receipt),
+    receipt.capabilityBindingDigest,
+  );
+  assert.equal(
+    resolveDoctorCapabilityBindingDigest({
+      ...receipt,
+      capabilityBinding: { ...capabilityBinding, model: "fixture-provider/other" },
+    }),
+    "",
+  );
 });
 
 test("GET doctor is local-only and explicit idempotent POST preflight is the only side-effecting path", async (t) => {
@@ -5258,6 +5321,13 @@ function fixtureCombination() {
     roleContractVersion: "playwright-planner-generator-healer-v1",
     promptPolicyVersion: "mvp1-prompt-v1",
   };
+}
+
+function fixturePublicCombination() {
+  const combination = fixtureCombination();
+  delete combination.openCodeVersion;
+  delete combination.openCodeVersionPolicy;
+  return combination;
 }
 
 function fixtureProfile() {

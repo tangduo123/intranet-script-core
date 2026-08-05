@@ -150,9 +150,17 @@ const SAFE_CHILD_ENV_KEYS = new Set([
   "PLAYWRIGHT_BROWSERS_PATH",
   "SYSTEMROOT", "TEMP", "TMP", "WINDIR",
 ]);
+const SIMPLE_RUNTIME_ENV_KEYS = new Set([
+  ...SAFE_CHILD_ENV_KEYS,
+  "APPDATA", "HOME", "LOCALAPPDATA", "USERPROFILE",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+  CLI_PATH_ENV, STAGING_ROOT_ENV,
+  "AIAUTOTEST_NODE_PATH", "AIAUTOTEST_PLAYWRIGHT_CLI_PATH",
+]);
 
-// Binds one reviewed, target-local deployment profile to the exact shipped
-// OpenCode/Playwright contract. All target values remain deployment inputs.
+// Creates the default local runtime without requiring deployment-time target or
+// model configuration. A sealed deployment profile is still accepted for
+// backwards compatibility when INTRANET_GENERATION_PROFILE_PATH is present.
 export async function createInstalledOpenCodeRuntime({
   workspaceRoot,
   env = process.env,
@@ -167,7 +175,9 @@ export async function createInstalledOpenCodeRuntime({
   if (!env || typeof env !== "object" || Array.isArray(env)) {
     throw new TypeError("env must be an object");
   }
-  env = captureEnvironment(env);
+  const configuredProfilePath = String(env[PROFILE_PATH_ENV] || "").trim();
+  const simpleMode = !configuredProfilePath;
+  env = simpleMode ? captureSimpleEnvironment(env) : captureEnvironment(env);
   const unverifiedCompatibility = unverifiedOpenCodeCompatibility(env);
   if (typeof runProcess !== "function") throw new TypeError("runProcess must be a function");
   if (typeof now !== "function") throw new TypeError("now must be a function");
@@ -175,13 +185,6 @@ export async function createInstalledOpenCodeRuntime({
   if (typeof probeCliIdentity !== "function") throw new TypeError("probeCliIdentity must be a function");
 
   const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
-  const configuredProfilePath = String(env[PROFILE_PATH_ENV] || "").trim();
-  if (!configuredProfilePath) {
-    return blockedRuntime({
-      blockers: ["GENERATION_PROFILE_PATH_MISSING"],
-      compatibility: unverifiedCompatibility,
-    });
-  }
 
   let generationProfiles = [];
   let resolveExecutionTarget = null;
@@ -192,25 +195,32 @@ export async function createInstalledOpenCodeRuntime({
     );
     const supported = selectSupportedCombination(manifest);
     const playwrightVersion = supported.playwrightVersion;
-
-    const profilePath = resolveProfilePath(resolvedWorkspaceRoot, configuredProfilePath);
-    const preliminaryProfile = normalizeProfileConfiguration(
-      await readJsonContract(profilePath, "GENERATION_PROFILE_INVALID"),
-    );
-    validateProfileBindings(preliminaryProfile);
-    const releaseDigest = String(env.INTRANET_RELEASE_DIGEST || "").trim();
-    if (!SHA256_PATTERN.test(releaseDigest)) {
-      throw blocker("GENERATION_RELEASE_DIGEST_REQUIRED");
+    let profilePath = null;
+    let releaseDigest = null;
+    let sealVerification = null;
+    let profile;
+    if (simpleMode) {
+      profile = createSimpleProfileConfiguration();
+    } else {
+      profilePath = resolveProfilePath(resolvedWorkspaceRoot, configuredProfilePath);
+      const preliminaryProfile = normalizeProfileConfiguration(
+        await readJsonContract(profilePath, "GENERATION_PROFILE_INVALID"),
+      );
+      validateProfileBindings(preliminaryProfile);
+      releaseDigest = String(env.INTRANET_RELEASE_DIGEST || "").trim();
+      if (!SHA256_PATTERN.test(releaseDigest)) {
+        throw blocker("GENERATION_RELEASE_DIGEST_REQUIRED");
+      }
+      sealVerification = await verifyRuntimeGenerationSeal({
+        workspaceRoot: resolvedWorkspaceRoot,
+        releaseDigest,
+        profilePath,
+        env,
+      });
+      profile = normalizeProfileConfiguration(sealVerification.verifiedProfile);
+      validateProfileBindings(profile);
     }
-    const sealVerification = await verifyRuntimeGenerationSeal({
-      workspaceRoot: resolvedWorkspaceRoot,
-      releaseDigest,
-      profilePath,
-      env,
-    });
-    const profile = normalizeProfileConfiguration(sealVerification.verifiedProfile);
     generationProfiles = [profile.generationProfile];
-    validateProfileBindings(profile);
     if (process.versions.node !== supported.nodeVersion) {
       throw blocker("GENERATION_NODE_VERSION_UNSUPPORTED");
     }
@@ -229,15 +239,21 @@ export async function createInstalledOpenCodeRuntime({
       throw blocker("GENERATION_OPENCODE_ASSETS_UNSUPPORTED");
     }
 
-    let target = await bindReviewedTarget({
-      assets,
-      workspaceRoot: resolvedWorkspaceRoot,
-      profileRoot: path.dirname(profilePath),
-      profile,
-      env,
-      sealVerification,
-      supported,
-    });
+    let target = simpleMode
+      ? await bindSimpleTarget({
+          baseUrl: null,
+          profile,
+          workspaceRoot: resolvedWorkspaceRoot,
+        })
+      : await bindReviewedTarget({
+          assets,
+          workspaceRoot: resolvedWorkspaceRoot,
+          profileRoot: path.dirname(profilePath),
+          profile,
+          env,
+          sealVerification,
+          supported,
+        });
     let targetGeneration = 1;
     resolveExecutionTarget = createExecutionTargetResolver({
       generationProfile: profile.generationProfile,
@@ -248,6 +264,7 @@ export async function createInstalledOpenCodeRuntime({
       env,
       playwrightVersion,
       probeCliIdentity,
+      simpleMode,
     });
     if (
       PLAYWRIGHT_SPEC_PARSER_IDENTITY.sha256 !== supported.playwrightSpecParserDigest
@@ -262,8 +279,6 @@ export async function createInstalledOpenCodeRuntime({
     });
     await sweepOrphanStages({ stagingRoot, isProcessAlive });
     const combination = publicCombination({
-      openCodeVersion: supported.openCodeVersion,
-      openCodeVersionPolicy: supported.openCodeVersionPolicy,
       openCodeCapabilityContractId: supported.openCodeCapabilityContractId,
       openCodeCapabilityContractDigest: supported.openCodeCapabilityContractDigest,
       nodeVersion: supported.nodeVersion,
@@ -281,7 +296,7 @@ export async function createInstalledOpenCodeRuntime({
       provider: profile.provider,
       model: profile.model,
     });
-    const combinationDigest = digest(combination);
+    let combinationDigest = digest(combination);
     const compatibilityFor = ({
       status,
       observedVersion = null,
@@ -313,6 +328,8 @@ export async function createInstalledOpenCodeRuntime({
     let diagnosis = Object.freeze({
       ok: true,
       ready: false,
+      toolAvailable: true,
+      toolStatus: "available",
       blockers: Object.freeze(["GENERATION_DOCTOR_NOT_RUN"]),
       combination: clone(combination),
       supportedCombination: clone(supportedCombination),
@@ -323,22 +340,27 @@ export async function createInstalledOpenCodeRuntime({
     const currentDiagnosis = () => doctorLease
       ? diagnosisForLease({ diagnosis, doctorLease, now })
       : clone(diagnosis);
+    const assertProfileIdentity = simpleMode
+      ? async () => undefined
+      : async () => assertRuntimeGenerationSeal({
+          workspaceRoot: resolvedWorkspaceRoot,
+          releaseDigest,
+          profilePath,
+          env,
+          expected: sealVerification,
+        });
 
     const performExplicitPreflight = async () => {
       const preflightTarget = target;
       const preflightTargetGeneration = targetGeneration;
-      await assertRuntimeGenerationSeal({
-        workspaceRoot: resolvedWorkspaceRoot,
-        releaseDigest,
-        profilePath,
-        env,
-        expected: sealVerification,
-      });
+      requireConfiguredTarget(preflightTarget);
+      await assertProfileIdentity();
       await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
-      const doctor = await runDoctor({
+      const doctor = await (simpleMode ? runSimpleDoctor : runDoctor)({
         assets,
         env,
+        inheritOpenCodeUserEnvironment: simpleMode,
         manifest,
         playwrightVersion,
         profile,
@@ -348,27 +370,43 @@ export async function createInstalledOpenCodeRuntime({
         target: preflightTarget,
         tooling,
       });
-      await assertRuntimeGenerationSeal({
-        workspaceRoot: resolvedWorkspaceRoot,
-        releaseDigest,
-        profilePath,
-        env,
-        expected: sealVerification,
-      });
+      if (simpleMode) {
+        profile.provider = doctor.provider;
+        profile.model = doctor.model;
+        combination.provider = doctor.provider;
+        combination.model = doctor.model;
+        supportedCombination.provider = doctor.provider;
+        supportedCombination.model = doctor.model;
+        combinationDigest = digest(combination);
+      }
+      await assertProfileIdentity();
       await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
       const nextDoctorLease = createDoctorLease(now);
+      const simpleCapabilityBinding = simpleMode
+        ? createSimpleDoctorCapabilityBinding({
+            doctor,
+            profile,
+            target: preflightTarget,
+            targetGeneration: preflightTargetGeneration,
+            tooling,
+          })
+        : null;
       const doctorPayload = {
-        schemaVersion: "intranet-opencode-runtime-doctor.v3",
+        schemaVersion: simpleMode
+          ? "intranet-opencode-runtime-doctor.v4"
+          : "intranet-opencode-runtime-doctor.v3",
         status: "passed",
         verifiedAt: nextDoctorLease.verifiedAt,
         expiresAt: nextDoctorLease.expiresAt,
         combinationDigest,
         supportManifestDigest: digest(manifest),
-        releaseDigest,
-        generationSealDigest: sealVerification.sealDigest,
-        generationReviewDigest: sealVerification.reviewDigest,
-        attestationPayloadDigest: sealVerification.attestationPayloadDigest,
+        ...(simpleMode ? {} : {
+          releaseDigest,
+          generationSealDigest: sealVerification.sealDigest,
+          generationReviewDigest: sealVerification.reviewDigest,
+          attestationPayloadDigest: sealVerification.attestationPayloadDigest,
+        }),
         generationProfileDigest: profile.generationProfile.digest,
         targetBindingDigest: profile.targetBinding.digest,
         targetGeneration: preflightTargetGeneration,
@@ -379,7 +417,10 @@ export async function createInstalledOpenCodeRuntime({
         }),
         seedDigest: preflightTarget.seed.sha256,
         seedBundleDigest: preflightTarget.seedBundle.digest,
-        ...(preflightTarget.capabilityBinding ? {
+        ...(simpleMode ? {
+          capabilityBinding: simpleCapabilityBinding,
+          capabilityBindingDigest: digest(simpleCapabilityBinding),
+        } : preflightTarget.capabilityBinding ? {
           capabilityBinding: clone(preflightTarget.capabilityBinding),
           capabilityBindingDigest: digest(preflightTarget.capabilityBinding),
         } : {}),
@@ -395,9 +436,6 @@ export async function createInstalledOpenCodeRuntime({
         agentToolContractVersion: supported.agentToolContractVersion,
         agentToolContractDigest: assets.agentToolContractDigest,
         doctorEvidenceDigest: doctor.evidenceDigest,
-        openCodeVersion: doctor.openCodeVersion,
-        openCodeVerifiedReferenceVersion: supported.openCodeVersion,
-        openCodeVersionPolicy: supported.openCodeVersionPolicy,
         openCodeCapabilityContractId: supported.openCodeCapabilityContractId,
         openCodeCapabilityContractDigest: supported.openCodeCapabilityContractDigest,
         openCodeVerifiedCapabilities: clone(doctor.verifiedCapabilities),
@@ -419,6 +457,8 @@ export async function createInstalledOpenCodeRuntime({
       diagnosis = Object.freeze({
         ok: true,
         ready: true,
+        toolAvailable: true,
+        toolStatus: "available",
         blockers: Object.freeze([]),
         combination: clone(combination),
         supportedCombination: clone(supportedCombination),
@@ -435,13 +475,7 @@ export async function createInstalledOpenCodeRuntime({
     const runExplicitPreflight = async () => {
       const cached = currentDiagnosis();
       if (cached.ready) {
-        await assertRuntimeGenerationSeal({
-          workspaceRoot: resolvedWorkspaceRoot,
-          releaseDigest,
-          profilePath,
-          env,
-          expected: sealVerification,
-        });
+        await assertProfileIdentity();
         await assertTargetIdentity(target);
         await assertToolingIdentity(tooling);
         return cached;
@@ -484,6 +518,7 @@ export async function createInstalledOpenCodeRuntime({
         const stage = await createStage({
           assets,
           env,
+          inheritOpenCodeUserEnvironment: simpleMode,
           model: profile.model,
           stagingRoot,
           target: generationTarget,
@@ -709,22 +744,27 @@ export async function createInstalledOpenCodeRuntime({
             "The SUT base URL must be a primitive string.",
           );
         }
-        const normalizedBaseUrl = baseUrl.trim();
+        const submittedBaseUrl = baseUrl.trim();
         return withRuntimeOperation(async () => {
-          if (profile.targetBinding.targetClass !== "neutral-loopback") {
+          if (profile.targetBinding.targetClass === "reviewed-intranet") {
             throw runtimeError(
               409,
               "GENERATION_TARGET_UI_REVIEW_REQUIRED",
               "Reviewed intranet targets must be resealed outside the running service.",
             );
           }
+          let normalizedBaseUrl;
           try {
-            validateBaseUrl(normalizedBaseUrl, profile.targetBinding.targetClass);
+            validateBaseUrl(submittedBaseUrl, profile.targetBinding.targetClass);
+            const parsedBaseUrl = new URL(submittedBaseUrl);
+            normalizedBaseUrl = parsedBaseUrl.pathname === "/"
+              ? parsedBaseUrl.origin
+              : parsedBaseUrl.toString();
           } catch (error) {
             throw runtimeError(
               400,
               String(error?.blockerCode || "GENERATION_BASE_URL_INVALID"),
-              "The SUT base URL is not valid for the sealed target class.",
+              "The SUT base URL must be a valid HTTP or HTTPS URL.",
             );
           }
           if (normalizedBaseUrl === target.baseUrl) return publicTargetConfiguration(profile, target);
@@ -735,18 +775,24 @@ export async function createInstalledOpenCodeRuntime({
               "The runtime target generation counter is exhausted.",
             );
           }
-          const nextTarget = await bindReviewedTarget({
-            assets,
-            workspaceRoot: resolvedWorkspaceRoot,
-            profileRoot: path.dirname(profilePath),
-            profile,
-            env: Object.freeze({
-              ...env,
-              [profile.targetBinding.baseUrlRef]: normalizedBaseUrl,
-            }),
-            sealVerification,
-            supported,
-          });
+          const nextTarget = simpleMode
+            ? await bindSimpleTarget({
+                baseUrl: normalizedBaseUrl,
+                profile,
+                workspaceRoot: resolvedWorkspaceRoot,
+              })
+            : await bindReviewedTarget({
+                assets,
+                workspaceRoot: resolvedWorkspaceRoot,
+                profileRoot: path.dirname(profilePath),
+                profile,
+                env: Object.freeze({
+                  ...env,
+                  [profile.targetBinding.baseUrlRef]: normalizedBaseUrl,
+                }),
+                sealVerification,
+                supported,
+              });
           target = nextTarget;
           targetGeneration += 1;
           activeDoctor = null;
@@ -754,6 +800,8 @@ export async function createInstalledOpenCodeRuntime({
           diagnosis = Object.freeze({
             ok: true,
             ready: false,
+            toolAvailable: true,
+            toolStatus: "available",
             blockers: Object.freeze(["GENERATION_DOCTOR_NOT_RUN"]),
             combination: clone(combination),
             supportedCombination: clone(supportedCombination),
@@ -767,13 +815,7 @@ export async function createInstalledOpenCodeRuntime({
       async doctor() {
         return withRuntimeOperation(async () => {
           try {
-            await assertRuntimeGenerationSeal({
-              workspaceRoot: resolvedWorkspaceRoot,
-              releaseDigest,
-              profilePath,
-              env,
-              expected: sealVerification,
-            });
+            await assertProfileIdentity();
             await assertTargetIdentity(target);
             await assertToolingIdentity(tooling);
             return currentDiagnosis();
@@ -783,6 +825,8 @@ export async function createInstalledOpenCodeRuntime({
             diagnosis = Object.freeze({
               ...currentDiagnosis(),
               ready: false,
+              toolAvailable: error?.code === "GENERATION_TOOL_IDENTITY_CHANGED" ? false : true,
+              toolStatus: error?.code === "GENERATION_TOOL_IDENTITY_CHANGED" ? "unavailable" : "available",
               blockers: [String(error?.code || "GENERATION_SEAL_IDENTITY_CHANGED")],
               doctorReceipt: null,
               compatibility: compatibilityFor({ status: "revalidation-required" }),
@@ -801,6 +845,8 @@ export async function createInstalledOpenCodeRuntime({
             diagnosis = Object.freeze({
               ok: true,
               ready: false,
+              toolAvailable: error?.code === "GENERATION_TOOL_IDENTITY_CHANGED" ? false : true,
+              toolStatus: error?.code === "GENERATION_TOOL_IDENTITY_CHANGED" ? "unavailable" : "available",
               blockers: Object.freeze([String(error?.code || error?.blockerCode || "GENERATION_DOCTOR_FAILED")]),
               combination: clone(combination),
               supportedCombination: clone(supportedCombination),
@@ -821,13 +867,8 @@ export async function createInstalledOpenCodeRuntime({
       },
       async develop(request) {
         return withRuntimeOperation(async () => {
-          await assertRuntimeGenerationSeal({
-            workspaceRoot: resolvedWorkspaceRoot,
-            releaseDigest,
-            profilePath,
-            env,
-            expected: sealVerification,
-          });
+          requireConfiguredTarget(target);
+          await assertProfileIdentity();
           const activeDiagnosis = currentDiagnosis();
           if (!activeDiagnosis.ready) throw configurationBlocked(activeDiagnosis.blockers);
           const frozenDoctorReceipt = request?.frozenInput?.doctorReceipt;
@@ -937,6 +978,7 @@ function createExecutionTargetResolver({ generationProfile, getTarget }) {
     }
     const target = getTarget();
     await assertTargetIdentity(target);
+    requireConfiguredTarget(target);
     return {
       baseURL: target.baseUrl,
       environment: clone(target.browserEnvironment),
@@ -1014,13 +1056,25 @@ function installExecutionTargetLease({ generationProfile, getTarget, resolver, w
 }
 
 function publicTargetConfiguration(profile, target) {
-  const editable = profile.targetBinding.targetClass === "neutral-loopback";
+  const editable = ["runtime-configurable", "neutral-loopback"].includes(
+    profile.targetBinding.targetClass,
+  );
   return Object.freeze({
     targetClass: profile.targetBinding.targetClass,
     editable,
     persistence: editable ? "service-session" : "sealed-profile",
     baseUrl: editable ? target.baseUrl : null,
   });
+}
+
+function requireConfiguredTarget(target) {
+  if (typeof target?.baseUrl !== "string" || !target.baseUrl) {
+    throw runtimeError(
+      409,
+      "TARGET_REQUIRED",
+      "Set the SUT URL before preflight, script generation, or execution.",
+    );
+  }
 }
 
 function digestTargetSnapshot({ profile, target, targetGeneration }) {
@@ -1061,6 +1115,8 @@ function blockedRuntime({
   const diagnosis = Object.freeze({
     ok: true,
     ready: false,
+    toolAvailable: compatibility?.toolAvailable === true,
+    toolStatus: compatibility?.toolAvailable === true ? "available" : "unavailable",
     blockers: Object.freeze([...new Set(blockers)].sort()),
     combination: clone(combination),
     supportedCombination: clone(supportedCombination),
@@ -1122,7 +1178,7 @@ function selectSupportedCombination(manifest) {
     "agentToolContractDigest", "agentToolContractVersion",
     "cliContractVersion", "configDigest", "dataLoaderDigest", "exportContractVersion", "generationOutputProtocolVersion",
     "id", "mcpLauncherDigest", "nodeVersion", "openCodeCapabilityContractDigest", "openCodeCapabilityContractId",
-    "openCodeVersion", "openCodeVersionPolicy", "playwrightSpecParserDigest", "playwrightVersion", "promptSetDigest",
+    "playwrightSpecParserDigest", "playwrightVersion", "promptSetDigest",
     "promptPolicyVersion", "roleContractDigest", "roleContractVersion",
   ];
   const combination = manifest?.combinations?.[0];
@@ -1131,14 +1187,14 @@ function selectSupportedCombination(manifest) {
     || manifest.schemaVersion !== "intranet-opencode-supported-combinations.v1"
     || !Array.isArray(manifest.combinations)
     || manifest.combinations.length !== 1
-    || !hasExactKeys(combination, keys)
+    || !hasSupportedCombinationKeys(combination, keys)
     || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{7,159}$/.test(String(combination.id || ""))
-    || ["openCodeVersion", "nodeVersion", "playwrightVersion"].some((key) => (
+    || ["nodeVersion", "playwrightVersion"].some((key) => (
       !/^\d+\.\d+\.\d+$/.test(String(combination[key] || ""))
     ))
     || [
       "cliContractVersion", "exportContractVersion", "generationOutputProtocolVersion",
-      "openCodeCapabilityContractId", "openCodeVersionPolicy", "promptPolicyVersion", "roleContractVersion", "agentToolContractVersion",
+      "openCodeCapabilityContractId", "promptPolicyVersion", "roleContractVersion", "agentToolContractVersion",
     ].some((key) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{3,159}$/.test(String(combination[key] || "")))
     || [
       "agentToolContractDigest", "configDigest", "dataLoaderDigest", "mcpLauncherDigest",
@@ -1146,11 +1202,17 @@ function selectSupportedCombination(manifest) {
     ].some((key) => (
       !SHA256_PATTERN.test(String(combination[key] || ""))
     ))
-    || combination.openCodeVersionPolicy !== "diagnostic-provenance-only"
     || combination.openCodeCapabilityContractId !== OPENCODE_CAPABILITY_CONTRACT_ID
     || combination.openCodeCapabilityContractDigest !== OPENCODE_CAPABILITY_CONTRACT_DIGEST
   ) throw blocker("GENERATION_SUPPORT_MANIFEST_INVALID");
-  return clone(combination);
+  return Object.fromEntries(keys.map((key) => [key, clone(combination[key])]));
+}
+
+function hasSupportedCombinationKeys(combination, requiredKeys) {
+  if (!isPlainObject(combination)) return false;
+  const allowed = new Set([...requiredKeys, "openCodeVersion", "openCodeVersionPolicy"]);
+  return requiredKeys.every((key) => Object.hasOwn(combination, key))
+    && Object.keys(combination).every((key) => allowed.has(key));
 }
 
 function resolveProfilePath(workspaceRoot, configuredPath) {
@@ -1284,14 +1346,15 @@ function normalizeProfileConfiguration(value) {
     || targetBinding.version <= 0
     || targetBinding.reviewStatus !== "approved"
     || !SHA256_PATTERN.test(String(targetBinding.digest || ""))
-    || !["neutral-loopback", "reviewed-intranet"].includes(targetBinding.targetClass)
+    || !["runtime-configurable", "neutral-loopback", "reviewed-intranet"].includes(targetBinding.targetClass)
     || !validTargetRef(targetBinding.targetRef)
     || !validEnvironmentReference(targetBinding.baseUrlRef)
     || targetBinding.bindingMacKeyRef !== "INTRANET_BINDING_MAC_KEY"
     || !SAFE_IDENTIFIER_PATTERN.test(String(targetBinding.credentialRef.id || ""))
     || targetBinding.credentialRef.kind !== "opencode-auth"
     || targetBinding.modelEndpointPolicyRef === null
-    || (targetBinding.targetClass === "neutral-loopback" && targetBinding.hostnameApprovalRef !== null)
+    || (["runtime-configurable", "neutral-loopback"].includes(targetBinding.targetClass)
+      && targetBinding.hostnameApprovalRef !== null)
     || (targetBinding.targetClass === "reviewed-intranet"
       && !validEnvironmentReference(targetBinding.hostnameApprovalRef))
     || Object.values(targetBinding.modelTransport).some((ref) => (
@@ -1369,6 +1432,122 @@ function validateProfileBindings(profile) {
   }
 }
 
+function createSimpleProfileConfiguration() {
+  const targetRef = Object.freeze({
+    kind: "runtime-configurable-target",
+    id: "TARGET-LOCAL",
+  });
+  const generationProfilePayload = {
+    id: "PROFILE-LOCAL",
+    projectId: "project-local",
+    version: 1,
+    reviewStatus: "approved",
+    targetRef: clone(targetRef),
+    secretRefs: [],
+  };
+  const targetBindingPayload = {
+    id: "TARGET-BINDING-LOCAL",
+    version: 1,
+    reviewStatus: "approved",
+    targetClass: "runtime-configurable",
+    targetRef: clone(targetRef),
+  };
+  return {
+    schemaVersion: "intranet-generation-profile.simple.v1",
+    provider: "",
+    model: "",
+    generationProfile: Object.freeze({
+      ...generationProfilePayload,
+      digest: digest(generationProfilePayload),
+    }),
+    targetBinding: Object.freeze({
+      ...targetBindingPayload,
+      digest: digest(targetBindingPayload),
+    }),
+  };
+}
+
+async function bindSimpleTarget({ baseUrl, profile, workspaceRoot }) {
+  if (baseUrl !== null) validateBaseUrl(baseUrl, "runtime-configurable");
+  const manifestPath = path.join(
+    workspaceRoot,
+    "config",
+    "intranet-opencode",
+    "seed",
+    "manifest.json",
+  );
+  const manifestBytes = await readRegularFile(manifestPath, {
+    blockerCode: "GENERATION_SEED_MANIFEST_INVALID",
+    maxBytes: 1024 * 1024,
+    requirePathIdentity: true,
+  });
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBytes.toString("utf8"));
+  } catch {
+    throw blocker("GENERATION_SEED_MANIFEST_INVALID");
+  }
+  if (!hasExactKeys(manifest, ["digest", "entry", "files", "id", "schemaVersion"])) {
+    throw blocker("GENERATION_SEED_MANIFEST_INVALID");
+  }
+  const seedBundle = await bindSeedBundle({
+    workspaceRoot,
+    reference: {
+      id: manifest.id,
+      entry: manifest.entry,
+      files: manifest.files,
+      digest: manifest.digest,
+      manifest: {
+        path: "config/intranet-opencode/seed/manifest.json",
+        sha256: rawDigest(manifestBytes),
+      },
+    },
+  });
+  const seed = seedBundle.files.find(({ path: filePath }) => filePath === seedBundle.entry);
+  const capabilityBinding = Object.freeze({
+    schemaVersion: "intranet-runtime-target-binding.simple.v1",
+    generationProfileDigest: profile.generationProfile.digest,
+    targetBindingDigest: profile.targetBinding.digest,
+    targetClass: "runtime-configurable",
+    targetRef: clone(profile.generationProfile.targetRef),
+    baseUrlDigest: baseUrl === null ? null : rawDigest(baseUrl),
+    seedBundleDigest: seedBundle.digest,
+  });
+  return Object.freeze({
+    baseUrl,
+    baseUrlRef: null,
+    browserEnvironment: Object.freeze({}),
+    browserProxy: null,
+    capabilityBinding,
+    seed: Object.freeze(seed),
+    seedBundle,
+    transportEnvironment: Object.freeze({}),
+    sensitiveValues: Object.freeze(baseUrl === null ? [] : [baseUrl]),
+    caIdentity: null,
+  });
+}
+
+function createSimpleDoctorCapabilityBinding({
+  doctor,
+  profile,
+  target,
+  targetGeneration,
+  tooling,
+}) {
+  return Object.freeze({
+    schemaVersion: "intranet-opencode-capability-binding.simple.v1",
+    generationProfileDigest: profile.generationProfile.digest,
+    targetBindingDigest: profile.targetBinding.digest,
+    targetGeneration,
+    targetSnapshotDigest: digest(target.capabilityBinding),
+    provider: doctor.provider,
+    model: doctor.model,
+    cliIdentityDigest: tooling.cli.identityDigest,
+    nodeIdentityDigest: tooling.node.identityDigest,
+    playwrightCliIdentityDigest: tooling.playwright.identityDigest,
+  });
+}
+
 async function bindReviewedTarget({
   assets,
   workspaceRoot,
@@ -1378,9 +1557,13 @@ async function bindReviewedTarget({
   sealVerification,
   supported,
 }) {
-  const baseUrl = String(env[profile.targetBinding.baseUrlRef] || "").trim();
-  if (!baseUrl) throw blocker("GENERATION_BASE_URL_MISSING");
-  const baseUrlHostname = validateBaseUrl(baseUrl, profile.targetBinding.targetClass);
+  const baseUrl = String(env[profile.targetBinding.baseUrlRef] || "").trim() || null;
+  if (baseUrl === null && profile.targetBinding.targetClass !== "runtime-configurable") {
+    throw blocker("GENERATION_BASE_URL_MISSING");
+  }
+  const baseUrlHostname = baseUrl === null
+    ? null
+    : validateBaseUrl(baseUrl, profile.targetBinding.targetClass);
   const bindingMacKey = String(env[profile.targetBinding.bindingMacKeyRef] || "");
   if (
     Buffer.byteLength(bindingMacKey, "utf8") < 32
@@ -1459,7 +1642,7 @@ async function bindReviewedTarget({
     targetBindingDigest: profile.targetBinding.digest,
     targetClass: profile.targetBinding.targetClass,
     targetRef: clone(profile.targetBinding.targetRef),
-    baseUrl: Object.freeze({
+    baseUrl: baseUrl === null ? null : Object.freeze({
       ref: profile.targetBinding.baseUrlRef,
       valueMac: capabilityValueMac(bindingMacKey, "baseUrl", baseUrl),
     }),
@@ -1687,7 +1870,7 @@ async function bindNetworkPolicy({
   targetPolicyDigest,
 }) {
   const { targetBinding } = profile;
-  if (targetBinding.targetClass === "neutral-loopback") {
+  if (["runtime-configurable", "neutral-loopback"].includes(targetBinding.targetClass)) {
     if (targetBinding.networkPolicyRef !== null || targetBinding.networkReceipt !== null) {
       throw blocker("GENERATION_LOOPBACK_NETWORK_POLICY_FORBIDDEN");
     }
@@ -2030,7 +2213,7 @@ function bindTargetHostnameApproval({
   reference,
   targetClass,
 }) {
-  if (targetClass === "neutral-loopback") return null;
+  if (["runtime-configurable", "neutral-loopback"].includes(targetClass)) return null;
   const source = String(env[reference] || "").trim();
   if (!source) throw blocker("GENERATION_TARGET_HOST_APPROVAL_MISSING");
   const separator = source.indexOf(":");
@@ -2067,15 +2250,28 @@ function normalizeTargetHostname(value) {
   )) ? hostname : null;
 }
 
-async function bindTooling({ workspaceRoot, env, playwrightVersion, probeCliIdentity }) {
+async function bindTooling({
+  workspaceRoot,
+  env,
+  playwrightVersion,
+  probeCliIdentity,
+  simpleMode = false,
+}) {
   const configuredCli = String(env[CLI_PATH_ENV] || "").trim() || "opencode";
   let cli;
   try {
-    cli = validateToolIdentity(await probeCliIdentity({
+    const identityProbe = simpleMode && probeCliIdentity === resolveCliIdentity
+      ? resolveSimpleCliIdentity
+      : probeCliIdentity;
+    const validatedCli = validateToolIdentity(await identityProbe({
       command: configuredCli,
       cwd: workspaceRoot,
       env,
     }));
+    cli = Object.freeze({
+      ...validatedCli,
+      verificationMode: simpleMode ? "stable-native" : "reviewed-package",
+    });
   } catch {
     throw blocker("GENERATION_OPENCODE_CLI_IDENTITY_INVALID");
   }
@@ -2189,6 +2385,37 @@ async function resolveCliIdentity({ command, cwd, env }) {
   return inspectOpenCodeCliIdentity(nativeCommandPath);
 }
 
+async function resolveSimpleCliIdentity({ command, cwd, env }) {
+  const commandPath = await resolveCommandPath(command, cwd, env);
+  let nativeCommandPath = commandPath;
+  if (process.platform === "win32" && path.extname(commandPath).toLowerCase() === ".cmd") {
+    if (path.basename(commandPath).toLowerCase() !== "opencode.cmd") {
+      throw new Error("unsupported OpenCode command wrapper");
+    }
+    const packageRoot = path.join(path.dirname(commandPath), "node_modules", "opencode-ai");
+    const packageSource = await readRegularFile(path.join(packageRoot, "package.json"), {
+      blockerCode: "IDENTITY_INVALID",
+      maxBytes: 1024 * 1024,
+      requirePathIdentity: true,
+    });
+    const packageManifest = JSON.parse(packageSource.toString("utf8"));
+    const binEntry = String(packageManifest?.bin?.opencode || "").replaceAll("\\", "/");
+    if (
+      packageManifest?.name !== "opencode-ai"
+      || !/^\.\/[a-zA-Z0-9._/-]+\.exe$/u.test(binEntry)
+    ) throw new Error("unexpected OpenCode package manifest");
+    nativeCommandPath = path.resolve(packageRoot, ...binEntry.slice(2).split("/"));
+    if (!isStrictlyInside(packageRoot, nativeCommandPath)) {
+      throw new Error("OpenCode executable escaped its package");
+    }
+  }
+  if (
+    process.platform === "win32"
+    && path.extname(nativeCommandPath).toLowerCase() !== ".exe"
+  ) throw new Error("OpenCode native executable is required");
+  return inspectStableNativeOpenCodeIdentity(nativeCommandPath);
+}
+
 async function resolveWindowsNpmOpenCodeExecutable(commandPath) {
   if (process.platform !== "win32" || path.extname(commandPath).toLowerCase() !== ".cmd") {
     return commandPath;
@@ -2291,6 +2518,10 @@ async function inspectOpenCodeCliIdentity(filePath) {
   return inspectRegularFileIdentity(resolved, { hardLinkPeerPath });
 }
 
+function inspectStableNativeOpenCodeIdentity(filePath) {
+  return inspectRegularFileIdentity(filePath, { allowMultipleHardLinks: true });
+}
+
 async function resolveWindowsNpmOpenCodeHardLinkPeer(filePath) {
   if (process.platform !== "win32") return null;
   const resolved = resolveSafeLocalIdentityPath(filePath);
@@ -2375,7 +2606,10 @@ async function resolveWindowsNpmOpenCodeHardLinkPeer(filePath) {
   return matches[0];
 }
 
-async function inspectRegularFileIdentity(filePath, { hardLinkPeerPath = null } = {}) {
+async function inspectRegularFileIdentity(filePath, {
+  hardLinkPeerPath = null,
+  allowMultipleHardLinks = false,
+} = {}) {
   const resolved = resolveSafeLocalIdentityPath(filePath);
   let handle;
   try {
@@ -2383,7 +2617,7 @@ async function inspectRegularFileIdentity(filePath, { hardLinkPeerPath = null } 
     if (
       !pathInfo.isFile()
       || pathInfo.isSymbolicLink()
-      || !validIdentityLinkCount(pathInfo, hardLinkPeerPath)
+      || !validIdentityLinkCount(pathInfo, hardLinkPeerPath, allowMultipleHardLinks)
     ) throw new Error("not a regular identity file");
     const initialHardLinkPair = hardLinkPeerPath === null
       ? null
@@ -2392,7 +2626,7 @@ async function inspectRegularFileIdentity(filePath, { hardLinkPeerPath = null } 
     const info = await handle.stat();
     if (
       !info.isFile()
-      || !validIdentityLinkCount(info, hardLinkPeerPath)
+      || !validIdentityLinkCount(info, hardLinkPeerPath, allowMultipleHardLinks)
       || info.size <= 0
       || info.size > 512 * 1024 * 1024
       || !sameStableFileSnapshot(pathInfo, info)
@@ -2412,7 +2646,7 @@ async function inspectRegularFileIdentity(filePath, { hardLinkPeerPath = null } 
       || info.nlink !== middle.nlink
       || info.nlink !== after.nlink
       || info.nlink !== finalPath.nlink
-      || !validIdentityLinkCount(finalPath, hardLinkPeerPath)
+      || !validIdentityLinkCount(finalPath, hardLinkPeerPath, allowMultipleHardLinks)
       || finalPath.isSymbolicLink()
       || !pathEquals(await realpath(resolved), resolved)
     ) throw new Error("identity file changed while hashing");
@@ -2499,7 +2733,7 @@ async function copyVerifiedOpenCodeBytes({ sourceIdentity, targetPath }) {
   let sourceHandle;
   let targetHandle;
   try {
-    const observedBefore = await inspectOpenCodeCliIdentity(sourceIdentity.commandPath);
+    const observedBefore = await inspectBoundOpenCodeCliIdentity(sourceIdentity);
     if (!sameToolIdentity(sourceIdentity, observedBefore)) throw new Error("source identity drifted");
     const sourcePathInfo = await lstat(sourceIdentity.commandPath);
     sourceHandle = await open(sourceIdentity.commandPath, "r");
@@ -2528,7 +2762,7 @@ async function copyVerifiedOpenCodeBytes({ sourceIdentity, targetPath }) {
     await sourceHandle.close();
     sourceHandle = null;
     const [observedAfter, privateIdentity] = await Promise.all([
-      inspectOpenCodeCliIdentity(sourceIdentity.commandPath),
+      inspectBoundOpenCodeCliIdentity(sourceIdentity),
       inspectRegularFileIdentity(targetPath),
     ]);
     if (
@@ -2578,7 +2812,7 @@ async function copyFileHandleExactly(sourceHandle, targetHandle, size) {
 async function assertPrivateOpenCodeExecution({ sourceIdentity, execution }) {
   try {
     const [sourceObserved, commandObserved, manifestBytes, stageInfo, directoryInfo, entries] = await Promise.all([
-      inspectOpenCodeCliIdentity(sourceIdentity.commandPath),
+      inspectBoundOpenCodeCliIdentity(sourceIdentity),
       inspectRegularFileIdentity(execution.commandPath),
       readRegularFile(execution.manifestPath, {
         blockerCode: "IDENTITY_INVALID",
@@ -2643,7 +2877,7 @@ function createStageProcessRunner({ runProcess, stage, tooling }) {
 async function assertToolingIdentity(tooling) {
   try {
     const observed = await Promise.all([
-      inspectOpenCodeCliIdentity(tooling.cli.commandPath),
+      inspectBoundOpenCodeCliIdentity(tooling.cli),
       inspectRegularFileIdentity(tooling.node.commandPath),
       inspectRegularFileIdentity(tooling.playwright.commandPath),
       inspectRegularFileIdentity(tooling.playwrightModule.commandPath),
@@ -2669,11 +2903,17 @@ async function commandIdentityMatches(expected) {
   try {
     return sameToolIdentity(
       expected,
-      await inspectOpenCodeCliIdentity(expected.commandPath),
+      await inspectBoundOpenCodeCliIdentity(expected),
     );
   } catch {
     return false;
   }
+}
+
+function inspectBoundOpenCodeCliIdentity(expected) {
+  return expected?.verificationMode === "stable-native"
+    ? inspectStableNativeOpenCodeIdentity(expected.commandPath)
+    : inspectOpenCodeCliIdentity(expected.commandPath);
 }
 
 function sameToolIdentity(expected, observed) {
@@ -2814,7 +3054,7 @@ async function readShippedOpenCodeAssets(workspaceRoot) {
     || template.autoupdate !== false
     || template.share !== "disabled"
     || template.snapshot !== false
-    || template.model !== "{env:OPENCODE_MODEL}"
+    || Object.hasOwn(template, "model")
     || template.tools?.["*"] !== false
     || template.tools?.task !== true
     || !isPlainObject(template.mcp?.["playwright-test"])
@@ -2927,7 +3167,8 @@ async function createStage({
   assets,
   datasetFixture = null,
   env,
-  model,
+  inheritOpenCodeUserEnvironment = false,
+  model = null,
   stagingRoot,
   target,
   tooling,
@@ -3022,33 +3263,38 @@ async function createStage({
       deterministicPlaywrightConfig(target),
       { encoding: "utf8", flag: "wx" },
     );
+    const userEnvironment = inheritOpenCodeUserEnvironment
+      ? openCodeUserEnvironment(env, runtimePaths)
+      : {
+          HOME: runtimePaths.home,
+          USERPROFILE: runtimePaths.home,
+          APPDATA: runtimePaths.appData,
+          LOCALAPPDATA: runtimePaths.localAppData,
+          XDG_CONFIG_HOME: runtimePaths.config,
+          XDG_DATA_HOME: runtimePaths.data,
+        };
     const environment = {
       ...childEnvironment(env),
-      HOME: runtimePaths.home,
-      USERPROFILE: runtimePaths.home,
-      APPDATA: runtimePaths.appData,
-      LOCALAPPDATA: runtimePaths.localAppData,
+      ...userEnvironment,
       TEMP: runtimePaths.temp,
       TMP: runtimePaths.temp,
       XDG_CACHE_HOME: runtimePaths.cache,
-      XDG_CONFIG_HOME: runtimePaths.config,
-      XDG_DATA_HOME: runtimePaths.data,
       XDG_STATE_HOME: runtimePaths.state,
       OPENCODE_CONFIG: configPath,
       OPENCODE_DB: path.join(runtimePaths.data, "opencode.db"),
-      OPENCODE_MODEL: model,
+      ...(model ? { OPENCODE_MODEL: model } : {}),
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
       OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
       OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
       OPENCODE_DISABLE_MODELS_FETCH: "1",
       OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-      ...providerAuthenticationEnvironment(env),
-      AIAUTOTEST_NODE_PATH: tooling.node.commandPath,
+      ...(inheritOpenCodeUserEnvironment ? {} : providerAuthenticationEnvironment(env)),
+      AIAUTOTEST_NODE_PATH: openCodeConfigPath(tooling.node.commandPath),
       AIAUTOTEST_MCP_COMMAND_SHA256: tooling.playwright.sha256,
-      AIAUTOTEST_MCP_LAUNCHER_PATH: launcherPath,
+      AIAUTOTEST_MCP_LAUNCHER_PATH: openCodeConfigPath(launcherPath),
       AIAUTOTEST_MCP_OUTPUT_DIR: mcpOutputDirectory,
-      AIAUTOTEST_PLAYWRIGHT_CLI_PATH: tooling.playwright.commandPath,
+      AIAUTOTEST_PLAYWRIGHT_CLI_PATH: openCodeConfigPath(tooling.playwright.commandPath),
       NODE_PATH: tooling.nodeModulesRoot,
       [TARGET_BASE_URL_ENV]: target.baseUrl,
       ...target.transportEnvironment,
@@ -3086,6 +3332,29 @@ async function createStage({
     if (Number.isInteger(error?.status) || error?.blockerCode) throw error;
     throw runtimeError(503, "GENERATION_STAGING_CREATE_FAILED", "The governed OpenCode stage could not be materialized.");
   }
+}
+
+function openCodeUserEnvironment(env, runtimePaths) {
+  const home = String(env.HOME || env.USERPROFILE || "").trim();
+  const userProfile = String(env.USERPROFILE || env.HOME || "").trim();
+  const selected = {
+    ...(home ? { HOME: home } : {}),
+    ...(userProfile ? { USERPROFILE: userProfile } : {}),
+  };
+  for (const key of ["APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) {
+    const value = String(env[key] || "").trim();
+    if (value) selected[key] = value;
+  }
+  if (!selected.HOME && !selected.USERPROFILE) {
+    selected.HOME = runtimePaths.home;
+    selected.USERPROFILE = runtimePaths.home;
+  }
+  return selected;
+}
+
+function openCodeConfigPath(value) {
+  const source = String(value || "");
+  return process.platform === "win32" ? source.replaceAll("\\", "/") : source;
 }
 
 function deterministicPlaywrightConfig(target) {
@@ -3406,6 +3675,243 @@ function providerAuthenticationSensitiveValues(value) {
   };
   visit(parsed);
   return [...values];
+}
+
+async function runSimpleDoctor({
+  assets,
+  env,
+  inheritOpenCodeUserEnvironment,
+  profile,
+  runProcess,
+  stagingRoot,
+  supported,
+  target,
+  tooling,
+}) {
+  const verifiedCapabilities = new Set();
+  const stage = await createStage({
+    assets,
+    env,
+    inheritOpenCodeUserEnvironment,
+    stagingRoot,
+    target,
+    tooling,
+    prefix: "doctor-",
+  });
+  const stageRunProcess = createStageProcessRunner({ runProcess, stage, tooling });
+  const sessions = {
+    parent: null,
+    children: [],
+    runStarted: false,
+    title: createSessionTitle(),
+  };
+  const preflightPrompt = [
+    "Return exactly one compact JSON object and no prose.",
+    "Do not invoke any tool or subagent.",
+    canonicalJson({
+      schemaVersion: "intranet-opencode-auth-preflight.v1",
+      nonce: PREFLIGHT_NONCE,
+      outputProtocol: supported.generationOutputProtocolVersion,
+      completionProtocol: "intranet-opencode-generation-completion.v1",
+    }),
+  ].join("\n");
+  let primaryError = null;
+  let value = null;
+  let capabilityEvidence = null;
+  try {
+    let configResult;
+    try {
+      configResult = await doctorCommand({
+        blockerCode: "GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID",
+        runProcess: stageRunProcess,
+        options: processOptions({
+          command: tooling.cli.commandPath,
+          args: ["--pure", "debug", "config"],
+          stage,
+          maxStdoutBytes: 4 * 1024 * 1024,
+        }),
+      });
+    } catch (error) {
+      throw capabilityUnsupported([
+        error?.argumentContractFailure
+          ? "cli.required-command-arguments"
+          : "cli.debug-config-json",
+      ]);
+    }
+    const configEvidence = verifyEffectiveConfig({
+      assets,
+      environment: stage.environment,
+      stdout: configResult.stdout,
+    });
+    verifiedCapabilities.add("cli.direct-spawn");
+    verifiedCapabilities.add("cli.debug-config-json");
+    verifiedCapabilities.add("config.pure-isolation");
+    verifiedCapabilities.add("config.permission-agent-options");
+
+    sessions.runStarted = true;
+    const preflightResult = await doctorCommand({
+      blockerCode: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      runProcess: stageRunProcess,
+      options: processOptions({
+        command: tooling.cli.commandPath,
+        args: [
+          "--pure",
+          "run",
+          "--agent",
+          ORCHESTRATOR,
+          "--format",
+          "json",
+          "--title",
+          sessions.title,
+          "--dir",
+          stage.directory,
+        ],
+        stage,
+        stdin: preflightPrompt,
+        maxStdinBytes: PREFLIGHT_STDIN_LIMIT,
+        maxStdoutBytes: 1024 * 1024,
+        timeoutMs: 120_000,
+      }),
+    });
+    const preflightEvidence = verifyPreflightEvents({
+      stdout: preflightResult.stdout,
+      sessions,
+      generationOutputProtocolVersion: supported.generationOutputProtocolVersion,
+    });
+    verifiedCapabilities.add("events.generation-jsonl");
+    verifiedCapabilities.add("generation.completion-v1");
+    const exportResult = await doctorCommand({
+      blockerCode: "GENERATION_OPENCODE_EXPORT_FAILED",
+      runProcess: stageRunProcess,
+      options: processOptions({
+        command: tooling.cli.commandPath,
+        args: ["--pure", "export", sessions.parent],
+        stage,
+        maxStdoutBytes: 8 * 1024 * 1024,
+        timeoutMs: 60_000,
+      }),
+    });
+    const selectedModel = verifySimpleCapabilityExport({
+      exported: decodeCapabilityExportJson(exportResult.stdout),
+      sessionId: sessions.parent,
+    });
+    verifiedCapabilities.add("cli.export-session-json");
+    verifiedCapabilities.add("transcript.export-envelope");
+    verifiedCapabilities.add("cli.required-command-arguments");
+    capabilityEvidence = {
+      config: configEvidence,
+      invocation: "local-default-model",
+      preflight: preflightEvidence,
+      selectedModelDigest: rawDigest(selectedModel.model),
+      transcriptEnvelopeDigest: selectedModel.envelopeDigest,
+    };
+    value = {
+      provider: selectedModel.provider,
+      model: selectedModel.model,
+      nodeVersion: process.versions.node,
+      playwrightVersion: supported.playwrightVersion,
+      verifiedCapabilities: OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
+        verifiedCapabilities.has(id)
+      )),
+      capabilityEvidenceDigest: digest(capabilityEvidence),
+      evidenceDigest: digest({
+        ...capabilityEvidence,
+        profileDigest: profile.generationProfile.digest,
+      }),
+    };
+  } catch (error) {
+    collectSessionIdsBestEffort(error?.eventStdout, sessions);
+    if (error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED") {
+      error.verifiedCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
+        verifiedCapabilities.has(id) && !error.missingCapabilities.includes(id)
+      ));
+    }
+    primaryError = error;
+  } finally {
+    const cleanupError = await cleanupRun({
+      command: tooling.cli.commandPath,
+      environment: stage.environment,
+      expectedCommandIdentity: tooling.cli,
+      runProcess: stageRunProcess,
+      sessions,
+      stage,
+    });
+    if (cleanupError) primaryError = cleanupError;
+    else if (value) {
+      verifiedCapabilities.add("cli.session-list-json");
+      verifiedCapabilities.add("cli.session-delete");
+      value.verifiedCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
+        verifiedCapabilities.has(id)
+      ));
+      const completedEvidence = {
+        ...capabilityEvidence,
+        cleanup: {
+          sessionDelete: "passed",
+          sessionList: "passed",
+        },
+      };
+      value.capabilityEvidenceDigest = digest(completedEvidence);
+      value.evidenceDigest = digest({
+        ...completedEvidence,
+        profileDigest: profile.generationProfile.digest,
+      });
+    }
+  }
+  if (primaryError) throw primaryError;
+  const missingCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
+    !verifiedCapabilities.has(id)
+  ));
+  if (missingCapabilities.length > 0) {
+    throw capabilityUnsupported(missingCapabilities, {
+      verifiedCapabilities: [...verifiedCapabilities],
+    });
+  }
+  return value;
+}
+
+function verifySimpleCapabilityExport({ exported, sessionId }) {
+  const assistantMessages = Array.isArray(exported?.messages)
+    ? exported.messages.filter((message) => message?.info?.role === "assistant")
+    : [];
+  if (
+    !hasExactKeys(exported, ["info", "messages"])
+    || !isPlainObject(exported.info)
+    || exported.info.id !== sessionId
+    || (exported.info.parentID !== undefined && exported.info.parentID !== null)
+    || !Array.isArray(exported.messages)
+    || exported.messages.length === 0
+    || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
+    || assistantMessages.length === 0
+  ) throw blocker("GENERATION_OPENCODE_EXPORT_INVALID");
+  const identities = assistantMessages.map((message) => {
+    const provider = String(message?.info?.providerID || "");
+    const modelId = String(message?.info?.modelID || "");
+    if (
+      !isPlainObject(message.info)
+      || message.info.sessionID !== sessionId
+      || message.info.agent !== ORCHESTRATOR
+      || !SAFE_IDENTIFIER_PATTERN.test(provider)
+      || !/^[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127}(?:\/[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127})*$/.test(modelId)
+      || !Array.isArray(message.parts)
+      || message.parts.some((part) => part?.type === "tool")
+    ) throw blocker("GENERATION_OPENCODE_EXPORT_INVALID");
+    return { provider, modelId };
+  });
+  if (new Set(identities.map(({ provider, modelId }) => `${provider}/${modelId}`)).size !== 1) {
+    throw blocker("GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED");
+  }
+  const [{ provider, modelId }] = identities;
+  const model = `${provider}/${modelId}`;
+  return {
+    provider,
+    model,
+    envelopeDigest: digest(assistantMessages.map((message) => ({
+      agent: message.info.agent,
+      providerID: message.info.providerID,
+      modelID: message.info.modelID,
+      partTypes: message.parts.map((part) => String(part?.type || "")),
+    }))),
+  };
 }
 
 async function runDoctor({
@@ -3799,7 +4305,7 @@ function isCliArgumentContractFailure(stderr) {
   return /(?:unknown|unrecognized|unsupported|invalid)\s+(?:option|argument|command)|unexpected\s+argument|not\s+a\s+valid\s+(?:option|command)/i.test(value);
 }
 
-function verifyEffectiveConfig({ assets, environment, model, stdout }) {
+function verifyEffectiveConfig({ assets, environment, model: _model, stdout }) {
   let value;
   try {
     value = JSON.parse(String(stdout || "").trim());
@@ -3827,8 +4333,7 @@ function verifyEffectiveConfig({ assets, environment, model, stdout }) {
     ))
   ) throw capabilityUnsupported(["config.permission-agent-options"]);
   if (
-    value.model !== model
-    || value.default_agent !== ORCHESTRATOR
+    value.default_agent !== ORCHESTRATOR
     || value.autoupdate !== false
     || value.share !== "disabled"
     || value.snapshot !== false
@@ -4021,7 +4526,7 @@ function verifyCapabilityExportEnvelope({ exported, openCodeVersion, profile, se
     || !isPlainObject(exported.info)
     || exported.info.id !== sessionId
     || (exported.info.parentID !== undefined && exported.info.parentID !== null)
-    || exported.info.version !== openCodeVersion
+    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
     || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
@@ -4928,7 +5433,7 @@ function verifyExportedParentSession({
     || !isPlainObject(exported.info)
     || exported.info.id !== parentSessionId
     || (exported.info.parentID !== undefined && exported.info.parentID !== null)
-    || exported.info.version !== openCodeVersion
+    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
     || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
@@ -4981,7 +5486,7 @@ function verifyExportedRoleSession({
     || !isPlainObject(exported.info)
     || exported.info.id !== roleRef.sessionId
     || exported.info.parentID !== parentSessionId
-    || exported.info.version !== openCodeVersion
+    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
     || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
@@ -5398,7 +5903,7 @@ function parseRootSessionList(stdout) {
 }
 
 function createSessionTitle() {
-  return `mvp1-${randomBytes(24).toString("hex")}`;
+  return `aiautotest-${randomBytes(24).toString("hex")}`;
 }
 
 function confirmsSessionDeletion(stdout, sessionId) {
@@ -5666,9 +6171,11 @@ async function readRegularFile(filePath, { blockerCode, maxBytes, requirePathIde
   }
 }
 
-function validIdentityLinkCount(info, hardLinkPeerPath) {
+function validIdentityLinkCount(info, hardLinkPeerPath, allowMultipleHardLinks = false) {
   return Number.isSafeInteger(info.nlink)
-    && (hardLinkPeerPath === null ? info.nlink === 1 : info.nlink === 2);
+    && (allowMultipleHardLinks
+      ? info.nlink >= 1
+      : hardLinkPeerPath === null ? info.nlink === 1 : info.nlink === 2);
 }
 
 async function inspectExactHardLinkPair(filePath, peerPath) {
@@ -5798,6 +6305,16 @@ function captureEnvironment(env) {
   const entries = Object.entries(env)
     .filter(([key, value]) => typeof key === "string" && typeof value === "string")
     .sort(([left], [right]) => left.localeCompare(right, "en"));
+  return Object.freeze(Object.fromEntries(entries));
+}
+
+function captureSimpleEnvironment(env) {
+  const entries = [];
+  for (const key of Object.keys(env).sort((left, right) => left.localeCompare(right, "en"))) {
+    if (!SIMPLE_RUNTIME_ENV_KEYS.has(key.toUpperCase())) continue;
+    const value = env[key];
+    if (typeof value === "string") entries.push([key, value]);
+  }
   return Object.freeze(Object.fromEntries(entries));
 }
 
@@ -5969,8 +6486,6 @@ function diagnosisForLease({ diagnosis, doctorLease, now }) {
 
 function publicCombination(value) {
   return {
-    openCodeVersion: String(value.openCodeVersion || ""),
-    openCodeVersionPolicy: String(value.openCodeVersionPolicy || ""),
     openCodeCapabilityContractId: String(value.openCodeCapabilityContractId || ""),
     openCodeCapabilityContractDigest: String(value.openCodeCapabilityContractDigest || ""),
     nodeVersion: String(value.nodeVersion || ""),
@@ -5997,8 +6512,8 @@ function openCodeCompatibility({
   const missing = new Set(missingCapabilities || []);
   return {
     status,
-    observedVersion: observedVersion === null ? null : String(observedVersion || ""),
-    verifiedReferenceVersion: String(supported.openCodeVersion || ""),
+    toolAvailable: true,
+    toolStatus: "available",
     executablePath: String(tooling.cli.commandPath || ""),
     contractId: OPENCODE_CAPABILITY_CONTRACT_ID,
     contractDigest: OPENCODE_CAPABILITY_CONTRACT_DIGEST,
@@ -6021,8 +6536,8 @@ function unverifiedOpenCodeCompatibility(env) {
   ) ? configured : "";
   return {
     status: "revalidation-required",
-    observedVersion: null,
-    verifiedReferenceVersion: "",
+    toolAvailable: false,
+    toolStatus: "unavailable",
     executablePath,
     contractId: OPENCODE_CAPABILITY_CONTRACT_ID,
     contractDigest: OPENCODE_CAPABILITY_CONTRACT_DIGEST,

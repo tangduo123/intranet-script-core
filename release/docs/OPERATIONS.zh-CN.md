@@ -1,65 +1,45 @@
 # 日常运维
 
-所有命令均使用 Windows PowerShell 5.1、`-NoProfile -NonInteractive`，并通过
-`release/AIAutoTest.ps1` 调用。不要直接启动 bundled Node 或产品入口。
+首次使用只需 `install → setup → start`。以下命令用于已经安装后的日常维护，均通过解包
+目录中的 `release/AIAutoTest.ps1` 调用。
 
-## 每次启动前
+## 启动与停止
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
+```
+
+服务只监听本机 loopback。默认页面为 `http://127.0.0.1:4318/intranet`。不要将它代理、
+转发或绑定为共享服务。
+
+## 校验与诊断
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" verify -InstallRoot "<INSTALL_ROOT>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" doctor -InstallRoot "<INSTALL_ROOT>" -Scope Platform
 ```
 
-`verify` 逐文件验证 current release、payload manifest 与 current pointer 绑定。
-`doctor -Scope Platform` 继续验证配置 receipt 与 model-off readiness。任一命令非零时
-不得启动。
+`verify` 检查安装内容与当前指针；`doctor` 检查本机服务能否启动。两者都不会调用
+OpenCode、模型或被测系统。生成问题优先按页面“设置”中的短提示处理：
 
-## 启动
+- 未找到 OpenCode：修复 `PATH` 并重启服务；
+- 未登录：由用户运行 `opencode auth login`，再运行 `opencode auth list`；
+- URL 无效：在页面修改被测系统 URL；
+- 用例或生成错误：草稿会保留，修复后再次点击生成。
 
-```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
-```
+不得读取或打印 `auth.json` 来诊断登录。不要把内部配置、用户用例或生成脚本粘贴到公开
+日志。
 
-服务只绑定固定 loopback host，并使用受审配置的 `control.port`。成功结果至少绑定
-`RELEASE_DIGEST`、`PID` 与 `PORT`。重复启动只有在 release、instance、PID、端口和
-健康身份全部一致时才可返回 no-op；端口被其它进程占用或身份不一致必须失败关闭。
-如自动化显式传入 `-Port`，它只作为一致性断言，必须与已绑定 `control.port` 精确相同，
-不能覆盖配置。
+## 命令结果
 
-启动成功后只在本机浏览器打开 `http://127.0.0.1:<PORT>/intranet`；默认模板端口为
-`4318`。不要把服务绑定、代理或转发到共享接口。任务、候选生成、人工批准、确定性执行
-与结果查看的首次操作顺序见 [用户操作指南](USER-GUIDE.zh-CN.md)。
+自动化必须同时检查退出码和 stdout 首行：
 
-健康 route 固定为 `/api/server/health`。健康响应必须精确返回 schema、release id、
-release digest、instance id、PID 和 stopping 状态；只看到 HTTP 成功或端口监听不能
-代替身份校验。
+- `0` 且 `INTRANET_LIFECYCLE=PASS|NOOP`：成功；
+- 非零或 `INTRANET_LIFECYCLE=FAIL`：失败；
+- `doctor` 的 `READY=false`：尚未就绪，不得包装为成功。
 
-## 停止
+## 备份和升级
 
-```powershell
-powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
-```
-
-`stop` 只向 state/health 同时证明属于当前安装的进程发送受控停止请求。没有运行实例时
-返回已验证 no-op；无法证明身份时退出 `14`，不得终止未知 PID。停止成功后才允许
-backup、restore、rollback 或 configure。
-
-## 可脚本解析的输出
-
-stdout 只使用 UTF-8 `KEY=VALUE` 行：
-
-- `INTRANET_LIFECYCLE=PASS|NOOP|FAIL`；
-- `COMMAND=<command>`；
-- 成功时的内容身份和 command-specific receipt 字段；
-- 失败时的稳定 `CODE=<failure-code>`，doctor 另含 `READY=true|false`。
-
-自动化必须同时检查进程退出码和首行状态。不要仅搜索 `PASS` 子串，不要忽略
-`READY=false`，也不要把 timeout、skipped 或非零退出包装成成功。
-
-## 日常边界
-
-- 已批准脚本的确定性执行不需要 OpenCode、模型或 MCP；
-- 平台 lifecycle 不读取 OpenCode 全局认证；
-- 不要在运行时修改 release tree、current pointer、configuration receipt 或 backup；
-- 不要将单用户 loopback 服务暴露到共享接口；
-- 不要因本地健康检查通过而声称其它环境或外部系统已验收。
+备份、恢复、回滚或升级前先运行 `stop`。完整命令和不可变边界见
+[备份、恢复与回滚](RECOVERY.zh-CN.md)以及[安装与升级](INSTALLATION.zh-CN.md)。

@@ -51,6 +51,38 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 
 程序回滚只切换已验证 release pointer，不隐式回滚 instance 数据。若数据/配置也需回退，
 先保存当前 backup，再使用明确的 `BackupPath` 执行 restore；两个动作保留各自 receipt。
+不得把裸 `rollback` 当成可启动恢复，因为当前 instance 的配置 schema 或 receipt 可能只
+绑定回滚前的 release digest。
+
+## 升级后的回滚恢复
+
+升级前强制备份所返回的 `BACKUP_ID`、`BACKUP_PATH`、`BACKUP_RECEIPT_PATH`，以及当时
+`verify` 返回的 `RELEASE_DIGEST`，必须作为一组恢复证据保留。`BACKUP_ID` 是内容摘要；
+恢复验证完成前不得移动、重命名或删除 `BACKUP_PATH`。
+
+必须先使用新 payload 解包目录中的 dispatcher 运行 `stop`；服务本来已停止时，受验证的
+no-op 也可继续。`rollback` 只切换已验证的 release pointer，不构成可启动恢复。升级后的
+`setup` 可能已经写入新配置 schema 与绑定新 release digest 的 receipt，因此 pointer
+成功回旧版本后不要运行 `setup` 或 `start`。继续使用同一个 dispatcher，严格执行
+`stop → rollback → restore → verify → doctor → start`：
+
+```powershell
+$RecoveryDispatcher = "<NEW_PAYLOAD_ROOT>\release\AIAutoTest.ps1"
+$InstallRoot = "<INSTALL_ROOT>"
+$PreviousReleaseDigest = "<升级前保存的 RELEASE_DIGEST>"
+$PreUpgradeBackupPath = "<升级前保存的 BACKUP_PATH>"
+
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher stop -InstallRoot $InstallRoot
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher rollback -InstallRoot $InstallRoot -ReleaseId $PreviousReleaseDigest
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher restore -InstallRoot $InstallRoot -BackupPath $PreUpgradeBackupPath
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher verify -InstallRoot $InstallRoot
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher doctor -InstallRoot $InstallRoot -Scope Platform
+powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher start -InstallRoot $InstallRoot
+```
+
+`restore` 必须返回与升级前保存值相同的 `BACKUP_ID` 和 `BACKUP_PATH`；同时保留
+`ROLLBACK_RECEIPT_PATH` 与 `RESTORE_RECEIPT_PATH`。任一命令失败就停止，不执行后续
+命令。产品不会执行自动回滚，也不承诺仅靠 pointer 切换即可启动。
 
 ## 禁止的手工恢复
 

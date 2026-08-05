@@ -29,7 +29,8 @@ if (args.length === 1 && args[0] === "--version") {
 }
 
 if (matches("--pure", "debug", "config")) {
-  const config = JSON.parse(await readFile(process.env.OPENCODE_CONFIG, "utf8"));
+  const source = await readFile(process.env.OPENCODE_CONFIG, "utf8");
+  const config = JSON.parse(resolveEnvironmentSource(source));
   process.stdout.write(`${JSON.stringify(normalizeOpenCodePermissionConfig(resolveEnvironment(config)))}\n`);
   process.exit(0);
 }
@@ -45,13 +46,13 @@ if (matches("--pure", "mcp", "list")) {
 }
 
 if (
-  args.length === 12
+  [10, 12].includes(args.length)
   && args[0] === "--pure"
   && args[1] === "run"
   && option("--agent") === "intranet-script-core-orchestrator"
   && option("--format") === "json"
-  && option("--model")
-  && /^mvp1-[a-f0-9]{48}$/.test(option("--title"))
+  && (!args.includes("--model") || option("--model"))
+  && /^aiautotest-[a-f0-9]{48}$/.test(option("--title"))
   && option("--dir")
 ) {
   const stdin = readFileSync(0, "utf8");
@@ -148,6 +149,12 @@ function resolveEnvironment(value) {
   }
   const match = typeof value === "string" && value.match(/^\{env:([A-Z][A-Z0-9_]*)\}$/);
   return match ? String(process.env[match[1]] || "") : value;
+}
+
+function resolveEnvironmentSource(source) {
+  return String(source).replace(/\{env:([A-Z][A-Z0-9_]*)\}/g, (_, name) => (
+    String(process.env[name] || "")
+  ));
 }
 
 function normalizeOpenCodePermissionConfig(value) {

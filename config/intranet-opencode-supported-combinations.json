@@ -3,8 +3,6 @@
   "combinations": [
     {
       "id": "opencode-capability-v1-node-24.14.1-playwright-1.61.0-target-independent-pgh",
-      "openCodeVersion": "1.18.9",
-      "openCodeVersionPolicy": "diagnostic-provenance-only",
       "openCodeCapabilityContractId": "intranet-opencode-capability-contract.v1",
       "openCodeCapabilityContractDigest": "99fea62ab91ef81e8618255c831aa782d3752f851fbec527043c63c4f3771e6a",
       "nodeVersion": "24.14.1",
@@ -18,8 +16,8 @@
       "agentToolContractDigest": "da5d173356eb88e8e616be81fae2d9d8dbcc5850be944e2d2260b02cf1683ca7",
       "dataLoaderDigest": "51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831",
       "mcpLauncherDigest": "72cf5782f807ba61119409c0cfa700f751e49a4ff802bb9a8246f4276795a3de",
-      "promptPolicyVersion": "mvp1-target-independent-official-v3",
-      "configDigest": "022574ab55cc816a798d0fa2204cb13930f1e34e23fc65f185acbf300356d8ed",
+      "promptPolicyVersion": "target-independent-official-v4",
+      "configDigest": "bd8714028a5b552984869b9cc4ea8b18c179520d925ecb0883eb2485b09022af",
       "promptSetDigest": "35e120ae204d58fe9a89dfbaa85dd55557e4e1005d90d98acae27159cda6948e",
       "roleContractDigest": "64a41b49c83aedb289ee64d5699e1ab35f8f3a094b7f3d5dee990f90e8aa0352"
     }

@@ -1,34 +1,34 @@
 # Product repository operating rules
 
-This repository is the sole production-maintenance source for
-`intranet-script-core` after rc.4.
+This repository is the production-maintenance source for `intranet-script-core`.
 
 ## Product boundary
 
-- Preserve the MVP1 positioning: an external OpenCode host admitted by the
-  shipped capability contract, with 1.18.9 retained only as verified reference
-  provenance; core is limited to automation script generation and its
-  deterministic lifecycle.
-- Keep the exact Playwright 1.61.0 Planner → Generator → Healer asset and tool
-  contract unless a separately reviewed dependency update changes it.
-- Do not add unrelated platform capabilities, external service integrations,
-  host binaries, authentication state, user data, generated reports, or target
-  environment values.
-- Treat the two fixed upstream Playwright files and eight text occurrences
-  documented by the vendor-exception manifest and NOTICE as the complete
-  exception boundary.
+- Keep the primary journey simple: a user enters a test case, OpenCode drives
+  Playwright, and the product returns a reviewable automation script.
+- Installation and setup must be target-independent. The SUT URL is editable
+  later in the local UI and must never be required to install or start.
+- Keep operational and diagnostic internals out of the normal UI. Users should
+  see actions and actionable recovery text, not schemas, internal identifiers,
+  dependency versions, or protocol details.
+- OpenCode is an external prerequisite discovered from `PATH`. Do not bundle,
+  install, upgrade, pin, or reject it by version alone.
+- Never read, copy, persist, log, or print OpenCode authentication files.
+  Direct a human to `opencode auth login` and `opencode auth list` when needed.
+- Keep the reviewed Playwright Planner → Generator → Healer assets unless a
+  separately reviewed dependency change updates them.
+- Do not add unrelated integrations, issue management, reports, shared hosting,
+  or target-specific product data.
 
 ## Development and release
 
-- Use behavior-focused Node integration tests and strict red-green-refactor.
-- Keep the repository product-only, with the root/tree allowlist enforced by
-  `scripts/intranet-publication-repository-guard.mjs`.
-- Keep the positioning contract enforced by
-  `scripts/intranet-product-positioning-guard.mjs`.
-- Build release assets only from a clean, tagged commit with an external
-  source allowlist bound to that exact commit and `allowedChangedPaths=[]`.
-- Publish only an explicitly named branch and tag; never push every local tag.
-- Do not commit secrets or runtime state. Do not invoke a real model, external
-  target, OS canary, or deployment while running the local regression suite.
+- Use behavior-focused Node integration tests and red-green-refactor.
+- Preserve user changes and keep the repository product-only.
+- Run targeted tests while iterating and the full gate for a material change.
+- Build release assets only from a clean tagged commit using the repository's
+  release builder and exact source allowlist.
+- Publish only the explicitly requested branch and tag; never push all tags.
+- Do not commit secrets or runtime state. Tests must not invoke a real model or
+  an external SUT.
 
-Use UTF-8 when reading or writing Markdown and JSON from PowerShell.
+Use explicit UTF-8 when PowerShell reads or writes Markdown and JSON.

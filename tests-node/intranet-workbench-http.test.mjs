@@ -177,10 +177,10 @@ test("HTTP Generation readiness returns actionable compatibility without profile
   assert.equal(response.status, 200);
   assert.deepEqual(response.body.compatibility, {
     status: "unsupported",
-    observedVersion: "1.19.4",
+    toolAvailable: false,
+    toolStatus: "unavailable",
     executablePath,
     contractId: "intranet-opencode-capability-contract.v1",
-    verifiedReferenceVersion: "1.18.9",
     contractDigest: "d".repeat(64),
     verifiedCapabilities: ["cli.direct-spawn"],
     deferredCapabilities: ["generation.role-output-v2"],
