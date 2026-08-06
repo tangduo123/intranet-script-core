@@ -179,12 +179,13 @@
           <section class="settings-section" aria-labelledby="toolStatusTitle">
             <div class="setting-copy">
               <h3 id="toolStatusTitle">本地生成工具</h3>
-              <p>只有点击“检查”或“生成脚本”时才会运行检查。</p>
+              <p>刷新只读取本地状态；完整生成检查会在点击“生成脚本”时运行。</p>
             </div>
             <div id="toolStatus" class="tool-status" data-status="unchecked" role="status">
               <span aria-hidden="true"></span><strong>尚未检查</strong>
             </div>
-            <button id="checkTool" class="secondary-button" type="button">检查生成工具</button>
+            <p id="toolStatusDetail" class="tool-status-detail">尚未读取本地状态；点击生成脚本时会自动完成检查。</p>
+            <button id="checkTool" class="secondary-button" type="button">刷新本地状态</button>
           </section>
           <section class="settings-section" aria-labelledby="defaultUrlTitle">
             <div class="setting-copy">
@@ -201,9 +202,9 @@
           <section class="settings-section diagnostics-section" aria-labelledby="diagnosticsTitle">
             <div class="setting-copy">
               <h3 id="diagnosticsTitle">问题排查</h3>
-              <p>需要求助时复制诊断信息，不会包含用例内容。</p>
+              <p>需要求助时复制安全诊断摘要，不会包含用例、凭据或本机路径。</p>
             </div>
-            <button id="copyDiagnostics" class="text-button" type="button">复制诊断信息</button>
+            <button id="copyDiagnostics" class="text-button" type="button">复制诊断摘要</button>
           </section>
         </div>
         <footer>

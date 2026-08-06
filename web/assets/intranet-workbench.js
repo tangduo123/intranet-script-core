@@ -3,6 +3,27 @@ const DEFAULT_URL_STORAGE_KEY = "aiautotest.intranet.default-url";
 const PROJECT_STORAGE_KEY = "aiautotest.intranet.project";
 const DEFAULT_PROJECT_ID = "project-local";
 const ACTOR_ID = "local-operator";
+const CLIENT_TOOL_CHECK_FAILED = "client-tool-check-failed";
+const TOOL_MISSING_BLOCKERS = new Set([
+  "GENERATION_OPENCODE_CLI_IDENTITY_INVALID",
+  "GENERATION_OPENCODE_CLI_UNAVAILABLE",
+  "GENERATION_TOOL_IDENTITY_CHANGED",
+]);
+const AUTH_MODEL_BLOCKERS = new Set([
+  "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+  "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+]);
+const RECHECK_BLOCKERS = new Set([
+  "GENERATION_DOCTOR_NOT_RUN",
+  "GENERATION_DOCTOR_RECEIPT_EXPIRED",
+  "GENERATION_TARGET_BINDING_CHANGED",
+]);
+const INCOMPATIBLE_RECOVERY_ACTIONS = new Set([
+  "provide-generation-profile",
+  "select-compatible-opencode",
+  "select-generation-project",
+  "verify-generation-profile",
+]);
 
 const state = {
   projectId: readProjectId(),
@@ -32,6 +53,7 @@ const elements = {
   dismissGenerationError: document.querySelector("#dismissGenerationError"),
   generationRecoverySettings: document.querySelector("#generationRecoverySettings"),
   toolStatus: document.querySelector("#toolStatus"),
+  toolStatusDetail: document.querySelector("#toolStatusDetail"),
   checkTool: document.querySelector("#checkTool"),
   caseName: document.querySelector("#caseName"),
   caseDescription: document.querySelector("#caseDescription"),
@@ -192,20 +214,24 @@ async function generateScript(event) {
     const baseUrl = elements.targetUrl.value.trim();
     const report = await prepareTool(baseUrl);
     state.toolReport = report;
+    renderToolReport(report);
     if (!report?.ready) throw Object.assign(new Error("tool not ready"), { code: "UI_TOOL_NOT_READY" });
-    setToolStatus("ready", "可以生成脚本");
     elements.generateButton.querySelector("span").textContent = "正在生成脚本…";
     userDataCreated = true;
     const script = await createScriptFromForm(testData);
     presentScript(script);
     rememberSuccessfulUrl(baseUrl);
   } catch (error) {
-    const toolProblem = !userDataCreated || error?.code === "UI_TOOL_NOT_READY"
-      || String(error?.code || "").startsWith("GENERATION_");
-    setToolStatus("blocked", toolProblem ? "需要处理" : "检查失败");
-    showGenerationError(toolProblem
-      ? "生成工具还没准备好。请打开设置完成检查后重试。"
-      : "脚本生成失败。请检查用例内容后重试；如果问题持续，请打开设置查看状态。");
+    if (error?.code === "UI_TOOL_NOT_READY") {
+      const presentation = renderToolReport(state.toolReport);
+      showGenerationError(`${presentation.label}。${presentation.detail}`);
+    } else if (!userDataCreated) {
+      state.toolReport = toolCheckFailedReport(state.toolReport);
+      renderToolReport(state.toolReport);
+      showGenerationError("生成工具检查未完成。请稍后重试；若持续失败，请打开设置复制诊断摘要。");
+    } else {
+      showGenerationError("脚本生成失败。请检查用例内容后重试；如果问题持续，请打开设置查看状态。");
+    }
   } finally {
     state.generating = false;
     elements.generateButton.disabled = false;
@@ -517,11 +543,10 @@ async function checkTool() {
   setToolStatus("checking", "正在检查");
   try {
     state.toolReport = await loadToolReport();
-    const toolAvailable = state.toolReport?.toolAvailable === true
-      || state.toolReport?.toolStatus === "available";
-    setToolStatus(toolAvailable ? "ready" : "blocked", toolAvailable ? "已找到 OpenCode" : "需要处理");
+    renderToolReport(state.toolReport);
   } catch {
-    setToolStatus("blocked", "检查失败");
+    state.toolReport = toolCheckFailedReport(state.toolReport);
+    renderToolReport(state.toolReport);
   } finally {
     elements.checkTool.disabled = false;
   }
@@ -529,13 +554,16 @@ async function checkTool() {
 
 async function copyDiagnostics() {
   const target = state.toolReport?.targetConfiguration;
+  const presentation = readinessPresentation(state.toolReport);
   const diagnostics = {
     checkedAt: new Date().toISOString(),
-    ready: Boolean(state.toolReport?.ready),
-    blockers: Array.isArray(state.toolReport?.blockers) ? state.toolReport.blockers : [],
+    status: presentation.label,
+    ready: state.toolReport?.ready === true,
+    localToolFound: toolAvailability(state.toolReport),
     targetConfigured: target?.configured !== false && Boolean(target?.baseUrl || elements.targetUrl.value.trim()),
+    nextStep: presentation.detail,
   };
-  await copyText(JSON.stringify(diagnostics, null, 2), "诊断信息已复制");
+  await copyText(JSON.stringify(diagnostics, null, 2), "诊断摘要已复制");
 }
 
 async function copyText(value, successMessage) {
@@ -556,11 +584,115 @@ async function copyText(value, successMessage) {
   showToast(successMessage);
 }
 
-function setToolStatus(status, label) {
+function setToolStatus(status, label, detail = "") {
   if (!elements.toolStatus) return;
   elements.toolStatus.dataset.status = status;
   const text = elements.toolStatus.querySelector("strong");
   if (text) text.textContent = label;
+  if (elements.toolStatusDetail) elements.toolStatusDetail.textContent = detail;
+}
+
+function renderToolReport(report) {
+  const presentation = readinessPresentation(report);
+  setToolStatus(presentation.status, presentation.label, presentation.detail);
+  return presentation;
+}
+
+function readinessPresentation(report) {
+  if (!report) {
+    return {
+      status: "unchecked",
+      label: "尚未读取本地状态",
+      detail: "点击“刷新本地状态”只读取本机信息；点击生成脚本时会完成生成检查。",
+    };
+  }
+  if (report?.clientStatus === CLIENT_TOOL_CHECK_FAILED) {
+    return {
+      status: "blocked",
+      label: "生成工具检查未完成",
+      detail: "请稍后重试；若持续失败，请复制诊断摘要交给产品维护者或安装方 agent。",
+    };
+  }
+  if (report?.ready === true) {
+    return {
+      status: "ready",
+      label: "可以生成脚本",
+      detail: "OpenCode 已通过本次会话的生成检查。",
+    };
+  }
+
+  const blockers = new Set(Array.isArray(report?.blockers) ? report.blockers.filter((value) => typeof value === "string") : []);
+  const recoveryActions = new Set(
+    Array.isArray(report?.recoveryActions)
+      ? report.recoveryActions.map((action) => action?.id).filter((value) => typeof value === "string")
+      : [],
+  );
+  if ([...blockers].some((code) => TOOL_MISSING_BLOCKERS.has(code)) || !toolAvailable(report)) {
+    return {
+      status: "blocked",
+      label: "未找到可用的 OpenCode",
+      detail: "请由用户或其 agent 在产品外安装 OpenCode 或将其加入 PATH，然后重启本地服务。",
+    };
+  }
+  if ([...blockers].some((code) => AUTH_MODEL_BLOCKERS.has(code))) {
+    return {
+      status: "blocked",
+      label: "OpenCode 尚不能调用模型",
+      detail: "请由用户或其 agent 在产品外运行 opencode auth login，再运行 opencode auth list 确认登录状态；若仍失败，运行 opencode models 确认可用模型，然后重新点击生成。产品不会读取认证文件。",
+    };
+  }
+  if (
+    report?.compatibility?.status === "unsupported"
+    || (Array.isArray(report?.compatibility?.missingCapabilities) && report.compatibility.missingCapabilities.length > 0)
+    || [...recoveryActions].some((id) => INCOMPATIBLE_RECOVERY_ACTIONS.has(id))
+    || blockers.has("GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED")
+    || blockers.has("GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID")
+  ) {
+    return {
+      status: "blocked",
+      label: "当前 OpenCode 无法完成生成检查",
+      detail: "请由安装方 agent 检查产品实例配置，并确认官方 OpenCode 可从 PATH 运行；不要修改用户的 OpenCode 配置。重启服务后仍失败，请将安全诊断摘要交给产品维护者。",
+    };
+  }
+  if (
+    [...blockers].some((code) => RECHECK_BLOCKERS.has(code))
+    || recoveryActions.has("revalidate-opencode-capabilities")
+  ) {
+    return {
+      status: "attention",
+      label: "已找到 OpenCode，等待生成检查",
+      detail: "点击“生成 Playwright 脚本”时会继续检查登录、模型和脚本生成所需条件。",
+    };
+  }
+  return {
+    status: "blocked",
+    label: "OpenCode 已找到，尚不可生成",
+    detail: "本地生成条件尚未满足。请复制诊断摘要交给维护者或安装方 agent，处理后重新点击生成。",
+  };
+}
+
+function toolAvailable(report) {
+  return toolAvailability(report) === true;
+}
+
+function toolAvailability(report) {
+  if (report?.ready === true) return true;
+  if (typeof report?.toolAvailable === "boolean") return report.toolAvailable;
+  if (report?.toolStatus === "available") return true;
+  if (report?.toolStatus === "unavailable") return false;
+  return null;
+}
+
+function toolCheckFailedReport(previousReport) {
+  const availability = toolAvailability(previousReport);
+  return {
+    clientStatus: CLIENT_TOOL_CHECK_FAILED,
+    ready: false,
+    ...(availability === null ? {} : {
+      toolAvailable: availability,
+      toolStatus: availability ? "available" : "unavailable",
+    }),
+  };
 }
 
 function showGenerationError(message) {

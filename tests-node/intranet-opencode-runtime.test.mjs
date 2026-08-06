@@ -128,6 +128,71 @@ test("the default runtime uses the local OpenCode model only after the user star
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("simple runtime isolates ambient OpenCode config while preserving user authentication storage", async (t) => {
+  let hostHome;
+  let hostConfig;
+  let hostData;
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: ({ temporaryRoot }) => {
+      hostHome = path.join(temporaryRoot, "user-home");
+      hostConfig = path.join(temporaryRoot, "user-config");
+      hostData = path.join(temporaryRoot, "user-data");
+      return {
+        HOME: hostHome,
+        USERPROFILE: hostHome,
+        APPDATA: path.join(hostHome, "AppData", "Roaming"),
+        LOCALAPPDATA: path.join(hostHome, "AppData", "Local"),
+        XDG_CONFIG_HOME: hostConfig,
+        XDG_DATA_HOME: hostData,
+      };
+    },
+    mutate({ kind, options, result }) {
+      if (kind !== "debug-config" || options.env.XDG_CONFIG_HOME !== hostConfig) return result;
+      const config = JSON.parse(result.stdout);
+      config.mcp["ambient-user-mcp"] = {
+        type: "local",
+        command: ["ambient-user-command"],
+        enabled: true,
+      };
+      return outputResult(`${JSON.stringify(config)}\n`);
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
+  assert.ok(debugCall);
+  assert.equal(debugCall.options.env.HOME, hostHome);
+  assert.equal(debugCall.options.env.USERPROFILE, hostHome);
+  assert.equal(debugCall.options.env.XDG_DATA_HOME, hostData);
+  assert.notEqual(debugCall.options.env.XDG_CONFIG_HOME, hostConfig);
+  assert.equal(isStrictlyInside(debugCall.options.cwd, debugCall.options.env.XDG_CONFIG_HOME), true);
+});
+
+test("simple runtime keeps built-in OAuth providers available under pure mode", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, options, result }) {
+      if (kind !== "preflight" || options.env.OPENCODE_DISABLE_DEFAULT_PLUGINS !== "1") return result;
+      return outputResult("", { exitCode: 1, stderr: "built-in OAuth provider is disabled\n" });
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  const preflightCall = prepared.harness.calls.find(({ kind }) => kind === "preflight");
+  assert.ok(preflightCall);
+  assert.equal(preflightCall.options.args[0], "--pure");
+  assert.equal(preflightCall.options.env.OPENCODE_DISABLE_DEFAULT_PLUGINS, undefined);
+});
+
 test("simple generation pins the model observed by the first user-triggered preflight", async (t) => {
   const prepared = await prepareRuntime(t, {
     simpleRuntime: true,
@@ -1039,6 +1104,7 @@ test("profile v2 proves a value-free neutral capability and a resolvable officia
     assert.notEqual(options.env.NODE_PATH, path.join(os.tmpdir(), "ambient-node-path-must-not-pass"));
     assert.equal("INTRANET_BINDING_MAC_KEY" in options.env, false);
     assert.equal("OPENCODE_CONFIG_DIR" in options.env, false);
+    assert.equal(options.env.OPENCODE_DISABLE_DEFAULT_PLUGINS, "1");
     assert.equal(options.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
     assert.equal(options.env.OPENCODE_AUTH_CONTENT, '{"fixture-provider":{"type":"api","key":"provider-secret"}}');
     assert.equal(options.env.AIAUTOTEST_MCP_COMMAND_SHA256, rawDigest(await readFile(prepared.playwrightCliPath)));

@@ -29,7 +29,9 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 
 OpenCode 由使用方在产品之外安装并登录，产品会从 `PATH` 自动发现它。若未发现，先安装
 OpenCode 或将原生可执行文件加入 `PATH`；若未登录，只运行 `opencode auth login`，再用
-`opencode auth list` 确认状态。产品和自动化操作者都不会读取或打印 `auth.json`。
+`opencode auth list` 确认登录状态；需要确认候选模型时运行 `opencode models`。这些命令可
+由用户或其 agent 在产品之外执行。产品和自动化操作者都不会读取或打印 `auth.json`，也
+不会修改用户的 OpenCode 配置。
 
 安装、setup、start 和打开页面都不会调用 OpenCode 或模型。只有用户点击“生成
 Playwright 脚本”时，产品才会调用 OpenCode。

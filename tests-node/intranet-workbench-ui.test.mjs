@@ -80,14 +80,18 @@ test("首页可直接填写用例，工具链只在点击生成时检查，设�
 });
 
 test("点击生成才检查工具，未就绪时给出设置入口且不写入用例", async () => {
+  const unavailable = {
+    ...blockedToolReport(),
+    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+  };
   const app = await startWorkbenchApp({
     tasks: [],
     route: (request) => {
       if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
-        return { payload: blockedToolReport() };
+        return { payload: unavailable };
       }
       if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
-        return { payload: blockedToolReport() };
+        return { payload: unavailable };
       }
       return null;
     },
@@ -102,13 +106,227 @@ test("点击生成才检查工具，未就绪时给出设置入口且不写入�
     await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
 
     await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
-    await page.getByText("生成工具还没准备好。请打开设置完成检查后重试。", { exact: true }).waitFor();
+    const recoveryText = await page.locator("#generationErrorMessage").innerText();
+    assert.match(recoveryText, /未找到可用的 OpenCode/u);
+    assert.match(recoveryText, /产品外安装 OpenCode|加入 PATH/u);
     assert.equal(
       app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
       false,
     );
     await page.getByRole("button", { name: "打开设置" }).click();
     await page.getByRole("dialog", { name: "设置" }).waitFor();
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("已找到 OpenCode 但生成未就绪时不会显示绿色检查成功或引导重复检查", async () => {
+  const unavailable = {
+    ...blockedToolReport(),
+    toolAvailable: true,
+    toolStatus: "available",
+    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: unavailable };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
+        return { payload: unavailable };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "刷新本地状态" }).click();
+    await page.locator("#checkTool:not(:disabled)").waitFor();
+    const checkedStatus = await page.locator("#toolStatus").getAttribute("data-status");
+    const checkedText = await page.locator("#toolStatus").innerText();
+    await page.getByRole("button", { name: "完成" }).click();
+
+    await fillUseCase(page);
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+    const recoveryText = await page.locator("#generationErrorMessage").innerText();
+
+    assert.notEqual(checkedStatus, "ready");
+    assert.match(checkedText, /尚不可生成/u);
+    assert.doesNotMatch(recoveryText, /打开设置完成检查/u);
+    assert.deepEqual(app.requests.map(({ method, pathname }) => `${method} ${pathname}`), [
+      "GET /api/intranet/generation/doctor",
+      "GET /api/intranet/generation/doctor",
+      "POST /api/intranet/generation/preflight",
+    ]);
+    assert.equal(
+      app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
+      false,
+    );
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("登录或模型检查失败时直接给出产品外恢复步骤", async () => {
+  const unavailable = {
+    ...blockedToolReport(),
+    toolAvailable: true,
+    toolStatus: "available",
+    blockers: ["GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED"],
+    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: unavailable };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
+        return { payload: unavailable };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await fillUseCase(page);
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+
+    const recoveryText = await page.locator("#generationErrorMessage").innerText();
+    assert.match(recoveryText, /OpenCode 尚不能调用模型/u);
+    assert.match(recoveryText, /opencode auth login/u);
+    assert.match(recoveryText, /opencode auth list/u);
+    assert.match(recoveryText, /opencode models/u);
+    assert.match(recoveryText, /用户或其 agent/u);
+    assert.doesNotMatch(recoveryText, /GENERATION_|auth\.json/u);
+
+    await page.getByRole("button", { name: "打开设置" }).click();
+    await page.getByText("OpenCode 尚不能调用模型", { exact: true }).waitFor();
+    const settingsText = await page.getByRole("dialog", { name: "设置" }).innerText();
+    assert.match(settingsText, /产品不会读取认证文件/u);
+    assert.doesNotMatch(settingsText, /GENERATION_|auth\.json/u);
+    assert.equal(
+      app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
+      false,
+    );
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("诊断摘要只复制安全状态和处理步骤", async () => {
+  const unavailable = {
+    ...blockedToolReport(),
+    toolAvailable: true,
+    toolStatus: "available",
+    blockers: ["GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED", "SENTINEL_TOKEN"],
+    compatibility: {
+      status: "unsupported",
+      executablePath: "C:/Users/secret/opencode.exe",
+      missingCapabilities: [{ id: "sentinel-capability" }],
+      observedVersion: "99.99.99-secret",
+    },
+    recoveryActions: [{ id: "select-compatible-opencode", label: "SENTINEL_RECOVERY" }],
+    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => (
+      request.method === "GET" && request.pathname === "/api/intranet/generation/doctor"
+        ? { payload: unavailable }
+        : null
+    ),
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "刷新本地状态" }).click();
+    await page.getByText("当前 OpenCode 无法完成生成检查", { exact: true }).waitFor();
+    const settingsText = await page.getByRole("dialog", { name: "设置" }).innerText();
+    assert.match(settingsText, /不要修改用户的 OpenCode 配置/u);
+    assert.doesNotMatch(settingsText, /处理本地安装或配置/u);
+    await page.getByRole("button", { name: "复制诊断摘要" }).click();
+
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const diagnostics = JSON.parse(copied);
+    assert.deepEqual(Object.keys(diagnostics).sort(), [
+      "checkedAt",
+      "localToolFound",
+      "nextStep",
+      "ready",
+      "status",
+      "targetConfigured",
+    ]);
+    assert.equal(diagnostics.status, "当前 OpenCode 无法完成生成检查");
+    assert.equal(diagnostics.localToolFound, true);
+    assert.equal(diagnostics.ready, false);
+    assert.doesNotMatch(copied, /GENERATION_|SENTINEL|secret|99\.99\.99|opencode\.exe/u);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("一次成功检查后的 HTTP 失败不会把旧的绿色状态复制到诊断摘要", async () => {
+  const profile = defaultGenerationProfile();
+  let doctorRequests = 0;
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method !== "GET" || request.pathname !== "/api/intranet/generation/doctor") return null;
+      doctorRequests += 1;
+      if (doctorRequests === 1) {
+        return {
+          payload: readyToolReport(profile, runtimeTargetConfiguration("http://127.0.0.1:4500/")),
+        };
+      }
+      return {
+        status: 503,
+        payload: { ok: false, code: "SENTINEL_HTTP_FAILURE" },
+      };
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await page.goto(app.url);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "刷新本地状态" }).click();
+    await page.getByText("可以生成脚本", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "完成" }).click();
+
+    await fillUseCase(page);
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+    await page.getByRole("button", { name: "打开设置" }).click();
+    await page.getByRole("button", { name: "复制诊断摘要" }).click();
+
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const diagnostics = JSON.parse(copied);
+    assert.equal(diagnostics.status, "生成工具检查未完成");
+    assert.equal(diagnostics.ready, false);
+    assert.equal(diagnostics.localToolFound, true);
+    assert.equal(await page.locator("#toolStatus").getAttribute("data-status"), "blocked");
+    assert.doesNotMatch(copied, /SENTINEL|可以生成脚本/u);
+    assert.equal(
+      app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
+      false,
+    );
   } finally {
     await browser.close();
     await app.close();
@@ -344,6 +562,7 @@ test("设置可保存默认地址，检查只读取本地工具状态且刷新�
             ...blockedToolReport(),
             toolAvailable: true,
             toolStatus: "available",
+            blockers: ["GENERATION_DOCTOR_NOT_RUN"],
             profiles: [profile],
             compatibility: {
               observedVersion: "should-not-render",
@@ -366,8 +585,9 @@ test("设置可保存默认地址，检查只读取本地工具状态且刷新�
     await page.goto(app.url);
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.locator("#settingsDefaultUrl").fill("尚未填写有效地址");
-    await page.getByRole("button", { name: "检查生成工具" }).click();
-    await page.getByText("已找到 OpenCode", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "刷新本地状态" }).click();
+    await page.getByText("已找到 OpenCode，等待生成检查", { exact: true }).waitFor();
+    assert.equal(await page.locator("#toolStatus").getAttribute("data-status"), "attention");
 
     await page.locator("#settingsDefaultUrl").fill("https://saved.example.com");
     await page.getByRole("button", { name: "保存默认地址" }).click();

@@ -867,8 +867,19 @@ textarea:user-invalid {
   background: var(--success);
 }
 
+.tool-status[data-status="attention"] > span {
+  background: #b27b20;
+}
+
 .tool-status[data-status="blocked"] > span {
   background: var(--danger);
+}
+
+.tool-status-detail {
+  margin: -8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .diagnostics-section {

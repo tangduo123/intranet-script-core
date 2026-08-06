@@ -1,3 +1,42 @@
+# intranet-script-core 0.1.0-rc.16
+
+`0.1.0-rc.16` fixes the false-ready loop in Settings: a discovered OpenCode
+executable is no longer presented as generation-ready until the product's
+actual capability check succeeds.
+
+What changed for users:
+
+- Simple generation now runs with a request-private OpenCode configuration
+  boundary, so unrelated global plugins or MCP entries cannot be merged into
+  the product's strict generated configuration.
+- Simple mode keeps OpenCode's built-in authentication providers available
+  under `--pure`; the reviewed mode retains its stricter plugin policy.
+- Settings turns green only when the complete readiness result is ready. A
+  discovered but not-yet-ready executable is shown in amber, and transport or
+  check failures cannot leave a stale green result behind.
+- Missing executable, authentication, compatibility, and check failures now
+  have distinct recovery guidance. A person or their local agent can use the
+  public `opencode auth login`, `opencode auth list`, and product recheck actions
+  without editing the user's OpenCode configuration or authentication files.
+- Safe diagnostics explain what failed without exposing credentials, test-case
+  contents, generated scripts, or private configuration values.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.16.zip`
+- `intranet-script-core-0.1.0-rc.16.zip.sha256`
+- `intranet-script-core-0.1.0-rc.16.build-receipt.json`
+
+This candidate was verified without calling a real model or an external system
+under test. Those connections remain deliberate user actions after local setup.
+
+The published rc.15 history remains immutable: commit
+`fb53468ece6419d9fca6aaac06a909b536800105`, tree
+`af7c57743e8323764f198899bed41666c47f33a5`, annotated tag object
+`5ebb95f9faf5bc42841795d6aa9451de09a47896`, and release digest
+`2f5034af666231be3752c8eef9bab2f43cbd4c1efb679745032b6d4c4b751310`.
+rc.16 is its single direct child and does not rewrite the rc.15 release.
+
 # intranet-script-core 0.1.0-rc.15
 
 `0.1.0-rc.15` returns the product to one clear job: give it a test case and a

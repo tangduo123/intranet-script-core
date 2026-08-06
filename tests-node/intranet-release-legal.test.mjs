@@ -51,15 +51,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.15";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.16";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-05T13:40:00Z";
+const EXPECTED_SBOM_CREATED = "2026-08-06T04:35:29Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.15 candidate declares one product identity and preserves published rc.14 and rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.15";
+test("the rc.16 candidate declares one product identity and preserves published rc.15, rc.14, and rc.8 notes", async () => {
+  const expectedVersion = "0.1.0-rc.16";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -103,7 +103,17 @@ test("the rc.15 candidate declares one product identity and preserves published 
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.15",
+    "# intranet-script-core 0.1.0-rc.16",
+  );
+
+  const rc15Heading = Buffer.from("# intranet-script-core 0.1.0-rc.15", "utf8");
+  const rc15Offset = releaseNotes.indexOf(rc15Heading);
+  assert.notEqual(rc15Offset, -1);
+  const frozenRc15Suffix = releaseNotes.subarray(rc15Offset);
+  assert.equal(frozenRc15Suffix.byteLength, 20085);
+  assert.equal(
+    createHash("sha256").update(frozenRc15Suffix).digest("hex"),
+    "809df7dc873cc126c3d40a0d058a3a12218500f6902d49d6a0ff90479fedf4d3",
   );
 
   const rc14Heading = Buffer.from("# intranet-script-core 0.1.0-rc.14", "utf8");
@@ -174,7 +184,7 @@ test("the rc.15 candidate declares one product identity and preserves published 
   assert.match(currentNotes, /rc\.13 has no GitHub tag, Release, or published assets and must not be downloaded or installed\./u);
 });
 
-test("the source and distributable metadata declare one rc.15 product identity", async () => {
+test("the source and distributable metadata declare one rc.16 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -220,7 +230,8 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.15");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.16");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.15$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.14$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.8$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.7$/mu);
