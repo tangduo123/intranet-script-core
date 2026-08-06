@@ -1,3 +1,60 @@
+# intranet-script-core 0.1.0-rc.17
+
+`0.1.0-rc.17` restores the practical data-driven workflow and makes the
+official Playwright result—not an incidental OpenCode or MCP file—the authority
+for generated-script validation.
+
+What changed for users:
+
+- The generation chain remains Playwright's official Planner → Generator →
+  Healer flow. The shipped Playwright 1.61 prompts, enabled role tools, and seed
+  stay aligned with the official agent assets; the product does not replace the
+  roles with another framework.
+- After Healer, the product runs the exact generated spec once with Playwright's
+  documented JSON reporter file output. That fresh report and Playwright exit
+  result are authoritative. A missing or failed MCP `.last-run.json` can no
+  longer masquerade as a stage-manifest or configuration failure, and the
+  redundant human-readable `--list` gate is gone.
+- Official agent behavior is no longer rejected for harmless repeated plan
+  reads, Healer inspection tools, multiple failed-test debug steps, or plans
+  with more than 100 steps. Path confinement, approved tools, final rerun, and
+  exact generated-spec checks remain enforced.
+- Optional test data again has a friendly form mode and an Advanced JSON mode.
+  The canonical `{ "records": [...] }` envelope supports multiple named,
+  enabled or disabled records with typed values. A bare JSON object remains
+  compatible as one enabled `default` record. Playwright creates one test per
+  enabled record through its documented parameterization pattern.
+- OpenCode 1.18.9 compatibility now tolerates only the observed terminal-newline
+  normalization of official prompt files, confirms successful empty session
+  listings and deletion messages written to stderr, and retries one transient
+  completion-contract miss in a fresh session. A doctor receipt must be fresh
+  when generation starts but does not expire underneath a generation already in
+  progress.
+- Generation failures retain their real phase, elapsed time, correlation IDs,
+  and a small allowlisted detail set. The workbench explains whether the failure
+  occurred in configuration, the agent flow, Playwright final validation, or
+  finalization, and points users to the local governance log at
+  `GET /api/intranet/governance`.
+- The product does not write model transcripts, credentials, URLs, test data,
+  or raw stdout/stderr into a new plaintext log. Settings can copy a safe
+  diagnostic summary for support without exposing those values.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.17.zip`
+- `intranet-script-core-0.1.0-rc.17.zip.sha256`
+- `intranet-script-core-0.1.0-rc.17.build-receipt.json`
+
+Release verification does not call a real model or an external system under
+test. Those connections remain deliberate user actions after local setup.
+
+The published rc.16 history remains immutable: commit
+`93517497e2964be85d3493c66235d2e64850b9a2`, tree
+`b8153a4694ad8bc01380df9b96720ee78305857b`, annotated tag object
+`664fed989b66b782ceef741b44459848a320724b`, and release digest
+`eb68b790a81bbe3df94e8ab49a19d96da194e0bb7e29e964b113c6fcff7c3edb`.
+rc.17 is its single direct child and does not rewrite the rc.16 release.
+
 # intranet-script-core 0.1.0-rc.16
 
 `0.1.0-rc.16` fixes the false-ready loop in Settings: a discovered OpenCode

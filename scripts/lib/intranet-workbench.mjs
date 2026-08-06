@@ -583,35 +583,62 @@ export function createIntranetWorkbench({
     }
   };
 
-  const recordGenerationFailure = async ({ scope, taskId, generationRequestId, inputDigest, error }) => {
+  const recordGenerationFailure = async ({
+    scope,
+    taskId,
+    generationRequestId,
+    inputDigest,
+    error,
+    startedAt,
+    completedAt,
+  }) => {
     try {
-      await withMutationLock(async () => {
+      return await withMutationLock(async () => {
         const { state } = await loadState({ forMutation: true });
         const task = state.tasks[String(taskId || "")];
-        if (!task || task.projectId !== scope.projectId) return;
+        if (!task || task.projectId !== scope.projectId) return null;
         const failureCode = /^[A-Z][A-Z0-9_]{2,79}$/.test(String(error?.code || ""))
           ? String(error.code)
           : "GENERATION_FAILED";
+        const failurePhase = generationFailurePhase(failureCode);
+        const durationMs = safeDurationMs(startedAt, completedAt);
+        const failureDetails = safeGenerationFailureDetails(error);
         const processBytes = {
-          stdout: Number.isSafeInteger(error?.details?.stdoutBytes) ? error.details.stdoutBytes : 0,
-          stderr: Number.isSafeInteger(error?.details?.stderrBytes) ? error.details.stderrBytes : 0,
+          stdout: Number.isSafeInteger(error?.details?.stdoutBytes) && error.details.stdoutBytes >= 0
+            ? error.details.stdoutBytes
+            : 0,
+          stderr: Number.isSafeInteger(error?.details?.stderrBytes) && error.details.stderrBytes >= 0
+            ? error.details.stderrBytes
+            : 0,
         };
-        appendGovernance(state, {
+        const auditId = appendGovernance(state, {
           actorId: scope.actorId,
           projectId: scope.projectId,
           aggregateId: task.id,
           eventType: "script-version.generation-failed",
-          at: now(),
+          at: completedAt,
           version: task.version,
           generationRequestId,
           inputDigest,
           failureCode,
+          failurePhase,
+          durationMs,
+          failureDetails,
           processBytes,
         });
         await commit([[statePath, state]]);
+        return {
+          auditId,
+          generationRequestId,
+          taskId: task.id,
+          phase: failurePhase,
+          durationMs,
+          governancePath: "/api/intranet/governance",
+        };
       });
     } catch {
       // Preserve the original safe generation error if local failure-audit persistence is unavailable.
+      return null;
     }
   };
 
@@ -1528,6 +1555,7 @@ export function createIntranetWorkbench({
       const frozenInput = freezeGenerationInput({ task, dataset, profile: frozenProfile, diagnosis });
       const inputDigest = digest(frozenInput);
       const generationRequestId = `GEN-${commandDigest.slice(0, 24).toUpperCase()}`;
+      const generationStartedAt = now();
       let output;
       let executionDisposition;
       try {
@@ -1549,19 +1577,9 @@ export function createIntranetWorkbench({
           healerCompleted: output.roles.some(({ role }) => role === "healer"),
           healerFixmeProvenance: hasHealerFixmeProvenance(output),
         });
-      } catch (error) {
-        await recordGenerationFailure({
-          scope,
-          taskId: task.id,
-          generationRequestId,
-          inputDigest,
-          error,
-        });
-        throw error;
-      }
-      throwIfGenerationCancelled(signal);
+        throwIfGenerationCancelled(signal);
 
-      return withMutationLock(async () => {
+        return await withMutationLock(async () => {
         throwIfGenerationCancelled(signal);
         const { state: currentState } = await loadState({ forMutation: true });
         const committed = currentState.idempotency[inFlightKey];
@@ -1731,7 +1749,33 @@ export function createIntranetWorkbench({
           [manifestPath, { scriptVersion, receipt }],
         ]);
         return scriptVersionResult(currentState, scriptVersion, task.id);
-      });
+        });
+      } catch (error) {
+        const completedAt = now();
+        const diagnostics = await recordGenerationFailure({
+          scope,
+          taskId: task.id,
+          generationRequestId,
+          inputDigest,
+          error,
+          startedAt: generationStartedAt,
+          completedAt,
+        });
+        if (error && typeof error === "object") {
+          error.details = {
+            ...safeGenerationFailureDetails(error),
+            diagnostics: diagnostics || {
+              auditId: null,
+              generationRequestId,
+              taskId: task.id,
+              phase: generationFailurePhase(error?.code),
+              durationMs: safeDurationMs(generationStartedAt, completedAt),
+              governancePath: "/api/intranet/governance",
+            },
+          };
+        }
+        throw error;
+      }
       })();
       generationInFlight.set(inFlightKey, { commandDigest, promise: generationPromise });
       generationTaskInFlight.set(taskFlightKey, generationPromise);
@@ -4860,6 +4904,65 @@ function appendGovernance(state, event) {
   const outboxId = nextSequenceId("OUT", state, "outbox");
   state.audit.push({ id: auditId, ...event });
   state.outbox.push({ id: outboxId, auditId, status: "pending", ...event });
+  return auditId;
+}
+
+function safeDurationMs(startedAt, completedAt) {
+  const started = Date.parse(String(startedAt || ""));
+  const completed = Date.parse(String(completedAt || ""));
+  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) return 0;
+  return Math.min(completed - started, Number.MAX_SAFE_INTEGER);
+}
+
+function generationFailurePhase(code) {
+  const value = String(code || "");
+  if (value.startsWith("GENERATION_PLAYWRIGHT_")) return "playwright-validation";
+  if (
+    value === "GENERATION_FRESHNESS_CHANGED"
+    || value === "GENERATION_PROFILE_CHANGED"
+    || value === "GENERATION_TOOLCHAIN_CHANGED"
+    || value === "GENERATION_DOCTOR_CHANGED"
+    || value.startsWith("SCRIPT_STAGING_")
+  ) return "finalization";
+  if (value.includes("PROCESS") || value === "GENERATION_CANCELLED") return "generation-process";
+  if (
+    value.includes("CONFIGURATION")
+    || value.includes("DOCTOR")
+    || value.includes("PREFLIGHT")
+      || /^GENERATION_OPENCODE_(?:AUTH|CAPABILITY|CLI|EFFECTIVE_CONFIG|MCP|MODEL)/u.test(value)
+  ) return "configuration";
+  if (
+    value.startsWith("GENERATION_OPENCODE_")
+    || value.startsWith("GENERATION_ROLE_")
+    || value.includes("OUTPUT")
+    || value.includes("TRANSCRIPT")
+  ) return "agent-flow";
+  return "generation";
+}
+
+function safeGenerationFailureDetails(error) {
+  const source = isPlainObject(error?.details) ? error.details : {};
+  const details = {};
+  for (const key of ["stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes"]) {
+    if (Number.isSafeInteger(source[key]) && source[key] >= 0) details[key] = source[key];
+  }
+  for (const key of ["blocker", "triggerCode"]) {
+    const code = String(source[key] || "");
+    if (/^[A-Z][A-Z0-9_]{2,127}$/.test(code)) details[key] = code;
+  }
+  if (["planner", "generator", "healer"].includes(source.role)) details.role = source.role;
+  if (["stdout", "stderr"].includes(source.stream)) details.stream = source.stream;
+  if (["failed", "interrupted", "timedout"].includes(source.validationStatus)) {
+    details.validationStatus = source.validationStatus;
+  }
+  for (const key of ["blockers", "secondaryFailureCodes"]) {
+    if (!Array.isArray(source[key])) continue;
+    const codes = [...new Set(source[key]
+      .map((value) => String(value || ""))
+      .filter((value) => /^[A-Z][A-Z0-9_]{2,127}$/.test(value)))].sort();
+    if (codes.length > 0) details[key] = codes;
+  }
+  return details;
 }
 
 function digest(value) {

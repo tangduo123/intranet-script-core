@@ -273,20 +273,19 @@ export function validateGenerationTranscriptReceipt(receipt, {
 function validTranscriptGenerationEvidence(evidence, output, expectedEnabledRecordCount) {
   const checkpoint = evidence?.generator?.checkpoint;
   const healer = evidence?.healer;
-  const finalRun = healer?.finalRun;
   const officialValidation = healer?.officialValidation;
   const planContent = output?.plan?.content;
   const specContent = output?.spec?.content;
   if (
     !hasExactKeys(evidence, ["generator", "healer", "planner", "schemaVersion"])
-    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v2"
+    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v3"
     || !hasExactKeys(evidence.planner, ["planDigest", "saveInputDigest"])
     || !hasExactKeys(evidence.generator, ["checkpoint", "planDigest"])
     || !hasExactKeys(checkpoint, ["content", "path", "sha256"])
     || !hasExactKeys(healer, [
-      "changedSpec", "debugCount", "editCount", "finalRun", "finalSpecDigest", "officialValidation",
+      "changedSpec", "debugCount", "editCount", "finalSpecDigest", "lastMcpRunInputDigest",
+      "officialValidation",
     ])
-    || !hasExactKeys(finalRun, ["failedTests", "inputDigest", "lastRunDigest", "status"])
     || !Object.values(evidence.planner).every((value) => /^[a-f0-9]{64}$/.test(String(value || "")))
     || !/^[a-f0-9]{64}$/.test(String(evidence.generator.planDigest || ""))
     || typeof checkpoint.path !== "string"
@@ -300,11 +299,7 @@ function validTranscriptGenerationEvidence(evidence, output, expectedEnabledReco
     || !Number.isSafeInteger(healer.editCount)
     || healer.editCount < 0
     || !/^[a-f0-9]{64}$/.test(String(healer.finalSpecDigest || ""))
-    || finalRun.status !== "passed"
-    || !Array.isArray(finalRun.failedTests)
-    || finalRun.failedTests.length !== 0
-    || !/^[a-f0-9]{64}$/.test(String(finalRun.inputDigest || ""))
-    || !/^[a-f0-9]{64}$/.test(String(finalRun.lastRunDigest || ""))
+    || !/^[a-f0-9]{64}$/.test(String(healer.lastMcpRunInputDigest || ""))
     || !validOfficialPlaywrightValidationReceipt(officialValidation, {
       expectedDisposition: expectedGenerationExecutionDisposition({ healer, specContent }),
       expectedEnabledRecordCount,

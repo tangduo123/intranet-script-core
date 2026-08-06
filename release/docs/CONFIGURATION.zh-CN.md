@@ -49,6 +49,35 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 创建单独的数据版本或绑定内部标识。点击生成前可以一直编辑和保存草稿，即使 OpenCode
 尚未就绪也不应禁用用例输入。
 
+测试数据提供两种等价的输入方式：
+
+- 友好表单：适合直接添加和修改少量字段；
+- 高级 JSON：接受完整的 `{"records":[...]}`，每条记录包含 `name`、`enabled` 和 `data`；
+  也兼容一个普通 JSON 对象，产品会把它作为名为 `default` 的已启用记录。
+
+每条已启用记录生成一个 Playwright 测试，未启用记录不参与生成。两种模式写入同一种数据
+结构，可以按需要来回切换，不应出现嵌套的 `records`。
+
+## 生成与最终验证
+
+产品保留 Playwright 官方 Planner → Generator → Healer 流程。Healer 完成后，产品会重新
+运行一次生成的 spec，并通过 Playwright 官方 JSON reporter 收集最终验证结果。该次新鲜
+验证是脚本放行依据；MCP 阶段可能存在的 `test-results/.last-run.json` 不是产品最终权威
+结果，也不要求它必须存在。
+
+doctor 状态只需在点击生成、流程开始时保持新鲜。流程开始后，即使生成时间较长，也不会仅
+因为 doctor 回执自然到期而中断。
+
+## 安全诊断
+
+生成错误区和“设置”会显示经过筛选、可安全复制的诊断引用。需要查看更多上下文时，可在
+本机查询 `GET /api/intranet/governance`；默认地址是
+`http://127.0.0.1:4318/api/intranet/governance`，自定义端口时替换端口。
+
+产品不提供模型输出或 stdout 的明文日志，诊断记录也不应包含认证信息、密钥或原始测试
+数据。不要手工编辑实例状态来“修复”生成，也不要把原始用例、测试数据或认证材料发给
+他人。
+
 ## 不要手工修改
 
 不要手工编辑安装根内的配置、receipt、release pointer、PID 或状态文件。配置损坏时停止

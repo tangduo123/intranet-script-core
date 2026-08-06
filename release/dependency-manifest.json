@@ -2,7 +2,7 @@
   "schemaVersion": "intranet-release-dependency-manifest.v1",
   "product": {
     "id": "intranet-script-core",
-    "version": "0.1.0-rc.16",
+    "version": "0.1.0-rc.17",
     "packaged": true,
     "closureIdentitySource": "release/payload-manifest.json"
   },
@@ -142,7 +142,7 @@
         "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "sourceIdentity": {
           "kind": "product-license-decision",
-          "subject": "intranet-script-core@0.1.0-rc.16",
+          "subject": "intranet-script-core@0.1.0-rc.17",
           "decisionId": "INTRA-4-PRODUCT-LICENSE-APACHE-2.0-20260801",
           "licenseExpression": "Apache-2.0",
           "canonicalTextSha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"

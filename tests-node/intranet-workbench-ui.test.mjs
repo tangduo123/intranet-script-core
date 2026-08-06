@@ -31,10 +31,19 @@ nodeTest("公开前端聚焦 OpenCode + Playwright 的用例到脚本路径", as
     'id="caseName"',
     'id="caseDescription"',
     'id="testData"',
+    'id="datasetFormMode"',
+    'id="datasetJsonMode"',
+    'id="addDatasetRecord"',
+    'id="duplicateDatasetRecord"',
+    'id="deleteDatasetRecord"',
+    'id="addDatasetField"',
+    'id="generationRunStatus"',
+    'id="generationElapsed"',
     'id="mvpGenerateButton"',
     'id="resultCode"',
     'id="copyScript"',
     'id="downloadScript"',
+    'id="lastGenerationDiagnostic"',
   ]) assert.match(html, new RegExp(marker), `missing focused UI marker ${marker}`);
 
   for (const endpoint of [
@@ -281,6 +290,119 @@ test("诊断摘要只复制安全状态和处理步骤", async () => {
   }
 });
 
+test("耗时生成展示官方流程且最终验证失败可定位到安全治理记录", async () => {
+  const profile = defaultGenerationProfile();
+  const task = {
+    ...defaultTasks()[0],
+    id: "AUT-000042",
+    title: "登录启明银行",
+    scenario: "使用有效账号登录并看到首页",
+    digest: "c".repeat(64),
+  };
+  const dataset = { ...defaultDatasets()[0], id: "DATA-000042", digest: "b".repeat(64) };
+  const boundTask = {
+    ...task,
+    version: 2,
+    digest: "e".repeat(64),
+    datasetRef: { datasetId: dataset.id, version: dataset.version, digest: dataset.digest },
+  };
+  const diagnostics = {
+    auditId: "AUD-000004",
+    generationRequestId: "GEN-000000000000000000000042",
+    taskId: task.id,
+    phase: "playwright-validation",
+    durationMs: 806_771,
+    governancePath: "/api/intranet/governance",
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: async (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return {
+          payload: readyToolReport(profile, runtimeTargetConfiguration("https://shop.example.com")),
+        };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/tasks") {
+        return { status: 201, payload: { ok: true, task: { ...task, ...request.body } } };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/datasets") {
+        return { status: 201, payload: { ok: true, dataset } };
+      }
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${task.id}/bind-dataset`) {
+        return { payload: { ok: true, task: boundTask } };
+      }
+      if (request.method === "GET" && request.pathname === `/api/intranet/tasks/${task.id}/preflight`) {
+        return {
+          payload: {
+            ok: true,
+            generationReady: true,
+            blockers: [],
+            generation: { blockers: [], profiles: [profile] },
+          },
+        };
+      }
+      if (request.method === "POST" && request.pathname === `/api/intranet/tasks/${task.id}/generate`) {
+        await new Promise((resolve) => setTimeout(resolve, 1_100));
+        return {
+          status: 422,
+          payload: {
+            ok: false,
+            code: "GENERATION_PLAYWRIGHT_VALIDATION_FAILED",
+            message: "SENTINEL_INTERNAL_MESSAGE",
+            details: {
+              diagnostics,
+              stdout: "SENTINEL_STDOUT",
+              executablePath: "C:/Users/secret/opencode.exe",
+              credentials: "SENTINEL_TOKEN",
+            },
+          },
+        };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await page.goto(app.url);
+    await fillUseCase(page);
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+
+    const runStatus = page.locator("#generationRunStatus");
+    await runStatus.waitFor({ state: "visible" });
+    const runningText = await runStatus.innerText();
+    assert.match(runningText, /Planner.*Generator.*Healer.*最终验证/su);
+    assert.match(runningText, /不猜测当前角色/u);
+    await page.waitForFunction(() => document.querySelector("#generationElapsed")?.textContent !== "已用时 00:00");
+
+    await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+    assert.equal(await runStatus.isVisible(), false);
+    const errorText = await page.locator("#generationErrorMessage").innerText();
+    assert.match(errorText, /最终 Playwright 验证/u);
+    assert.match(errorText, /不是配置检查失败/u);
+    assert.match(errorText, /目标页面.*登录账号.*权限.*验证码.*二次认证/u);
+    assert.match(errorText, /设置.*问题排查.*治理记录/u);
+    assert.doesNotMatch(errorText, /AUD-|GEN-|AUT-|SENTINEL|secret|opencode\.exe/u);
+
+    await page.getByRole("button", { name: "打开设置" }).click();
+    const settingsDiagnostic = await page.locator("#lastGenerationDiagnostic").innerText();
+    assert.match(settingsDiagnostic, /最终 Playwright 验证/u);
+    assert.match(settingsDiagnostic, /13 分 26 秒/u);
+    assert.match(settingsDiagnostic, /AUD-000004/u);
+    assert.match(settingsDiagnostic, /\/api\/intranet\/governance/u);
+    await page.getByRole("button", { name: "复制诊断摘要" }).click();
+
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const copiedDiagnostics = JSON.parse(copied);
+    assert.deepEqual(copiedDiagnostics.lastGenerationFailure, diagnostics);
+    assert.doesNotMatch(copied, /SENTINEL|secret|opencode\.exe|credentials|stdout/u);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
 test("一次成功检查后的 HTTP 失败不会把旧的绿色状态复制到诊断摘要", async () => {
   const profile = defaultGenerationProfile();
   let doctorRequests = 0;
@@ -333,7 +455,7 @@ test("一次成功检查后的 HTTP 失败不会把旧的绿色状态复制到�
   }
 });
 
-test("一次点击从用例生成脚本并直接提供代码复制与下载", async () => {
+test("表单数据可保留类型和多条记录，并随一次生成保存、绑定和使用", async () => {
   const profile = defaultGenerationProfile();
   const createdTask = {
     ...defaultTasks()[0],
@@ -436,7 +558,32 @@ test("一次点击从用例生成脚本并直接提供代码复制与下载", as
     await page.goto(app.url);
     await fillUseCase(page);
     await page.locator(".optional-data summary").click();
-    await page.getByLabel("可选测试数据").fill('{"email":"guest@example.com","quantity":2}');
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 1").fill("email");
+    await page.getByLabel("字段值 1").fill("guest@example.com");
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 2").fill("quantity");
+    await page.getByLabel("字段类型 2").selectOption("number");
+    await page.getByLabel("字段值 2").fill("2");
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 3").fill("subscribed");
+    await page.getByLabel("字段类型 3").selectOption("boolean");
+    await page.getByLabel("字段值 3").selectOption("false");
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 4").fill("note");
+    await page.getByLabel("字段类型 4").selectOption("null");
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 5").fill("shipping");
+    await page.getByLabel("字段类型 5").selectOption("object");
+    await page.getByLabel("字段值 5").fill('{"city":"Shanghai"}');
+    await page.getByRole("button", { name: "添加字段" }).click();
+    await page.getByLabel("字段名 6").fill("tags");
+    await page.getByLabel("字段类型 6").selectOption("array");
+    await page.getByLabel("字段值 6").fill('["new","guest"]');
+    await page.getByLabel("记录名称").fill("guest");
+    await page.getByRole("button", { name: "复制记录" }).click();
+    await page.getByLabel("记录名称").fill("guest-disabled");
+    await page.getByLabel("启用这条记录").uncheck();
     await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
 
     await page.waitForFunction(() => (
@@ -469,11 +616,135 @@ test("一次点击从用例生成脚本并直接提供代码复制与下载", as
     assert.deepEqual(targetRequest?.body, { baseUrl: "https://shop.example.com" });
     const datasetRequest = app.requests.find(({ pathname }) => pathname === "/api/intranet/datasets");
     assert.match(datasetRequest.body.name, /^[a-zA-Z0-9._-]+$/u);
-    assert.deepEqual(JSON.parse(datasetRequest.body.jsonText).records[0].data, {
-      email: "guest@example.com",
-      quantity: 2,
+    assert.deepEqual(JSON.parse(datasetRequest.body.jsonText), {
+      records: [
+        {
+          name: "guest",
+          enabled: true,
+          data: {
+            email: "guest@example.com",
+            quantity: 2,
+            subscribed: false,
+            note: null,
+            shipping: { city: "Shanghai" },
+            tags: ["new", "guest"],
+          },
+        },
+        {
+          name: "guest-disabled",
+          enabled: false,
+          data: {
+            email: "guest@example.com",
+            quantity: 2,
+            subscribed: false,
+            note: null,
+            shipping: { city: "Shanghai" },
+            tags: ["new", "guest"],
+          },
+        },
+      ],
     });
     assert.equal(app.requests.some(({ pathname }) => /\/(?:approve|reject|runs)(?:\/|$)/.test(pathname)), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("高级 JSON 兼容普通对象，并可无损切换到表单再回到规范数据集", async () => {
+  const app = await startWorkbenchApp({ tasks: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.locator(".optional-data summary").click();
+    await page.getByRole("button", { name: "高级 JSON", exact: true }).click();
+    await page.getByLabel("可选测试数据").fill(JSON.stringify({
+      email: "guest@example.com",
+      nested: { roles: ["buyer"] },
+    }));
+
+    await page.getByRole("button", { name: "表单", exact: true }).click();
+    assert.equal(await page.getByLabel("记录名称").inputValue(), "default");
+    assert.equal(await page.getByLabel("字段名 1").inputValue(), "email");
+    assert.equal(await page.getByLabel("字段值 1").inputValue(), "guest@example.com");
+    assert.equal(await page.getByLabel("字段类型 2").inputValue(), "object");
+    assert.deepEqual(JSON.parse(await page.getByLabel("字段值 2").inputValue()), { roles: ["buyer"] });
+
+    await page.getByRole("button", { name: "高级 JSON", exact: true }).click();
+    assert.deepEqual(JSON.parse(await page.getByLabel("可选测试数据").inputValue()), {
+      records: [{
+        name: "default",
+        enabled: true,
+        data: { email: "guest@example.com", nested: { roles: ["buyer"] } },
+      }],
+    });
+    assert.equal(app.requests.length, 0);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("完整 records 数据集可在表单中新增、复制和删除记录", async () => {
+  const app = await startWorkbenchApp({ tasks: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await page.locator(".optional-data summary").click();
+    await page.getByRole("button", { name: "高级 JSON", exact: true }).click();
+    await page.getByLabel("可选测试数据").fill(JSON.stringify({
+      records: [
+        { name: "primary", enabled: true, data: { quantity: 2 } },
+        { name: "secondary", enabled: false, data: { subscribed: false } },
+      ],
+    }));
+    await page.getByRole("button", { name: "表单", exact: true }).click();
+
+    assert.equal(await page.getByRole("tab").count(), 2);
+    await page.getByRole("tab", { name: /secondary/u }).click();
+    await page.getByRole("button", { name: "删除记录", exact: true }).click();
+    await page.getByRole("button", { name: "新增记录", exact: true }).click();
+    await page.getByLabel("记录名称").fill("mobile");
+    await page.getByRole("button", { name: "复制记录", exact: true }).click();
+
+    await page.getByRole("button", { name: "高级 JSON", exact: true }).click();
+    const envelope = JSON.parse(await page.getByLabel("可选测试数据").inputValue());
+    assert.deepEqual(envelope.records.map(({ name }) => name), ["primary", "mobile", "mobile-copy"]);
+    assert.deepEqual(envelope.records[0], { name: "primary", enabled: true, data: { quantity: 2 } });
+    assert.equal(new Set(envelope.records.map(({ name }) => name)).size, 3);
+    assert.equal(app.requests.length, 0);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("数据编辑器在窄屏保持可操作且不会造成页面横向滚动", async () => {
+  const app = await startWorkbenchApp({ tasks: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
+    await page.goto(app.url);
+    await page.locator(".optional-data summary").click();
+    await page.getByLabel("记录名称").fill("a-very-long-record-name-for-a-mobile-test-that-must-stay-inside-the-tab-strip");
+    await page.getByRole("button", { name: "新增记录", exact: true }).click();
+    await page.getByRole("button", { name: "添加字段", exact: true }).click();
+    await page.getByLabel("字段类型 1").selectOption("object");
+    await page.getByLabel("字段值 1").fill('{"nested":{"label":"a long value that stays in its own editor"}}');
+
+    const jsonMode = page.getByRole("button", { name: "高级 JSON", exact: true });
+    await jsonMode.focus();
+    assert.equal(await jsonMode.getAttribute("aria-pressed"), "false");
+    assert.equal(await jsonMode.evaluate((button) => document.activeElement === button), true);
+    const widths = await page.evaluate(() => ({
+      viewport: window.innerWidth,
+      document: document.documentElement.scrollWidth,
+      body: document.body.scrollWidth,
+    }));
+    assert.ok(widths.document <= widths.viewport, JSON.stringify(widths));
+    assert.ok(widths.body <= widths.viewport, JSON.stringify(widths));
   } finally {
     await browser.close();
     await app.close();
@@ -539,12 +810,50 @@ test("非法可选数据在本地提示且不会触发任何生成请求", async
     await page.goto(app.url);
     await fillUseCase(page);
     await page.locator(".optional-data summary").click();
+    await page.getByRole("button", { name: "高级 JSON", exact: true }).click();
     await page.getByLabel("可选测试数据").fill('{"email": }');
     await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
 
     await page.getByText("可选测试数据不是有效的 JSON，请修改后重试。", { exact: true }).waitFor();
     assert.equal(app.requests.length, 0);
     assert.equal(await page.locator("#generationError").isVisible(), false);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
+test("记录名、启用状态和类型值无效时均在本地阻止生成", async () => {
+  const app = await startWorkbenchApp({ tasks: [] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await fillUseCase(page);
+    await page.locator(".optional-data summary").click();
+    await page.getByLabel("记录名称").fill("duplicate");
+    await page.getByRole("button", { name: "新增记录", exact: true }).click();
+    await page.getByLabel("记录名称").fill("duplicate");
+    await page.getByLabel("启用这条记录").uncheck();
+    await page.getByRole("tab", { name: "duplicate", exact: true }).first().click();
+    await page.getByLabel("启用这条记录").uncheck();
+
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByText("每条记录都需要不重复的名称。", { exact: true }).waitFor();
+    assert.equal(app.requests.length, 0);
+
+    await page.getByLabel("记录名称").fill("primary");
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByText("至少需要启用一条记录。", { exact: true }).waitFor();
+    assert.equal(app.requests.length, 0);
+
+    await page.getByLabel("启用这条记录").check();
+    await page.getByRole("button", { name: "添加字段", exact: true }).click();
+    await page.getByLabel("字段类型 1").selectOption("object");
+    await page.getByLabel("字段值 1").fill("{");
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByText("对象或数组字段需要填写有效 JSON。", { exact: true }).waitFor();
+    assert.equal(app.requests.length, 0);
   } finally {
     await browser.close();
     await app.close();

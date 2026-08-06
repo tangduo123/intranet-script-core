@@ -303,6 +303,31 @@ test("simple explicit preflight fails closed when an effective-config capability
   }
 });
 
+test("simple preflight retries one transient completion-contract miss in a fresh session", async (t) => {
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result }) {
+      if (kind !== "preflight" || preflightCalls++ > 0) return result;
+      const events = parseEvents(result.stdout);
+      const text = events.find((event) => event.type === "text");
+      const payload = JSON.parse(text.part.text);
+      delete payload.outputProtocol;
+      text.part.text = JSON.stringify(payload);
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("simple PATH discovery accepts an updated Windows npm wrapper without pinning its text", {
   skip: process.platform !== "win32",
 }, async (t) => {
@@ -600,9 +625,12 @@ test("target reconfiguration cannot mix target stages or clear a lease during ge
   assert.equal(output.protocolVersion, "playwright-role-output.v2");
   assert.equal(configuration.baseUrl, "http://127.0.0.1:4322/after-generation");
   const targetBoundCalls = prepared.harness.calls.filter(({ kind }) => (
-    ["generation", "playwright-list", "playwright-json-validation"].includes(kind)
+    ["generation", "playwright-json-validation"].includes(kind)
   ));
-  assert.ok(targetBoundCalls.length >= 3);
+  assert.deepEqual(targetBoundCalls.map(({ kind }) => kind), [
+    "generation",
+    "playwright-json-validation",
+  ]);
   assert.deepEqual(
     [...new Set(targetBoundCalls.map(({ options }) => options.env.AIAUTOTEST_TARGET_BASE_URL))],
     ["http://127.0.0.1:4173"],
@@ -1052,6 +1080,59 @@ test("doctor accepts the capability-contract permission and agent option shape",
   assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
 });
 
+test("doctor accepts OpenCode-resolved official role prompts without their terminal LF", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result }) {
+      if (kind !== "debug-config") return result;
+      const config = JSON.parse(result.stdout);
+      for (const role of [
+        "playwright-test-planner",
+        "playwright-test-generator",
+        "playwright-test-healer",
+      ]) {
+        const promptPath = String(config.agent[role].prompt).match(/^\{file:(.+)\}$/)?.[1];
+        assert.ok(promptPath, `missing official file prompt for ${role}`);
+        const prompt = await readFile(path.join(options.cwd, ...promptPath.split("/")), "utf8");
+        assert.equal(prompt.endsWith("\n"), true);
+        config.agent[role].prompt = prompt.slice(0, -1);
+      }
+      return outputResult(`${JSON.stringify(config)}\n`);
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
+});
+
+test("doctor accepts OpenCode's empty successful root-session inventory", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      return kind === "session-list" && result.stdout === "[]\n"
+        ? outputResult("")
+        : result;
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
+});
+
+test("doctor accepts OpenCode's exact session deletion confirmation on stderr", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "delete") return result;
+      return {
+        ...outputResult(""),
+        stderr: result.stdout,
+        stderrBytes: Buffer.byteLength(result.stdout),
+      };
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, []);
+});
+
 test("Windows native tool paths survive OpenCode configuration expansion", {
   skip: process.platform !== "win32",
 }, async (t) => {
@@ -1294,9 +1375,9 @@ test("reviewed intranet profile binds explicit model and browser transport witho
     fixtureGenerationRequest(prepared.profile.generationProfile),
   );
   const playwrightCalls = prepared.harness.calls.filter(({ kind }) => (
-    kind === "playwright-list" || kind === "playwright-json-validation"
+    kind === "playwright-json-validation"
   ));
-  assert.equal(playwrightCalls.length, 2);
+  assert.equal(playwrightCalls.length, 1);
   for (const { options } of playwrightCalls) {
     assert.equal(options.env.AIAUTOTEST_BROWSER_PROXY, "http://browser-proxy.fixture.internal:9090");
     assert.equal(options.env.NODE_EXTRA_CA_CERTS, path.join(prepared.temporaryRoot, "enterprise-ca.pem"));
@@ -1601,29 +1682,6 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
   assert.doesNotMatch(result.stdout, /provider-secret|provider-key|target-secret|ambient-home|ambient-xdg/);
 });
 
-test("generation gates staged modules with the pinned Playwright --list command without launching a browser", async (t) => {
-  const prepared = await prepareRuntime(t, {
-    profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
-  });
-  prepared.harness.reset();
-  await prepared.runtime.scriptDevelopment.develop(
-    fixtureGenerationRequest(prepared.profile.generationProfile),
-  );
-  const listCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-list");
-  assert.ok(listCall, "the runtime must execute a Playwright collection smoke");
-  assert.equal(listCall.options.command, process.execPath);
-  assert.deepEqual(listCall.options.args, [
-    prepared.playwrightCliPath,
-    "test",
-    "--list",
-    "--config",
-    "playwright.config.ts",
-  ]);
-  assert.equal(listCall.options.cwd.startsWith(prepared.stagingRoot), true);
-  assert.equal(listCall.options.env.NODE_PATH, prepared.nodeModulesRoot);
-  assert.equal(listCall.options.args.includes("--headed"), false);
-});
-
 test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme receipt contract", async (t) => {
   const temporaryRoot = await mkdtemp(path.join(root, ".tmp-playwright-json-contract-"));
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
@@ -1670,6 +1728,7 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
   for (const contract of cases) {
     await t.test(contract.name, async () => {
       await writeFile(absoluteSpecPath, contract.source, "utf8");
+      const reportPath = path.join(temporaryRoot, `playwright-report-${contract.name}.json`);
       const result = await executeLocalCommand({
         command: process.execPath,
         args: [
@@ -1686,13 +1745,17 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
           "json",
         ],
         cwd: temporaryRoot,
-        env: { NODE_PATH: path.join(root, "node_modules") },
+        env: {
+          NODE_PATH: path.join(root, "node_modules"),
+          PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
+        },
         timeoutMs: 60_000,
         maxStdoutBytes: 8 * 1024 * 1024,
         maxStderrBytes: 1024 * 1024,
       });
-      const reportBytes = Buffer.from(result.stdout, "utf8");
-      const report = JSON.parse(result.stdout);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const reportBytes = await readFile(reportPath);
+      const report = JSON.parse(reportBytes.toString("utf8"));
       const spec = report.suites[0].specs[0];
       const reportedTest = spec.tests[0];
       const reportedResult = reportedTest.results[0];
@@ -1772,7 +1835,7 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
   }
 });
 
-test("generation validates the exact post-Healer spec with the official Playwright JSON reporter", async (t) => {
+test("generation validates the exact post-Healer spec through the official JSON reporter output file", async (t) => {
   const prepared = await prepareRuntime(t, {
     profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({
       temporaryRoot,
@@ -1800,9 +1863,17 @@ test("generation validates the exact post-Healer spec with the official Playwrig
     "--reporter",
     "json",
   ]);
-  assert.equal("PLAYWRIGHT_JSON_OUTPUT_FILE" in reportCall.options.env, false);
+  assert.equal(path.isAbsolute(reportCall.options.env.PLAYWRIGHT_JSON_OUTPUT_FILE), true);
+  assert.equal(
+    path.relative(reportCall.options.cwd, reportCall.options.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
+      .replaceAll("\\", "/")
+      .startsWith(".aiautotest-runtime/playwright-validation-"),
+    true,
+  );
+  assert.equal(reportCall.options.maxStdoutBytes, 8 * 1024 * 1024);
   const listCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-list");
-  for (const call of [listCall, reportCall]) {
+  assert.equal(listCall, undefined, "the final Playwright run also performs collection");
+  for (const call of [reportCall]) {
     assert.equal(call.options.env.OPENCODE_AUTH_CONTENT, undefined);
     assert.equal(Object.keys(call.options.env).some((key) => key.startsWith("OPENCODE_")), false);
     assert.equal(call.options.env.FIXTURE_SECRET, undefined);
@@ -1943,6 +2014,74 @@ test("post-Healer JSON validation fails closed on non-passing or unbound officia
   }
 });
 
+test("post-Healer validation requires the official JSON reporter output file", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result }) {
+      if (kind === "playwright-json-validation") {
+        delete options.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
+  );
+});
+
+test("post-Healer test failure returns a dedicated safe Playwright validation error", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const report = JSON.parse(result.stdout);
+      const reportedSpec = report.suites[0].specs[0];
+      const reportedTest = reportedSpec.tests[0];
+      const reportedResult = reportedTest.results[0];
+      reportedSpec.ok = false;
+      reportedTest.status = "unexpected";
+      reportedResult.status = "failed";
+      reportedResult.error = { message: "TOP-SECRET-SENTINEL" };
+      reportedResult.errors = [{ message: "TOP-SECRET-SENTINEL" }];
+      report.stats.expected = 0;
+      report.stats.unexpected = 1;
+      return { ...outputResult(`${JSON.stringify(report)}\n`), exitCode: 1 };
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_PLAYWRIGHT_VALIDATION_FAILED"
+      && error.details?.failedTestCount === 1
+      && error.details?.validationStatus === "failed"
+      && !JSON.stringify(error).includes("TOP-SECRET-SENTINEL")
+    ),
+  );
+});
+
+test("post-Healer validation never parses reporter stdout as the JSON report", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      return {
+        ...result,
+        reportFileContent: result.stdout,
+        stdout: "ordinary Playwright console output\n",
+      };
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.officialValidation.status, "passed");
+});
+
 test("post-Healer validation rejects a staged-spec swap around the official JSON run", async (t) => {
   let swapped = false;
   const prepared = await prepareRuntime(t, {
@@ -2037,6 +2176,24 @@ test("doctor receipt is deterministic inside a fixed TTL and blocks coherently a
     ),
   );
   assert.deepEqual(prepared.harness.calls, []);
+});
+
+test("generation that starts with a fresh doctor lease is not invalidated while it is running", async (t) => {
+  let clock = "2026-07-30T00:00:00.000Z";
+  const prepared = await prepareRuntime(t, {
+    now: () => clock,
+    mutate({ kind, result }) {
+      if (kind === "generation") clock = "2026-07-30T00:06:00.000Z";
+      return result;
+    },
+  });
+  clock = "2026-07-30T00:04:59.999Z";
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.roles.at(-1)?.role, "healer");
 });
 
 test("generation rehashes pinned tool identities before and after all OpenCode work", async (t) => {
@@ -2138,15 +2295,17 @@ test("generation sends business input only over bounded stdin and returns the ex
     output.transcriptReceipt.generationEvidence.generator.checkpoint.sha256,
     rawDigest(output.spec.content),
   );
-  assert.deepEqual(output.transcriptReceipt.generationEvidence.healer.finalRun, {
-    failedTests: [],
-    inputDigest: digest({
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.healer.lastMcpRunInputDigest,
+    digest({
       locations: ["tests/generated/AUT-000001.spec.ts"],
       projects: ["chromium"],
     }),
-    lastRunDigest: rawDigest(`${JSON.stringify({ status: "passed", failedTests: [] })}\n`),
-    status: "passed",
-  });
+  );
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.schemaVersion,
+    "intranet-opencode-generation-evidence.v3",
+  );
   assert.equal(output.transcriptReceipt.generationEvidence.healer.changedSpec, false);
   assert.equal(
     output.transcriptReceipt.digest,
@@ -2192,32 +2351,32 @@ test("generation sends business input only over bounded stdin and returns the ex
   );
 });
 
-test("a clean Healer first pass exports only the exact-spec test_run", async (t) => {
+test("a clean Healer may inspect before and after its exact-spec test_run", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
       if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
       return replaceExportedTools(result, [
         ["read", { filePath: "tests/generated/AUT-000001.spec.ts" }],
+        ["playwright-test_test_list", {}],
         ["playwright-test_test_run", {
           locations: ["tests/generated/AUT-000001.spec.ts"],
           projects: ["chromium"],
         }],
+        ["read", { filePath: "tests/generated/AUT-000001.spec.ts" }],
       ]);
     },
   });
   prepared.harness.reset();
 
-  await assert.rejects(
-    prepared.runtime.scriptDevelopment.develop(
-      fixtureGenerationRequest(prepared.profile.generationProfile),
-    ),
-    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
   );
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.editCount, 0);
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("generation rejects a missing or non-passing final Playwright last-run result", async (t) => {
+test("product-owned JSON validation is authoritative when the Healer last-run is missing or non-passing", async (t) => {
   for (const fixture of [
     { name: "missing", value: null },
     { name: "failed", value: { status: "failed", failedTests: ["fixture"] } },
@@ -2227,19 +2386,22 @@ test("generation rejects a missing or non-passing final Playwright last-run resu
     await t.test(fixture.name, async (subtest) => {
       const prepared = await prepareRuntime(subtest, {
         async mutate({ kind, options, result }) {
-          if (kind !== "generation") return result;
           const lastRunPath = path.join(options.cwd, "test-results", ".last-run.json");
-          if (fixture.value === null) await rm(lastRunPath);
-          else await writeFile(lastRunPath, `${JSON.stringify(fixture.value)}\n`, "utf8");
+          if (kind === "generation") {
+            if (fixture.value === null) await rm(lastRunPath);
+            else await writeFile(lastRunPath, `${JSON.stringify(fixture.value)}\n`, "utf8");
+          }
           return result;
         },
       });
       prepared.harness.reset();
-      await assert.rejects(
-        prepared.runtime.scriptDevelopment.develop(
-          fixtureGenerationRequest(prepared.profile.generationProfile),
-        ),
-        (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+      const output = await prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      );
+      assert.equal(output.roles.at(-1)?.role, "healer");
+      assert.equal(
+        prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+        true,
       );
       assert.deepEqual(await readdir(prepared.stagingRoot), []);
     });
@@ -2264,6 +2426,35 @@ test("Planner export must carry the exact official 1.61 save schema and rendered
   );
 });
 
+test("Planner accepts an official plan with more than one hundred steps", async (t) => {
+  const planInput = officialFixturePlanInput();
+  planInput.suites[0].tests[0].steps = Array.from({ length: 101 }, (_, index) => ({
+    perform: `Perform official step ${index + 1}.`,
+    expect: [`Observe official result ${index + 1}.`],
+  }));
+  const planContent = officialFixturePlanContent(planInput);
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        await writeFile(path.join(options.cwd, "plans", "AUT-000001.plan.md"), planContent, "utf8");
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      const save = exported.messages[0].parts.find(({ tool }) => (
+        tool === "playwright-test_planner_save_plan"
+      ));
+      save.state.input = structuredClone(planInput);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.plan.content, planContent);
+});
+
 test("Generator must read the exact saved plan before setup", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
@@ -2280,6 +2471,26 @@ test("Generator must read the exact saved plan before setup", async (t) => {
     ),
     (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
   );
+});
+
+test("Generator may reread the exact saved plan before setup", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const [message] = exported.messages;
+      const exactPlanRead = structuredClone(message.parts[0]);
+      exactPlanRead.id = "prt_repeated_plan_read";
+      exactPlanRead.callID = "call_repeated_plan_read";
+      message.parts.splice(1, 0, exactPlanRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
 });
 
 test("an unrelated read cannot hide an exact plan read that occurs after Generator setup", async (t) => {
@@ -2505,18 +2716,24 @@ test("a computed fixme already present at the Generator checkpoint fails the rol
   );
 });
 
-test("Healer rejects non-alternating, unconfined, or non-final validation flows", async (t) => {
+test("Healer rejects unconfined edits and missing official validation milestones", async (t) => {
   const specPath = "tests/generated/AUT-000001.spec.ts";
   const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
   const debug = ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }];
   const cases = [
     { name: "debug before initial run", tools: [debug, run] },
-    { name: "consecutive debug", tools: [run, debug, debug, run] },
     { name: "missing final run", tools: [run, debug] },
-    { name: "tool after final run", tools: [run, debug, run, ["read", { filePath: specPath }]] },
     {
       name: "edit before debug",
       tools: [run, ["edit", { filePath: specPath }], debug, run],
+    },
+    {
+      name: "edit after final run",
+      tools: [run, debug, run, ["edit", {
+        filePath: specPath,
+        oldString: "before",
+        newString: "after",
+      }]],
     },
     {
       name: "edit outside exact spec",
@@ -2554,6 +2771,35 @@ test("Healer rejects non-alternating, unconfined, or non-final validation flows"
       assert.deepEqual(await readdir(prepared.stagingRoot), []);
     });
   }
+});
+
+test("Healer may debug multiple failures before editing and rerunning", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = 'test("frozen neutral behavior " + rec.name';
+  const after = 'test("healed neutral behavior " + rec.name';
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      return replaceExportedTools(result, [
+        run,
+        ["playwright-test_test_debug", { test: { id: "fixture-1", title: "fixture 1" } }],
+        ["playwright-test_test_debug", { test: { id: "fixture-2", title: "fixture 2" } }],
+        ["edit", { filePath: specPath, oldString: before, newString: after }],
+        run,
+      ]);
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.debugCount, 2);
 });
 
 test("parent session export must prove the pinned orchestrator provider and model", async (t) => {
@@ -3545,6 +3791,31 @@ test("failure to confirm a session deletion overrides success and fails closed",
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("cleanup failure is retained as secondary evidence without hiding the generation failure", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind === "playwright-json-validation") return outputResult("{not-json\n");
+      if (kind === "delete" && sessionId === "ses_fixture_generator") {
+        return outputResult("ambiguous cleanup output\n");
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_PLAYWRIGHT_JSON_VALIDATION_FAILED"
+      && error.details?.secondaryFailureCodes?.includes(
+        "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+      )
+    ),
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("cancellation before first stdout recovers the exact titled stage session and deletes it", async (t) => {
   const prepared = await prepareRuntime(t, {
     beforeInvoke({ kind }) {
@@ -4141,6 +4412,14 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
     if (typeof mutate === "function") {
       result = await mutate({ kind, options, result, sessionId }) || result;
     }
+    if (kind === "playwright-json-validation" && options.env.PLAYWRIGHT_JSON_OUTPUT_FILE) {
+      await mkdir(path.dirname(options.env.PLAYWRIGHT_JSON_OUTPUT_FILE), { recursive: true });
+      await writeFile(
+        options.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
+        String(result.reportFileContent ?? result.stdout ?? ""),
+        "utf8",
+      );
+    }
     if (
       kind === "delete"
       && new RegExp(`Session ${escapeRegExp(sessionId)} deleted`, "i").test(result.stdout)
@@ -4313,31 +4592,38 @@ function officialFixturePlanInput() {
   };
 }
 
-function officialFixturePlanContent() {
-  return [
-    "# Neutral behavior plan",
+function officialFixturePlanContent(params = officialFixturePlanInput()) {
+  const lines = [
+    `# ${params.name}`,
     "",
     "## Application Overview",
     "",
-    "One governed Playwright scenario generated from the frozen AutomationTask.",
+    params.overview,
     "",
     "## Test Scenarios",
-    "",
-    "### 1. Neutral behavior",
-    "",
-    "**Seed:** `tests/seed.spec.ts`",
-    "",
-    "#### 1.1. Neutral behavior",
-    "",
-    "**File:** `tests/generated/AUT-000001.spec.ts`",
-    "",
-    "**Steps:**",
-    "  1. Navigate through the governed seed setup.",
-    "    - expect: The reviewed neutral behavior is available.",
-    "  2. -",
-    "    - expect: The generated assertion reads expected values from rec.data.",
-    "",
-  ].join("\n");
+  ];
+  for (let suiteIndex = 0; suiteIndex < params.suites.length; suiteIndex += 1) {
+    const suite = params.suites[suiteIndex];
+    lines.push("", `### ${suiteIndex + 1}. ${suite.name}`, "", `**Seed:** \`${suite.seedFile}\``);
+    for (let testIndex = 0; testIndex < suite.tests.length; testIndex += 1) {
+      const plannedTest = suite.tests[testIndex];
+      lines.push(
+        "",
+        `#### ${suiteIndex + 1}.${testIndex + 1}. ${plannedTest.name}`,
+        "",
+        `**File:** \`${plannedTest.file}\``,
+        "",
+        "**Steps:**",
+      );
+      for (let stepIndex = 0; stepIndex < plannedTest.steps.length; stepIndex += 1) {
+        const step = plannedTest.steps[stepIndex];
+        lines.push(`  ${stepIndex + 1}. ${step.perform ?? "-"}`);
+        for (const expectation of step.expect) lines.push(`    - expect: ${expectation}`);
+      }
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
 }
 
 function fixtureProfileConfiguration({

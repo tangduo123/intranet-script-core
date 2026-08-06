@@ -470,21 +470,8 @@ test("production factory preserves official Planner Generator Healer evidence th
     rawFixtureDigest(transcript.generationEvidence.generator.checkpoint.content),
   );
   assert.equal(
-    transcript.generationEvidence.healer.finalSpecDigest,
-    rawFixtureDigest(candidate.spec.content),
-  );
-  assert.deepEqual(transcript.generationEvidence.healer.finalRun, {
-    failedTests: [],
-    inputDigest: fixtureDigest({
-      locations: ["tests/generated/AUT-000001.spec.ts"],
-      projects: ["chromium"],
-    }),
-    lastRunDigest: rawFixtureDigest(`${JSON.stringify({ status: "passed", failedTests: [] })}\n`),
-    status: "passed",
-  });
-  assert.equal(
     transcript.generationEvidence.schemaVersion,
-    "intranet-opencode-generation-evidence.v2",
+    "intranet-opencode-generation-evidence.v3",
   );
   const officialValidation = transcript.generationEvidence.healer.officialValidation;
   assert.deepEqual(officialValidation, {
@@ -507,6 +494,17 @@ test("production factory preserves official Planner Generator Healer evidence th
     reportDigest: officialValidation.reportDigest,
   });
   assert.match(officialValidation.reportDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(transcript.generationEvidence.healer, {
+    changedSpec: false,
+    debugCount: 0,
+    editCount: 0,
+    finalSpecDigest: rawFixtureDigest(candidate.spec.content),
+    lastMcpRunInputDigest: fixtureDigest({
+      locations: ["tests/generated/AUT-000001.spec.ts"],
+      projects: ["chromium"],
+    }),
+    officialValidation,
+  });
 
   const restarted = await createWorkbench();
   const restartedDiagnosis = await restarted.preflightGeneration({
@@ -1340,6 +1338,10 @@ function createOfflineRuntimeProcessHarness({ fakeCliPath, playwrightCliPath }) 
             }
           : options,
       });
+    }
+    if (kind === "playwright-json-validation" && options.env.PLAYWRIGHT_JSON_OUTPUT_FILE) {
+      await mkdir(path.dirname(options.env.PLAYWRIGHT_JSON_OUTPUT_FILE), { recursive: true });
+      await writeFile(options.env.PLAYWRIGHT_JSON_OUTPUT_FILE, result.stdout, "utf8");
     }
     if (kind === "delete" && new RegExp(`Session ${escapeRegExp(sessionId)} deleted`, "i").test(result.stdout)) {
       rootSessions.delete(sessionId);

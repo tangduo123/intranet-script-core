@@ -1841,8 +1841,21 @@ test("task freshness changing during generation blocks the commit and publishes 
   const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
     headers: projectHeaders,
   });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
 
   assert.deepEqual([generated.status, generated.body.code], [409, "GENERATION_FRESHNESS_CHANGED"]);
+  assert.equal(generated.body.details.diagnostics.phase, "finalization");
+  assert.equal(
+    governance.body.audit.some(({ id, eventType, failureCode, failurePhase }) => (
+      id === generated.body.details.diagnostics.auditId
+      && eventType === "script-version.generation-failed"
+      && failureCode === "GENERATION_FRESHNESS_CHANGED"
+      && failurePhase === "finalization"
+    )),
+    true,
+  );
   assert.deepEqual(listed.body.scriptVersions, []);
 });
 
@@ -2086,8 +2099,21 @@ test("doctor stable capability binding drift during generation blocks the commit
     `/api/intranet/tasks/${task.id}/script-versions`,
     { headers: projectHeaders },
   );
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
 
   assert.deepEqual([generated.status, generated.body.code], [409, "GENERATION_DOCTOR_CHANGED"]);
+  assert.equal(generated.body.details.diagnostics.phase, "finalization");
+  assert.equal(
+    governance.body.audit.some(({ id, eventType, failureCode, failurePhase }) => (
+      id === generated.body.details.diagnostics.auditId
+      && eventType === "script-version.generation-failed"
+      && failureCode === "GENERATION_DOCTOR_CHANGED"
+      && failurePhase === "finalization"
+    )),
+    true,
+  );
   assert.deepEqual(candidates.body.scriptVersions, []);
 });
 
@@ -3456,7 +3482,9 @@ test("candidate output rejects resolved target, proxy, and NO_PROXY material wit
         [generated.status, generated.body.code],
         [409, "GENERATION_SENSITIVE_CONTENT_REJECTED"],
       );
-      assert.deepEqual(generated.body.details, { blockers: ["RESOLVED_SENSITIVE_VALUE"] });
+      assert.deepEqual(generated.body.details.blockers, ["RESOLVED_SENSITIVE_VALUE"]);
+      assert.equal(generated.body.details.diagnostics.phase, "generation");
+      assert.match(generated.body.details.diagnostics.auditId, /^AUD-\d{6}$/);
       assert.equal(JSON.stringify(generated.body).includes(fixtureCase.persisted), false);
       assert.deepEqual(candidates.body.scriptVersions, []);
       assert.equal(JSON.stringify(governance.body).includes(fixtureCase.persisted), false);
@@ -5175,14 +5203,73 @@ test("a managed process failure returns a stable safe code and records a redacte
   });
 
   assert.deepEqual([generated.status, generated.body.code], [504, "GENERATION_PROCESS_TIMEOUT"]);
-  assert.deepEqual(generated.body.details, { stdoutBytes: 321, stderrBytes: 123 });
+  assert.deepEqual(
+    { stdoutBytes: generated.body.details.stdoutBytes, stderrBytes: generated.body.details.stderrBytes },
+    { stdoutBytes: 321, stderrBytes: 123 },
+  );
+  assert.deepEqual(
+    {
+      taskId: generated.body.details.diagnostics.taskId,
+      phase: generated.body.details.diagnostics.phase,
+      governancePath: generated.body.details.diagnostics.governancePath,
+    },
+    {
+      taskId: task.id,
+      phase: "generation-process",
+      governancePath: "/api/intranet/governance",
+    },
+  );
+  assert.match(generated.body.details.diagnostics.auditId, /^AUD-\d{6}$/);
+  assert.match(generated.body.details.diagnostics.generationRequestId, /^GEN-[A-Z0-9]{24}$/);
+  assert.equal(Number.isSafeInteger(generated.body.details.diagnostics.durationMs), true);
+  assert.equal(generated.body.details.diagnostics.durationMs >= 0, true);
   assert.equal(JSON.stringify(generated.body).includes("TOP-SECRET-SENTINEL"), false);
   assert.deepEqual(listed.body.scriptVersions, []);
   const failures = governance.body.audit.filter(({ eventType }) => eventType === "script-version.generation-failed");
   assert.equal(failures.length, 1);
   assert.equal(failures[0].failureCode, "GENERATION_PROCESS_TIMEOUT");
+  assert.equal(failures[0].failurePhase, "generation-process");
+  assert.equal(failures[0].durationMs, generated.body.details.diagnostics.durationMs);
+  assert.deepEqual(failures[0].failureDetails, { stderrBytes: 123, stdoutBytes: 321 });
   assert.deepEqual(failures[0].processBytes, { stdout: 321, stderr: 123 });
   assert.equal(JSON.stringify(governance.body).includes("TOP-SECRET-SENTINEL"), false);
+});
+
+test("an unknown generation failure keeps only its safe governance reference", async (t) => {
+  const combination = fixtureCombination();
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        throw new Error("TOP-SECRET-SENTINEL at C:\\private\\model-output.txt");
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-safe-unknown-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+
+  assert.deepEqual([generated.status, generated.body.code], [500, "INTRANET_INTERNAL_ERROR"]);
+  assert.deepEqual(Object.keys(generated.body.details), ["diagnostics"]);
+  assert.equal(generated.body.details.diagnostics.taskId, task.id);
+  assert.equal(generated.body.details.diagnostics.phase, "generation");
+  assert.match(generated.body.details.diagnostics.auditId, /^AUD-\d{6}$/);
+  assert.equal(JSON.stringify(generated.body).includes("TOP-SECRET-SENTINEL"), false);
+  assert.equal(JSON.stringify(generated.body).includes("private"), false);
 });
 
 test("a role-harness policy failure returns one stable redacted contract code", async (t) => {
@@ -5220,10 +5307,17 @@ test("a role-harness policy failure returns one stable redacted contract code", 
   });
 
   assert.deepEqual([generated.status, generated.body.code], [409, "GENERATION_ROLE_CONTRACT_VIOLATION"]);
-  assert.deepEqual(generated.body.details, { blocker: "ROLE_TOOL_FORBIDDEN", role: "generator" });
+  assert.deepEqual(
+    { blocker: generated.body.details.blocker, role: generated.body.details.role },
+    { blocker: "ROLE_TOOL_FORBIDDEN", role: "generator" },
+  );
+  assert.equal(generated.body.details.diagnostics.phase, "agent-flow");
+  assert.match(generated.body.details.diagnostics.auditId, /^AUD-\d{6}$/);
   assert.equal(JSON.stringify(generated.body).includes("TOP-SECRET-SENTINEL"), false);
   const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
   assert.equal(failure.failureCode, "GENERATION_ROLE_CONTRACT_VIOLATION");
+  assert.equal(failure.failurePhase, "agent-flow");
+  assert.deepEqual(failure.failureDetails, { blocker: "ROLE_TOOL_FORBIDDEN", role: "generator" });
   assert.equal(JSON.stringify(failure).includes("TOP-SECRET-SENTINEL"), false);
 });
 
@@ -5658,7 +5752,7 @@ function fixtureTranscriptReceipt({
       { role: "playwright-test-healer", status: "passed" },
     ],
     generationEvidence: {
-      schemaVersion: "intranet-opencode-generation-evidence.v2",
+      schemaVersion: "intranet-opencode-generation-evidence.v3",
       planner: {
         planDigest,
         saveInputDigest: "9".repeat(64),
@@ -5676,12 +5770,7 @@ function fixtureTranscriptReceipt({
         debugCount,
         editCount,
         finalSpecDigest: rawDigest(output.spec.content),
-        finalRun: {
-          status: "passed",
-          failedTests: [],
-          inputDigest: "a".repeat(64),
-          lastRunDigest: "b".repeat(64),
-        },
+        lastMcpRunInputDigest: "a".repeat(64),
         officialValidation,
       },
     },

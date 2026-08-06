@@ -357,7 +357,7 @@ export async function createInstalledOpenCodeRuntime({
       await assertProfileIdentity();
       await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
-      const doctor = await (simpleMode ? runSimpleDoctor : runDoctor)({
+      const doctor = await (simpleMode ? runSimpleDoctorWithRetry : runDoctor)({
         assets,
         env,
         inheritOpenCodeUserEnvironment: simpleMode,
@@ -526,7 +526,7 @@ export async function createInstalledOpenCodeRuntime({
           prefix: "generation-",
           datasetFixture: createDatasetFixture(request),
           mutablePaths: [paths.plan, paths.spec, "test-results/.last-run.json"],
-          requiredMutablePaths: [paths.plan, paths.spec, "test-results/.last-run.json"],
+          requiredMutablePaths: [paths.plan, paths.spec],
         });
         const stageRunProcess = createStageProcessRunner({ runProcess, stage, tooling });
         const sessions = {
@@ -575,7 +575,6 @@ export async function createInstalledOpenCodeRuntime({
           await verifyStageManifest(stage);
           await assertTargetIdentity(generationTarget);
           await assertToolingIdentity(tooling);
-          assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
           if (result?.exitCode !== 0) {
             collectSessionIdsBestEffort(result?.stdout, sessions);
             throw runtimeError(
@@ -604,14 +603,12 @@ export async function createInstalledOpenCodeRuntime({
             paths,
           });
           const output = materialized.output;
-          const stagedOutput = materialized.evidence;
           const transcript = await verifyRoleTranscripts({
             allowedToolsByRole: assets.allowedToolsByRole,
             command: tooling.cli.commandPath,
             environment: stage.environment,
             openCodeVersion: generationDoctor.openCodeVersion,
             output,
-            lastRun: materialized.lastRun,
             parentSessionId: sessions.parent,
             paths,
             profile,
@@ -620,7 +617,7 @@ export async function createInstalledOpenCodeRuntime({
             signal: request.signal,
             stageDirectory: stage.directory,
           });
-          const healerEvidence = transcript.generationEvidence.healer;
+          const healerEvidence = transcript.roleEvidence.healer;
           const executionDisposition = classifyGenerationSpecExecution(output.spec.content, {
             healerCompleted: true,
             healerFixmeProvenance: Boolean(
@@ -628,16 +625,6 @@ export async function createInstalledOpenCodeRuntime({
               && healerEvidence.debugCount > 0
               && healerEvidence.editCount > 0
             ),
-          });
-          await verifyPlaywrightListSmoke({
-            environment: stage.playwrightEnvironment,
-            paths,
-            runProcess: stageRunProcess,
-            signal: request.signal,
-            specContent: output.spec.content,
-            stageDirectory: stage.directory,
-            target: generationTarget,
-            tooling,
           });
           const officialValidation = await verifyOfficialPlaywrightJsonValidation({
             environment: stage.playwrightEnvironment,
@@ -652,17 +639,16 @@ export async function createInstalledOpenCodeRuntime({
             tooling,
           });
           const generationEvidence = {
-            ...transcript.generationEvidence,
-            schemaVersion: "intranet-opencode-generation-evidence.v2",
+            ...transcript.roleEvidence,
+            schemaVersion: "intranet-opencode-generation-evidence.v3",
             healer: {
-              ...healerEvidence,
+              ...transcript.roleEvidence.healer,
               officialValidation,
             },
           };
           await verifyStageManifest(stage);
           await assertTargetIdentity(generationTarget);
           await assertToolingIdentity(tooling);
-          assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
           const bindings = {
             inputDigest: request.inputDigest,
             generationRequestDigest: digestGenerationRequest(request),
@@ -688,7 +674,11 @@ export async function createInstalledOpenCodeRuntime({
             transcriptDigest: digest({
               parent: transcript.parent,
               sessions: transcript.conclusions,
-              stagedOutput: { ...stagedOutput, officialValidationDigest: digest(officialValidation) },
+              stagedOutput: {
+                ...materialized.evidence,
+                officialValidationDigest: digest(officialValidation),
+                reportDigest: officialValidation.reportDigest,
+              },
             }),
           };
           resultValue = {
@@ -706,11 +696,11 @@ export async function createInstalledOpenCodeRuntime({
             sessions,
             stage,
           });
-          if (cleanupError) primaryError = cleanupError;
+          if (cleanupError) primaryError = retainSecondaryFailure(primaryError, cleanupError);
           try {
             await assertToolingIdentity(tooling);
           } catch (error) {
-            primaryError = error;
+            primaryError = retainSecondaryFailure(primaryError, error);
           }
         }
         if (primaryError) throw primaryError;
@@ -3531,7 +3521,7 @@ function validateVolatileStageInventory(inventory, volatileDirectories) {
   }
 }
 
-function validateLastRunState(bytes) {
+function validateLastRunState(bytes, { requirePassed = false } = {}) {
   let value;
   try {
     value = JSON.parse(bytes.toString("utf8"));
@@ -3540,10 +3530,17 @@ function validateLastRunState(bytes) {
   }
   if (
     !hasExactKeys(value, ["failedTests", "status"])
-    || value.status !== "passed"
+    || !new Set(["failed", "interrupted", "passed", "timedout"]).has(value.status)
     || !Array.isArray(value.failedTests)
-    || value.failedTests.length !== 0
+    || value.failedTests.some((testId) => typeof testId !== "string")
   ) throw stageManifestError();
+  if (requirePassed && (value.status !== "passed" || value.failedTests.length !== 0)) {
+    throw runtimeError(
+      502,
+      "GENERATION_PLAYWRIGHT_VALIDATION_FAILED",
+      "The final product-owned Playwright validation did not pass.",
+    );
+  }
   return value;
 }
 
@@ -3676,6 +3673,20 @@ function providerAuthenticationSensitiveValues(value) {
   };
   visit(parsed);
   return [...values];
+}
+
+async function runSimpleDoctorWithRetry(options) {
+  try {
+    return await runSimpleDoctor(options);
+  } catch (error) {
+    if (
+      error?.blockerCode !== "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"
+      || !Array.isArray(error.missingCapabilities)
+      || error.missingCapabilities.length !== 1
+      || error.missingCapabilities[0] !== "generation.completion-v1"
+    ) throw error;
+    return runSimpleDoctor(options);
+  }
 }
 
 async function runSimpleDoctor({
@@ -4367,7 +4378,12 @@ function verifyEffectiveConfig({ assets, environment, model: _model, stdout }) {
     ) throw blocker("GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID");
     if (desired.prompt !== undefined) {
       const promptName = ROLE_CONTRACTS.find(({ role }) => role === name)?.promptName;
-      const allowedPrompts = new Set([desired.prompt, assets.prompts[promptName]]);
+      const shippedPrompt = assets.prompts[promptName];
+      const allowedPrompts = new Set([
+        desired.prompt,
+        shippedPrompt,
+        shippedPrompt.endsWith("\n") ? shippedPrompt.slice(0, -1) : shippedPrompt,
+      ]);
       if (!allowedPrompts.has(actual.prompt)) {
         throw blocker("GENERATION_OPENCODE_EFFECTIVE_CONFIG_INVALID");
       }
@@ -4882,13 +4898,6 @@ async function materializeStagedOutput({
   ) throw runtimeError(502, "GENERATION_OPENCODE_OUTPUT_BINDING_INVALID", "OpenCode output did not bind to the governed files.");
   const plan = await readStagedRegularFile(directory, paths.plan);
   const spec = await readStagedRegularFile(directory, paths.spec);
-  let lastRunBytes;
-  try {
-    lastRunBytes = await readStageManifestFile(directory, "test-results/.last-run.json", 64 * 1024);
-  } catch {
-    throw stageManifestError();
-  }
-  const lastRun = validateLastRunState(lastRunBytes);
   const output = {
     protocolVersion: generationOutputProtocolVersion,
     roles: [
@@ -4908,13 +4917,8 @@ async function materializeStagedOutput({
   return {
     output,
     evidence: {
-      lastRunDigest: rawDigest(lastRunBytes),
       planDigest: rawDigest(plan),
       specDigest: rawDigest(spec),
-    },
-    lastRun: {
-      ...lastRun,
-      digest: rawDigest(lastRunBytes),
     },
   };
 }
@@ -4938,7 +4942,6 @@ async function verifyRoleTranscripts({
   command,
   environment,
   openCodeVersion,
-  lastRun,
   output,
   parentSessionId,
   paths,
@@ -4985,92 +4988,9 @@ async function verifyRoleTranscripts({
   }
   return {
     conclusions,
-    generationEvidence: bindOfficialRoleGenerationEvidence({ conclusions, lastRun, output, paths }),
     parent,
+    roleEvidence: inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }),
   };
-}
-
-async function verifyPlaywrightListSmoke({
-  environment,
-  paths,
-  runProcess,
-  signal,
-  specContent,
-  stageDirectory,
-  target,
-  tooling,
-}) {
-  await assertTargetIdentity(target);
-  await assertToolingIdentity(tooling);
-  let beforeSpec;
-  try {
-    beforeSpec = await readStageManifestFile(stageDirectory, paths.spec, 1024 * 1024);
-  } catch {
-    throw playwrightListValidationError();
-  }
-  const expectedSpec = Buffer.from(specContent, "utf8");
-  if (!beforeSpec.equals(expectedSpec) || rawDigest(beforeSpec) !== rawDigest(expectedSpec)) {
-    throw playwrightListValidationError();
-  }
-  let result;
-  let processFailure = null;
-  try {
-    result = await runProcess({
-      command: tooling.node.commandPath,
-      args: [
-        tooling.playwright.commandPath,
-        "test",
-        "--list",
-        "--config",
-        "playwright.config.ts",
-      ],
-      cwd: stageDirectory,
-      env: environment,
-      timeoutMs: 60_000,
-      signal,
-      maxStdoutBytes: 2 * 1024 * 1024,
-      maxStderrBytes: 1024 * 1024,
-    });
-  } catch (error) {
-    processFailure = error;
-  }
-  await assertTargetIdentity(target);
-  await assertToolingIdentity(tooling);
-  let afterSpec;
-  try {
-    afterSpec = await readStageManifestFile(stageDirectory, paths.spec, 1024 * 1024);
-  } catch {
-    throw playwrightListValidationError();
-  }
-  if (
-    !afterSpec.equals(expectedSpec)
-    || rawDigest(afterSpec) !== rawDigest(expectedSpec)
-    || !afterSpec.equals(beforeSpec)
-  ) {
-    throw playwrightListValidationError();
-  }
-  if (processFailure) {
-    if (processFailure?.code === "PROCESS_ABORTED" || processFailure?.code === "PROCESS_TIMEOUT") {
-      throw processFailure;
-    }
-    throw playwrightListValidationError();
-  }
-  const listed = String(result?.stdout || "").replaceAll("\\", "/");
-  if (
-    result?.exitCode !== 0
-    || !listed.includes(path.posix.basename(paths.seed))
-    || !listed.includes(path.posix.basename(paths.spec))
-  ) {
-    throw playwrightListValidationError();
-  }
-}
-
-function playwrightListValidationError() {
-  return runtimeError(
-    502,
-    "GENERATION_PLAYWRIGHT_LIST_FAILED",
-    "Playwright could not collect the governed staged tests.",
-  );
 }
 
 async function verifyOfficialPlaywrightJsonValidation({
@@ -5097,6 +5017,12 @@ async function verifyOfficialPlaywrightJsonValidation({
   if (!beforeSpec.equals(expectedSpec) || rawDigest(beforeSpec) !== rawDigest(expectedSpec)) {
     throw playwrightJsonValidationError();
   }
+  const reportPath = path.join(
+    stageDirectory,
+    STAGE_RUNTIME_DIRECTORY,
+    `playwright-validation-${randomBytes(16).toString("hex")}.json`,
+  );
+  assertInside(stageDirectory, reportPath);
   let result;
   let processFailure = null;
   try {
@@ -5116,7 +5042,10 @@ async function verifyOfficialPlaywrightJsonValidation({
         "json",
       ],
       cwd: stageDirectory,
-      env: environment,
+      env: {
+        ...environment,
+        PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
+      },
       timeoutMs: 300_000,
       signal,
       maxStdoutBytes: 8 * 1024 * 1024,
@@ -5140,16 +5069,36 @@ async function verifyOfficialPlaywrightJsonValidation({
   ) {
     throw playwrightJsonValidationError();
   }
-  if (processFailure) {
-    if (processFailure?.code === "PROCESS_ABORTED" || processFailure?.code === "PROCESS_TIMEOUT") {
-      throw processFailure;
-    }
-    throw playwrightJsonValidationError();
+  if (processFailure?.code === "PROCESS_ABORTED") throw processFailure;
+  if (processFailure?.code === "PROCESS_TIMEOUT") {
+    throw runtimeError(
+      504,
+      "GENERATION_PLAYWRIGHT_VALIDATION_TIMEOUT",
+      "The final Playwright validation timed out.",
+    );
   }
-  if (result?.exitCode !== 0) throw playwrightJsonValidationError();
-  const reportBytes = Buffer.from(String(result.stdout || ""), "utf8");
-  if (reportBytes.length === 0 || reportBytes.length > 8 * 1024 * 1024) {
-    throw playwrightJsonValidationError();
+  let reportBytes;
+  try {
+    reportBytes = await readRegularFile(reportPath, {
+      blockerCode: "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
+      maxBytes: STAGE_VOLATILE_LIMITS[STAGE_RUNTIME_DIRECTORY],
+      requirePathIdentity: true,
+    });
+  } catch {
+    throw runtimeError(
+      502,
+      "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
+      "The official Playwright JSON reporter did not produce its result file.",
+    );
+  }
+  const exitedUnsuccessfully = processFailure?.code === "PROCESS_EXIT_NONZERO"
+    || (result && result.exitCode !== 0);
+  if (processFailure && !exitedUnsuccessfully) throw playwrightJsonValidationError();
+  if (exitedUnsuccessfully) {
+    throw playwrightValidationFailed(summarizeOfficialPlaywrightFailure(reportBytes, {
+      stageDirectory,
+      specPath: paths.spec,
+    }));
   }
   const records = Array.isArray(request?.frozenInput?.dataset?.records)
     ? request.frozenInput.dataset.records
@@ -5379,6 +5328,86 @@ function normalizeReportedSpecPath(value) {
   }
 }
 
+function summarizeOfficialPlaywrightFailure(reportBytes, { stageDirectory, specPath }) {
+  let report;
+  try {
+    report = JSON.parse(reportBytes.toString("utf8"));
+  } catch {
+    throw playwrightJsonValidationError();
+  }
+  const project = report?.config?.projects;
+  const stats = report?.stats;
+  if (
+    !isPlainObject(report)
+    || !Array.isArray(report.errors)
+    || !Array.isArray(report.suites)
+    || !Array.isArray(project)
+    || project.length !== 1
+    || project[0]?.id !== PROJECT_NAME
+    || project[0]?.name !== PROJECT_NAME
+    || !isExactPlaywrightOutputDirectory(project[0]?.outputDir, stageDirectory)
+    || !isPlainObject(stats)
+    || !["expected", "flaky", "skipped", "unexpected"].every((key) => (
+      Number.isSafeInteger(stats[key]) && stats[key] >= 0
+    ))
+  ) throw playwrightJsonValidationError();
+  const stagedSpecPath = normalizeStageLogicalPath(specPath);
+  if (!stagedSpecPath.startsWith("tests/")) throw playwrightJsonValidationError();
+  const expectedSpecPath = stagedSpecPath.slice("tests/".length);
+  const pendingSuites = [...report.suites];
+  const resultStatuses = [];
+  let traversedNodes = 0;
+  while (pendingSuites.length > 0) {
+    const suite = pendingSuites.pop();
+    traversedNodes += 1;
+    if (
+      traversedNodes > 10_000
+      || !isPlainObject(suite)
+      || (suite.suites !== undefined && !Array.isArray(suite.suites))
+      || (suite.specs !== undefined && !Array.isArray(suite.specs))
+    ) throw playwrightJsonValidationError();
+    if (suite.suites) pendingSuites.push(...suite.suites);
+    for (const spec of suite.specs || []) {
+      if (!isPlainObject(spec) || normalizeReportedSpecPath(spec.file) !== expectedSpecPath) {
+        throw playwrightJsonValidationError();
+      }
+      if (!Array.isArray(spec.tests)) throw playwrightJsonValidationError();
+      for (const reportedTest of spec.tests) {
+        if (
+          !isPlainObject(reportedTest)
+          || reportedTest.projectId !== PROJECT_NAME
+          || reportedTest.projectName !== PROJECT_NAME
+          || !Array.isArray(reportedTest.results)
+        ) throw playwrightJsonValidationError();
+        for (const reportedResult of reportedTest.results) {
+          if (!isPlainObject(reportedResult) || typeof reportedResult.status !== "string") {
+            throw playwrightJsonValidationError();
+          }
+          if (["failed", "timedOut", "interrupted"].includes(reportedResult.status)) {
+            resultStatuses.push(reportedResult.status);
+          }
+        }
+      }
+    }
+  }
+  const failedTestCount = Math.max(stats.unexpected, resultStatuses.length);
+  if (failedTestCount === 0 && report.errors.length === 0) throw playwrightJsonValidationError();
+  const validationStatus = resultStatuses.includes("timedOut")
+    ? "timedout"
+    : resultStatuses.includes("interrupted") ? "interrupted" : "failed";
+  return { failedTestCount, validationStatus };
+}
+
+function playwrightValidationFailed(details) {
+  const error = runtimeError(
+    502,
+    "GENERATION_PLAYWRIGHT_VALIDATION_FAILED",
+    "The final Playwright validation did not pass.",
+  );
+  error.details = details;
+  return error;
+}
+
 function playwrightJsonValidationError() {
   return runtimeError(
     502,
@@ -5572,7 +5601,7 @@ function verifyToolLifecycle({ role, toolEvents, output, paths }) {
       setupEvents.length !== 1
       || readEvents.length !== 1
       || writeEvents.length !== 1
-      || planReads.length !== 1
+      || planReads.length < 1
       || tools.slice(0, index(setup)).some((tool) => !["glob", "grep", "ls", "read"].includes(tool))
       || planReadIndex < 0
       || planReadIndex >= index(setup)
@@ -5601,21 +5630,12 @@ function verifyToolLifecycle({ role, toolEvents, output, paths }) {
   const runTool = "playwright-test_test_run";
   const debugTool = "playwright-test_test_debug";
   const lifecycle = tools.filter((tool) => tool === runTool || tool === debugTool);
-  const runOnly = tools.length === 1 && tools[0] === runTool;
-  const debugFlow = lifecycle.length >= 3
-    && lifecycle.length % 2 === 1
-    && lifecycle.every((tool, eventIndex) => (
-      eventIndex % 2 === 0
-        ? tool === runTool
-        : tool === debugTool
-    ))
-    && tools[0] === runTool
-    && tools.at(-1) === runTool;
   const fileEdits = toolEvents.flatMap((event, eventIndex) => (
     event.tool === "edit" || event.tool === "write" ? [{ ...event, eventIndex }] : []
   ));
   if (
-    (!runOnly && !debugFlow)
+    lifecycle.length === 0
+    || lifecycle[0] !== runTool
     || lifecycle.at(-1) !== runTool
     || toolEvents.filter(({ tool }) => tool === runTool).some(({ input }) => (
       !hasExactKeys(input, ["locations", "projects"])
@@ -5688,7 +5708,6 @@ function validateOfficialPlannerSave({ input, output, paths }) {
     || plannedTest.file !== paths.spec
     || !Array.isArray(plannedTest.steps)
     || plannedTest.steps.length === 0
-    || plannedTest.steps.length > 100
   ) throw toolSequenceError();
   for (const step of plannedTest.steps) {
     const expectedKeys = step?.perform === undefined ? ["expect"] : ["expect", "perform"];
@@ -5697,7 +5716,6 @@ function validateOfficialPlannerSave({ input, output, paths }) {
       || (step.perform !== undefined && !validPlannerText(step.perform))
       || !Array.isArray(step.expect)
       || step.expect.length === 0
-      || step.expect.length > 100
       || step.expect.some((expectation) => !validPlannerText(expectation))
     ) throw toolSequenceError();
   }
@@ -5712,7 +5730,6 @@ function validateOfficialPlannerSave({ input, output, paths }) {
 function validPlannerText(value) {
   return typeof value === "string"
     && value.length > 0
-    && Buffer.byteLength(value, "utf8") <= 64 * 1024
     && !value.includes("\0");
 }
 
@@ -5751,7 +5768,7 @@ function renderOfficialPlaywright161Plan(params) {
   return lines.join("\n");
 }
 
-function bindOfficialRoleGenerationEvidence({ conclusions, lastRun, output, paths }) {
+function inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }) {
   const planner = conclusions.find(({ role }) => role === "playwright-test-planner")?.lifecycleEvidence;
   const generator = conclusions.find(({ role }) => role === "playwright-test-generator")?.lifecycleEvidence;
   const healer = conclusions.find(({ role }) => role === "playwright-test-healer")?.lifecycleEvidence;
@@ -5761,10 +5778,6 @@ function bindOfficialRoleGenerationEvidence({ conclusions, lastRun, output, path
     || generator.planDigest !== rawDigest(output.plan.content)
     || generator.checkpoint.path !== paths.spec
     || generator.checkpoint.sha256 !== rawDigest(generator.checkpoint.content)
-    || lastRun?.status !== "passed"
-    || !Array.isArray(lastRun.failedTests)
-    || lastRun.failedTests.length !== 0
-    || !SHA256_PATTERN.test(String(lastRun.digest || ""))
   ) throw toolSequenceError();
   let replayed = generator.checkpoint.content;
   for (const edit of healer.edits) {
@@ -5794,12 +5807,7 @@ function bindOfficialRoleGenerationEvidence({ conclusions, lastRun, output, path
       debugCount: healer.debugCount,
       editCount: healer.edits.length,
       finalSpecDigest: rawDigest(output.spec.content),
-      finalRun: {
-        failedTests: [],
-        inputDigest: healer.finalRunInputDigest,
-        lastRunDigest: lastRun.digest,
-        status: "passed",
-      },
+      lastMcpRunInputDigest: healer.finalRunInputDigest,
     },
   };
 }
@@ -5857,7 +5865,9 @@ async function cleanupRun({
         maxStdoutBytes: 64 * 1024,
         maxStderrBytes: 64 * 1024,
       });
-      if (result?.exitCode !== 0 || !confirmsSessionDeletion(result.stdout, sessionId)) cleanupFailed = true;
+      const deletionConfirmed = confirmsSessionDeletion(result?.stdout, sessionId)
+        || confirmsSessionDeletion(result?.stderr, sessionId);
+      if (result?.exitCode !== 0 || !deletionConfirmed) cleanupFailed = true;
     } catch {
       cleanupFailed = true;
     }
@@ -5881,9 +5891,11 @@ async function cleanupRun({
 }
 
 function parseRootSessionList(stdout) {
+  const source = String(stdout || "").trim();
+  if (!source) return [];
   let value;
   try {
-    value = JSON.parse(String(stdout || "").trim());
+    value = JSON.parse(source);
   } catch {
     throw new Error("invalid session list");
   }
@@ -5996,18 +6008,17 @@ function validateTranscriptReceipt({
 function validReceiptGenerationEvidence(evidence, output, request) {
   const checkpoint = evidence?.generator?.checkpoint;
   const healer = evidence?.healer;
-  const finalRun = healer?.finalRun;
   const officialValidation = healer?.officialValidation;
   if (
     !hasExactKeys(evidence, ["generator", "healer", "planner", "schemaVersion"])
-    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v2"
+    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v3"
     || !hasExactKeys(evidence.planner, ["planDigest", "saveInputDigest"])
     || !hasExactKeys(evidence.generator, ["checkpoint", "planDigest"])
     || !hasExactKeys(checkpoint, ["content", "path", "sha256"])
     || !hasExactKeys(healer, [
-      "changedSpec", "debugCount", "editCount", "finalRun", "finalSpecDigest", "officialValidation",
+      "changedSpec", "debugCount", "editCount", "finalSpecDigest", "lastMcpRunInputDigest",
+      "officialValidation",
     ])
-    || !hasExactKeys(finalRun, ["failedTests", "inputDigest", "lastRunDigest", "status"])
     || !Object.values(evidence.planner).every((value) => SHA256_PATTERN.test(String(value || "")))
     || !SHA256_PATTERN.test(String(evidence.generator.planDigest || ""))
     || checkpoint.path !== output?.spec?.path
@@ -6022,11 +6033,7 @@ function validReceiptGenerationEvidence(evidence, output, request) {
     || healer.editCount < 0
     || healer.finalSpecDigest !== rawDigest(String(output?.spec?.content || ""))
     || healer.changedSpec !== (checkpoint.content !== output?.spec?.content)
-    || finalRun.status !== "passed"
-    || !Array.isArray(finalRun.failedTests)
-    || finalRun.failedTests.length !== 0
-    || !SHA256_PATTERN.test(String(finalRun.inputDigest || ""))
-    || !SHA256_PATTERN.test(String(finalRun.lastRunDigest || ""))
+    || !SHA256_PATTERN.test(String(healer.lastMcpRunInputDigest || ""))
     || !validOfficialPlaywrightValidationReceipt(officialValidation, {
       expectedDisposition: expectedGenerationExecutionDisposition({
         healer,
@@ -6427,6 +6434,21 @@ function runtimeError(status, code, message) {
   error.status = status;
   error.code = code;
   return error;
+}
+
+function retainSecondaryFailure(primaryError, secondaryError) {
+  if (!primaryError) return secondaryError;
+  const secondaryCode = String(secondaryError?.code || "");
+  if (!/^[A-Z][A-Z0-9_]{2,127}$/.test(secondaryCode)) return primaryError;
+  const existingDetails = isPlainObject(primaryError.details) ? primaryError.details : {};
+  const existingCodes = Array.isArray(existingDetails.secondaryFailureCodes)
+    ? existingDetails.secondaryFailureCodes.filter((code) => /^[A-Z][A-Z0-9_]{2,127}$/.test(code))
+    : [];
+  primaryError.details = {
+    ...existingDetails,
+    secondaryFailureCodes: [...new Set([...existingCodes, secondaryCode])],
+  };
+  return primaryError;
 }
 
 function createDoctorLease(now) {

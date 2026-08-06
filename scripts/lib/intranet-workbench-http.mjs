@@ -713,8 +713,43 @@ function sendCaughtError(response, error) {
   const message = !hasExplicitStatus || status === 500
     ? "An internal intranet workbench error occurred."
     : String(error?.message || "The intranet request failed.");
-  const details = !hasExplicitStatus || status === 500 ? undefined : error?.details;
+  const safeDiagnostics = sanitizeGenerationDiagnostics(error?.details?.diagnostics);
+  const details = !hasExplicitStatus || status === 500
+    ? (safeDiagnostics ? { diagnostics: safeDiagnostics } : undefined)
+    : error?.details;
   return sendError(response, status, code, message, details);
+}
+
+function sanitizeGenerationDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const auditId = value.auditId === null ? null : String(value.auditId || "");
+  const generationRequestId = String(value.generationRequestId || "");
+  const taskId = String(value.taskId || "");
+  const phase = String(value.phase || "");
+  if (
+    (auditId !== null && !/^AUD-\d{6}$/u.test(auditId))
+    || !/^GEN-[A-Z0-9]{24}$/u.test(generationRequestId)
+    || !/^AUT-\d{6}$/u.test(taskId)
+    || !new Set([
+      "agent-flow",
+      "configuration",
+      "finalization",
+      "generation",
+      "generation-process",
+      "playwright-validation",
+    ]).has(phase)
+    || !Number.isSafeInteger(value.durationMs)
+    || value.durationMs < 0
+    || value.governancePath !== "/api/intranet/governance"
+  ) return null;
+  return {
+    auditId,
+    generationRequestId,
+    taskId,
+    phase,
+    durationMs: value.durationMs,
+    governancePath: "/api/intranet/governance",
+  };
 }
 
 function sendError(response, status, code, message, details) {

@@ -23,6 +23,13 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 打开 `http://127.0.0.1:4318/intranet`，在设置中填写被测系统 URL，然后输入用例并点击
 “生成 Playwright 脚本”。URL 可在页面中修改，不属于安装参数。
 
+生成过程保留 Playwright 官方的 Planner → Generator → Healer 分工。Healer 完成后，产品会
+重新运行一次生成的 spec，并用 Playwright 官方 JSON reporter 收集最终验证结果；只有这次
+新鲜验证通过才会交付脚本；MCP 阶段是否产生 `.last-run` 都不替代最终结果。
+
+测试数据可使用页面中的友好字段表单，也可切换到“高级 JSON”。高级模式接受完整的
+`{"records":[...]}`，也兼容把一个普通 JSON 对象作为默认记录；每条已启用记录生成一个测试。
+
 [首次使用完整指南](release/docs/USER-GUIDE.zh-CN.md)提供可直接复制的校验、解包和启动命令。
 
 ## OpenCode 前提
@@ -35,6 +42,10 @@ OpenCode 或将原生可执行文件加入 `PATH`；若未登录，只运行 `op
 
 安装、setup、start 和打开页面都不会调用 OpenCode 或模型。只有用户点击“生成
 Playwright 脚本”时，产品才会调用 OpenCode。
+
+生成失败时，页面错误区和“设置”会给出可安全复制的诊断引用；本机也可查询
+`GET /api/intranet/governance`。产品不提供模型输出或 stdout 的明文日志。不要为排错手工
+编辑实例状态，也不要分享密钥、认证文件或原始测试数据。
 
 ## 文档
 
