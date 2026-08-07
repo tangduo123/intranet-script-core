@@ -599,6 +599,8 @@ test("the intranet control-center process starts fail-closed and removes its pid
     "INTRANET_OPENCODE_STAGING_ROOT",
     "INTRANET_CONTROL_HOST",
     "OPENCODE_CLI_PATH",
+    "OPENCODE_MODEL",
+    "OPENCODE_VARIANT",
     "AIAUTOTEST_NODE_PATH",
     "AIAUTOTEST_PLAYWRIGHT_CLI_PATH",
     "AIAUTOTEST_TARGET_BASE_URL",
@@ -702,30 +704,25 @@ test("the intranet control-center process starts fail-closed and removes its pid
   const doctor = await doctorResponse.json();
   assert.equal(doctorResponse.status, 200, JSON.stringify(doctor));
   assert.equal(doctor.ready, false);
-  assert.deepEqual(doctor.blockers, ["GENERATION_DOCTOR_NOT_RUN"]);
-  assert.equal(doctor.combination.provider, "");
-  assert.equal(doctor.combination.model, "");
-  assert.deepEqual(doctor.supportedCombination, doctor.combination);
+  assert.deepEqual(doctor.blockers, [
+    "EXECUTION_PROFILE_NOT_READY",
+    "GENERATION_OPENCODE_MODEL_SELECTION_REQUIRED",
+  ]);
+  assert.equal(doctor.combination, null);
+  assert.equal(doctor.supportedCombination, null);
   assert.equal(doctor.doctorReceipt, null);
   assert.equal(doctor.compatibility.status, "revalidation-required");
   assert.equal(Object.hasOwn(doctor.compatibility, "observedVersion"), false);
-  assert.equal(doctor.toolAvailable, true);
-  assert.equal(doctor.toolStatus, "available");
+  assert.equal(doctor.toolAvailable, false);
+  assert.equal(doctor.toolStatus, "unavailable");
   assert.deepEqual(doctor.compatibility.missingCapabilities, []);
-  assert.deepEqual(doctor.profileBinding, { passedToService: true, loaded: true });
+  assert.deepEqual(doctor.profileBinding, { passedToService: null, loaded: false });
   assert.deepEqual(doctor.recoveryActions.map(({ id }) => id), [
+    "verify-generation-profile",
     "revalidate-opencode-capabilities",
     "refresh-readiness",
   ]);
-  assert.match(doctor.profiles[0].digest, /^[a-f0-9]{64}$/u);
-  assert.deepEqual(doctor.profiles, [{
-    id: "PROFILE-LOCAL",
-    version: 1,
-    digest: doctor.profiles[0].digest,
-    reviewStatus: "approved",
-    targetRef: { kind: "runtime-configurable-target", id: "TARGET-LOCAL" },
-    secretRefs: [],
-  }]);
+  assert.deepEqual(doctor.profiles, []);
 
   const executeResponse = await fetch(`${baseUrl}/api/intranet/tasks/AUT-SMOKE/execute`, {
     method: "POST",

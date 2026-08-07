@@ -2,10 +2,10 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "intranet-script-core-0.1.0-rc.17",
-  "documentNamespace": "urn:aiautotest:sbom:intranet-script-core:0.1.0-rc.17",
+  "name": "intranet-script-core-0.1.0-rc.18",
+  "documentNamespace": "urn:aiautotest:sbom:intranet-script-core:0.1.0-rc.18",
   "creationInfo": {
-    "created": "2026-08-06T12:09:34Z",
+    "created": "2026-08-07T13:17:01Z",
     "creators": [
       "Tool: AIAutoTest deterministic release process"
     ]
@@ -14,7 +14,7 @@
     {
       "name": "intranet-script-core",
       "SPDXID": "SPDXRef-Package-Product",
-      "versionInfo": "0.1.0-rc.17",
+      "versionInfo": "0.1.0-rc.18",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",

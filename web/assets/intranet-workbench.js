@@ -16,6 +16,11 @@ const AUTH_MODEL_BLOCKERS = new Set([
   "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
   "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
 ]);
+const MODEL_SELECTION_BLOCKERS = new Set([
+  "GENERATION_OPENCODE_MODEL_SELECTION_REQUIRED",
+  "GENERATION_OPENCODE_MODEL_SELECTION_INVALID",
+  "GENERATION_OPENCODE_VARIANT_SELECTION_INVALID",
+]);
 const RECHECK_BLOCKERS = new Set([
   "GENERATION_DOCTOR_NOT_RUN",
   "GENERATION_DOCTOR_RECEIPT_EXPIRED",
@@ -1260,6 +1265,13 @@ function readinessPresentation(report) {
       ? report.recoveryActions.map((action) => action?.id).filter((value) => typeof value === "string")
       : [],
   );
+  if ([...blockers].some((code) => MODEL_SELECTION_BLOCKERS.has(code))) {
+    return {
+      status: "blocked",
+      label: "尚未为产品选择 OpenCode 模型",
+      detail: "请先运行 opencode models，选择该用户可用的 provider/model；启动本地服务前设置 OPENCODE_MODEL=<provider/model>。OPENCODE_VARIANT 是可选项，仅在当前 provider 和 OpenCode 实际支持时设置，然后重启服务。",
+    };
+  }
   if ([...blockers].some((code) => TOOL_MISSING_BLOCKERS.has(code)) || !toolAvailable(report)) {
     return {
       status: "blocked",

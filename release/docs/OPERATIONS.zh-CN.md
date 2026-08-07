@@ -1,14 +1,18 @@
 # 日常运维
 
-首次使用只需 `install → setup → start`。以下命令用于已经安装后的日常维护，均通过解包
-目录中的 `release/AIAutoTest.ps1` 调用。
+首次使用依次执行 `install → setup → 设置 OPENCODE_MODEL → start`。以下命令用于已经安装
+后的日常维护，均通过解包目录中的 `release/AIAutoTest.ps1` 调用。
 
 ## 启动与停止
 
 ```powershell
+$env:OPENCODE_MODEL = "<provider/model>" # 先用 opencode models 选择并替换占位符
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
 ```
+
+`OPENCODE_VARIANT` 是可选项，仅当用户当前的 CLI、provider 和模型支持时设置。产品不保存
+这些选择；从新的 PowerShell 会话启动时应重新提供必需的 `OPENCODE_MODEL`。
 
 服务只监听本机 loopback。默认页面为 `http://127.0.0.1:4318/intranet`。不要将它代理、
 转发或绑定为共享服务。
@@ -25,11 +29,18 @@ OpenCode、模型或被测系统。生成问题优先按页面“设置”中的
 
 - 未找到 OpenCode：修复 `PATH` 并重启服务；
 - 未登录：由用户运行 `opencode auth login`，再运行 `opencode auth list`；
+- 模型未配置或不适用：运行 `opencode models`，把选中的 `provider/model` 写入必需的
+  `OPENCODE_MODEL`，再重启服务；
+- 参数不支持：若 OpenCode 返回 `unknown option`，先确认当前 CLI 的参数能力；错误来自可选
+  variant 时，删除 `OPENCODE_VARIANT` 并重启，不能通过删掉必需的模型选择来绕过；
+- capability 不足：若缺少所需的命令、参数或 JSON 能力，保留页面的安全诊断引用，直接用
+  用户自己的 CLI 核对公开命令；可以建议升级 OpenCode 或使用具备这些能力的发行版本；
 - URL 无效：在页面修改被测系统 URL；
 - 用例或生成错误：草稿会保留，修复后再次点击生成。
 
-不得读取或打印 `auth.json` 来诊断登录。不要把内部配置、用户用例或生成脚本粘贴到公开
-日志。
+产品不使用 `opencode --version` 作为准入条件，也不声称字面上支持所有旧版本；准入依据是
+实际命令、参数与 JSON 输出能力。不得读取或打印 `auth.json` 来诊断登录。不要把内部配置、
+用户用例或生成脚本粘贴到公开日志。
 
 ## 命令结果
 

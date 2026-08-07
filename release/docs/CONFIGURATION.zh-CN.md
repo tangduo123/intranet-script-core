@@ -18,11 +18,13 @@
 ## OpenCode 状态
 
 产品从启动进程的 `PATH` 自动发现 OpenCode。页面设置仅显示“可用”或“需要处理”以及
-可执行的恢复建议，不要求用户选择版本。
+可执行的恢复建议，不要求用户选择版本。产品不调用 `opencode --version` 做准入，而是验证
+实际生成所需的命令、参数与 JSON 输出能力；能力缺失时可以建议升级。
 
 - 未找到：在产品之外安装 OpenCode，或把原生可执行文件目录加入 `PATH`，然后重启服务；
 - 未登录：由用户运行 `opencode auth login`，再运行 `opencode auth list` 确认状态；
-- 模型不可用：运行 `opencode models` 确认至少有一个候选模型；
+- 模型未配置或不可用：运行 `opencode models`，选择该用户自己的 `provider/model`，再按
+  下节设置必需变量；
 - 生成失败：先按页面提示修复，再重新点击“生成 Playwright 脚本”。
 
 上述检查可交给安装方 agent 执行，但 agent 只应运行公开 CLI 命令并把结果归纳为“已找到、
@@ -32,6 +34,25 @@
 产品和自动化操作者不得定位、读取、复制、打印或持久化 `auth.json`，也不得把认证文件
 内容粘贴进页面。认证仍由 OpenCode 自己管理。
 
+## Generation 模型
+
+产品不内置 provider、模型或 variant。`OPENCODE_MODEL=<provider/model>` 是 simple
+Generation 必需的启动环境配置；先从 `opencode models` 的结果选择，再在启动服务前设置：
+
+```powershell
+$env:OPENCODE_MODEL = "<provider/model>"
+```
+
+`OPENCODE_VARIANT` 是可选项。仅当当前 OpenCode CLI、provider 和模型明确支持相应 variant
+时才设置，例如 `$env:OPENCODE_VARIANT = "<variant>"`；不支持或不需要时保持未设置。
+doctor 与正式生成会把同一选择作为明确参数透传。两个变量不得包含 token、cookie 或其他
+secret，修改后应停止并重新启动服务。产品不把选择固化到 Release 或实例配置；每次从新
+PowerShell 会话启动服务，都应在该会话重新提供必需的 `OPENCODE_MODEL`。
+
+产品不会读取全局 `opencode.jsonc` 来猜测选择。临时 Generation 配置与用户全局配置隔离；
+isolated stage 只保留 OpenCode 自己读取认证存储所需的宿主目录，产品仍不读取任何认证
+文件。
+
 ## 本机端口
 
 默认端口是 `4318`。服务停止时可幂等地修改端口：
@@ -40,8 +61,9 @@
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>" -Port <PORT>
 ```
 
-随后重新运行 `start` 并打开对应的 `http://127.0.0.1:<PORT>/intranet`。端口必须可用，
-服务 host 固定为 loopback，不能配置为局域网或公网地址。
+随后在同一会话确认已设置 `OPENCODE_MODEL`，重新运行 `start` 并打开对应的
+`http://127.0.0.1:<PORT>/intranet`。端口必须可用，服务 host 固定为 loopback，不能配置为
+局域网或公网地址。
 
 ## 用例输入
 

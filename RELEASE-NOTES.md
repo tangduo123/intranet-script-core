@@ -1,3 +1,56 @@
+# intranet-script-core 0.1.0-rc.18
+
+`0.1.0-rc.18` fixes simple Generation preflight without binding the product to
+the model configuration or software version of the machine that built it.
+
+What changed for users:
+
+- OpenCode remains an external prerequisite discovered from `PATH`. Users
+  confirm their own authentication with `opencode auth list` and inspect their
+  available `provider/model` choices with `opencode models`.
+- simple Generation requires the deployment to set
+  `OPENCODE_MODEL=<provider/model>` before service start. `OPENCODE_VARIANT` is
+  optional and is passed only when the user's CLI, provider, and model support
+  the selected variant. The product contains no built-in provider, model, or
+  variant choice.
+- Doctor and generation pass the same deployment-owned selection explicitly,
+  so the request-private stage does not depend on a global OpenCode model
+  configuration or allow an unrelated automatic fallback to define behavior.
+- The request-private OpenCode configuration remains isolated. The stage keeps
+  only the host directories OpenCode itself needs to read its authentication
+  store and uses authentication through the public CLI; the product never
+  reads, copies, persists, logs, or prints `auth.json` or another authentication
+  file.
+- Admission does not use `opencode --version` and does not claim literal support
+  for every old release. It checks the commands, arguments, and JSON output
+  capabilities Generation actually needs; when those capabilities are absent,
+  recovery guidance may recommend upgrading OpenCode.
+- The strict reviewed completion contract remains in force. Capability or
+  argument failures remain actionable instead of being widened into acceptance
+  of provider-specific wrapper fields.
+- Release purity prohibits a build username, drive letter, host absolute path,
+  concrete provider/model/variant selection, or OpenCode version from becoming
+  part of the rc.18 payload.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.18.zip`
+- `intranet-script-core-0.1.0-rc.18.zip.sha256`
+- `intranet-script-core-0.1.0-rc.18.build-receipt.json`
+
+Release assets must be generated from the clean tagged rc.18 source with the
+reviewed release builder. Editing an official ZIP in place invalidates payload
+integrity and is not a supported remediation.
+
+Release verification does not call a real model or an external system under
+test. Those connections remain deliberate user actions after local setup.
+
+The published rc.17 source and release notes remain immutable: commit
+`823bb55b28c8dae455eb3738e91ecc139fd499d9`, tree
+`7936256ab41d38d7cb20e023ab4be118f9924873`, and annotated tag object
+`cd42fb4b3af79a0434ba37c7874be9daaf9f31cd`. The complete rc.17 section and all
+older release history below it are preserved byte for byte.
+
 # intranet-script-core 0.1.0-rc.17
 
 `0.1.0-rc.17` restores the practical data-driven workflow and makes the

@@ -62,7 +62,7 @@ const supportedManifest = JSON.parse(await readFile(
 const supportedCombination = supportedManifest.combinations[0];
 const fixtureRuntimeByGenerationProfile = new WeakMap();
 
-test("the default runtime uses the local OpenCode model only after the user starts generation", async (t) => {
+test("the default runtime explicitly selects the configured OpenCode model and variant at preflight", async (t) => {
   const hostHome = path.join(os.tmpdir(), "fixture-opencode-user-home");
   const prepared = await prepareRuntime(t, {
     simpleRuntime: true,
@@ -72,10 +72,25 @@ test("the default runtime uses the local OpenCode model only after the user star
       USERPROFILE: hostHome,
       APPDATA: path.join(hostHome, "AppData", "Roaming"),
       LOCALAPPDATA: path.join(hostHome, "AppData", "Local"),
+      OPENCODE_MODEL: "fixture-provider/fixture-model",
+      OPENCODE_VARIANT: "max",
+    },
+    mutate({ kind, options, result }) {
+      if (
+        kind !== "preflight"
+        || options.args[options.args.indexOf("--model") + 1] === "fixture-provider/fixture-model"
+        && options.args[options.args.indexOf("--variant") + 1] === "max"
+      ) return result;
+      const events = parseEvents(result.stdout);
+      const text = events.find((event) => event.type === "text");
+      text.part.text = JSON.stringify({ status: "ok", echoed: JSON.parse(text.part.text) });
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
     },
   });
 
   assert.equal(prepared.harness.calls.length, 0);
+  assert.equal(prepared.runtime.diagnosis.combination.provider, "fixture-provider");
+  assert.equal(prepared.runtime.diagnosis.combination.model, "fixture-provider/fixture-model");
   assert.equal(
     typeof prepared.runtime.scriptDevelopment.getTargetConfiguration,
     "function",
@@ -119,13 +134,142 @@ test("the default runtime uses the local OpenCode model only after the user star
   assert.ok(
     prepared.harness.calls.indexOf(debugConfigCall) < prepared.harness.calls.indexOf(preflightCall),
   );
-  assert.equal(preflightCall.options.args.includes("--model"), false);
-  assert.equal(preflightCall.options.env.OPENCODE_MODEL, undefined);
+  assert.equal(
+    preflightCall.options.args[preflightCall.options.args.indexOf("--model") + 1],
+    "fixture-provider/fixture-model",
+  );
+  assert.equal(preflightCall.options.args[preflightCall.options.args.indexOf("--variant") + 1], "max");
+  assert.equal(preflightCall.options.env.OPENCODE_MODEL, "fixture-provider/fixture-model");
   assert.equal(preflightCall.options.env.OPENCODE_AUTH_CONTENT, undefined);
   assert.equal(preflightCall.options.env.HOME, hostHome);
   assert.equal(preflightCall.options.env.USERPROFILE, hostHome);
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("the default runtime requires an operator-selected model and never chooses one for the user", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: undefined,
+      OPENCODE_VARIANT: undefined,
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_OPENCODE_MODEL_SELECTION_REQUIRED"],
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("the default runtime rejects an orphan variant instead of pairing it with a hidden model", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: undefined,
+      OPENCODE_VARIANT: "fixture-variant",
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.blockers,
+    ["GENERATION_OPENCODE_VARIANT_SELECTION_INVALID"],
+  );
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("the default runtime leaves the provider-specific variant optional", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: "another-provider/another-model",
+      OPENCODE_VARIANT: undefined,
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  assert.equal(diagnosis.combination.provider, "another-provider");
+  assert.equal(diagnosis.combination.model, "another-provider/another-model");
+  assert.equal(diagnosis.doctorReceipt.capabilityBinding.variant, null);
+  const preflightCall = prepared.harness.calls.find(({ kind }) => kind === "preflight");
+  assert.equal(preflightCall.options.args.includes("--variant"), false);
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  const generationCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
+  assert.equal(
+    generationCall.options.args[generationCall.options.args.indexOf("--model") + 1],
+    "another-provider/another-model",
+  );
+  assert.equal(generationCall.options.args.includes("--variant"), false);
+});
+
+test("the default runtime passes unfamiliar safe model and variant identifiers without a product whitelist", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: "custom+provider/model~preview",
+      OPENCODE_VARIANT: "reasoning=maximum",
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  assert.equal(diagnosis.combination.model, "custom+provider/model~preview");
+  const preflightCall = prepared.harness.calls.find(({ kind }) => kind === "preflight");
+  assert.equal(
+    preflightCall.options.args[preflightCall.options.args.indexOf("--model") + 1],
+    "custom+provider/model~preview",
+  );
+  assert.equal(
+    preflightCall.options.args[preflightCall.options.args.indexOf("--variant") + 1],
+    "reasoning=maximum",
+  );
+});
+
+test("the default runtime rejects an invalid model selection before invoking OpenCode", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: "fixture-provider/model with spaces",
+      OPENCODE_VARIANT: "max",
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_OPENCODE_MODEL_SELECTION_INVALID"]);
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("the default runtime rejects an invalid variant selection before invoking OpenCode", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: "fixture-provider/fixture-model",
+      OPENCODE_VARIANT: "max --verbose",
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, ["GENERATION_OPENCODE_VARIANT_SELECTION_INVALID"]);
+  assert.equal(prepared.harness.calls.length, 0);
 });
 
 test("simple runtime isolates ambient OpenCode config while preserving user authentication storage", async (t) => {
@@ -197,6 +341,10 @@ test("simple generation pins the model observed by the first user-triggered pref
   const prepared = await prepareRuntime(t, {
     simpleRuntime: true,
     runPreflight: false,
+    envOverrides: {
+      OPENCODE_MODEL: "fixture-provider/fixture-model",
+      OPENCODE_VARIANT: "max",
+    },
   });
   await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
   const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
@@ -214,6 +362,50 @@ test("simple generation pins the model observed by the first user-triggered pref
     generationCall.options.args[generationCall.options.args.indexOf("--model") + 1],
     "fixture-provider/fixture-model",
   );
+  assert.equal(generationCall.options.args[generationCall.options.args.indexOf("--variant") + 1], "max");
+});
+
+test("simple preflight rejects a CLI that ignores the explicitly selected model", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+      const exported = JSON.parse(result.stdout);
+      for (const message of exported.messages) {
+        if (message.info?.role !== "assistant") continue;
+        message.info.providerID = "opencode";
+        message.info.modelID = "big-pickle";
+      }
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED"]);
+  assert.equal(diagnosis.combination.model, "fixture-provider/fixture-model");
+});
+
+test("simple preflight accepts additive metadata in the OpenCode export envelope", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.metadata = { upstream: "additive" };
+      exported.messages[0].metadata = { upstream: "additive" };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
 });
 
 test("simple local doctor reports OpenCode availability without calling a model", async (t) => {
@@ -326,6 +518,64 @@ test("simple preflight retries one transient completion-contract miss in a fresh
   assert.equal(preflightCalls, 2);
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("simple preflight treats unsupported model selection arguments as a capability miss", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result }) {
+      return kind === "preflight"
+        ? {
+            ...result,
+            exitCode: 1,
+            stderr: "unknown option --variant\n",
+            stderrBytes: Buffer.byteLength("unknown option --variant\n"),
+          }
+        : result;
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"]);
+  assert.deepEqual(
+    diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["cli.required-command-arguments"],
+  );
+  assert.equal(prepared.harness.calls.some(({ kind }) => kind === "cli-version"), false);
+});
+
+test("simple preflight preserves an unsupported variant failure when no session was created", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result }) {
+      if (kind === "preflight") {
+        return {
+          ...result,
+          exitCode: 1,
+          stdout: "",
+          stdoutBytes: 0,
+          stderr: "unknown option --variant\n",
+          stderrBytes: Buffer.byteLength("unknown option --variant\n"),
+        };
+      }
+      return kind === "session-list" ? outputResult("[]\n") : result;
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"]);
+  assert.deepEqual(
+    diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["cli.required-command-arguments", "cli.session-delete"],
+  );
 });
 
 test("simple PATH discovery accepts an updated Windows npm wrapper without pinning its text", {
@@ -758,6 +1008,69 @@ test("a different OpenCode version with the same complete protocol contract is a
   assert.equal(output.transcriptReceipt.protocols.export, "opencode-export-role-transcript-v1");
 });
 
+test("OpenCode capability admission does not invoke or parse a version command", async (t) => {
+  const prepared = await prepareRuntime(t, { fakeOpenCodeVersion: "nightly-unparseable" });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.equal(prepared.harness.calls.some(({ kind }) => kind === "cli-version"), false);
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("reviewed preflight accepts additive metadata in the OpenCode export envelope", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.metadata = { upstream: "additive" };
+      exported.messages[0].metadata = { upstream: "additive" };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+});
+
+test("generation accepts additive metadata in OpenCode role export envelopes", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId === "ses_fixture_preflight") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.metadata = { upstream: "additive" };
+      exported.messages[0].metadata = { upstream: "additive" };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("doctor accepts additive metadata in OpenCode session listings", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    runPreflight: false,
+    mutate({ kind, result }) {
+      if (kind !== "session-list") return result;
+      const sessions = JSON.parse(result.stdout).map((session) => ({
+        ...session,
+        metadata: { upstream: "additive" },
+      }));
+      return outputResult(`${JSON.stringify(sessions)}\n`);
+    },
+  });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+});
+
 test("doctor exposes a sanitized capability contract and binds its evidence into the receipt", async (t) => {
   const prepared = await prepareRuntime(t);
   const { compatibility, doctorReceipt } = prepared.runtime.diagnosis;
@@ -990,7 +1303,6 @@ test("doctor proves exact config, model, MCP, auth and tool identities in an iso
   const invocations = harness.calls.map(({ options }) => options.args);
   const preflightCall = harness.calls.find(({ kind }) => kind === "preflight");
   assert.deepEqual(invocations, [
-    ["--version"],
     ["--version"],
     [prepared.playwrightCliPath, "--version"],
     ["--pure", "debug", "config"],
@@ -3172,8 +3484,9 @@ test("PATH-only CLI discovery hashes a regular executable and rejects a linked s
   });
   assert.equal(prepared.runtime.diagnosis.ready, true);
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, executablePath);
-  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
-  assert.notEqual(prepared.harness.calls[0].options.command, executablePath);
+  const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
+  assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
+  assert.notEqual(debugCall.options.command, executablePath);
 
   const realStage = path.join(temporaryRoot, "real-stage");
   const linkedStage = path.join(temporaryRoot, "linked-stage");
@@ -3204,8 +3517,9 @@ test("Windows explicit npm OpenCode shim resolves to the package-declared native
 
   assert.equal(prepared.runtime.diagnosis.ready, true);
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
-  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
-  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+  const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
+  assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
+  assert.notEqual(debugCall.options.command, npmFixture.nativeCliPath);
 });
 
 test("Windows npm OpenCode accepts a package-manager hardlinked native executable", {
@@ -3223,8 +3537,9 @@ test("Windows npm OpenCode accepts a package-manager hardlinked native executabl
 
   assert.equal(prepared.runtime.diagnosis.ready, true);
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
-  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
-  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+  const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
+  assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
+  assert.notEqual(debugCall.options.command, npmFixture.nativeCliPath);
 });
 
 test("Windows npm hardlink drift cannot replace the private bytes selected for spawn", {
@@ -3242,7 +3557,7 @@ test("Windows npm hardlink drift cannot replace the private bytes selected for s
       return { OPENCODE_CLI_PATH: npmFixture.shimPath };
     },
     async beforeInvoke({ kind, options }) {
-      if (kind !== "cli-version" || attacked) return;
+      if (kind !== "debug-config" || attacked) return;
       attacked = true;
       const selectedBytesBeforeAttack = await readFile(options.command, "utf8");
       const selectedIdentityBeforeAttack = await fs.promises.lstat(options.command);
@@ -3365,8 +3680,9 @@ test("Windows PATH-only npm OpenCode discovery resolves the command shim without
 
   assert.equal(prepared.runtime.diagnosis.ready, true);
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
-  assert.equal(isStrictlyInside(prepared.stagingRoot, prepared.harness.calls[0].options.command), true);
-  assert.notEqual(prepared.harness.calls[0].options.command, npmFixture.nativeCliPath);
+  const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
+  assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
+  assert.notEqual(debugCall.options.command, npmFixture.nativeCliPath);
 });
 
 test("Windows rejects an unrecognized OpenCode command shim before doctor", {
@@ -3969,7 +4285,10 @@ async function prepareRuntime(t, {
     OPENCODE_CLI_PATH: cliPath,
     AIAUTOTEST_NODE_PATH: process.execPath,
     AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
-    ...(simpleRuntime ? {} : {
+    ...(simpleRuntime ? {
+      OPENCODE_MODEL: "fixture-provider/fixture-model",
+      OPENCODE_VARIANT: "max",
+    } : {
       INTRANET_GENERATION_PROFILE_PATH: profilePath,
       FIXTURE_BASE_URL: "http://127.0.0.1:4173",
       FIXTURE_MODEL_ENDPOINT_HOST: "model-gateway.fixture.internal",

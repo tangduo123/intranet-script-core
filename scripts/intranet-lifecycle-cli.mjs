@@ -83,6 +83,8 @@ const SIMPLE_RUNTIME_HOST_ENVIRONMENT_KEYS = Object.freeze([
   "XDG_DATA_HOME",
   "XDG_CACHE_HOME",
   "XDG_STATE_HOME",
+  "OPENCODE_MODEL",
+  "OPENCODE_VARIANT",
 ]);
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const REQUIRED_PAYLOAD_IDENTITIES = Object.freeze([

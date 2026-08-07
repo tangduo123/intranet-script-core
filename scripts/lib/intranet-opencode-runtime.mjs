@@ -124,6 +124,8 @@ const SESSION_ID_PATTERN = /^ses_[a-zA-Z0-9_-]{8,155}$/;
 const SAFE_PACKAGE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+const OPENCODE_MODEL_SELECTION_MAX_BYTES = 1024;
+const OPENCODE_VARIANT_SELECTION_MAX_BYTES = 512;
 const PLACEHOLDER_VALUES = new Set([
   "", "auto", "changeme", "default", "latest", "not-configured", "placeholder", "todo", "unknown", "unset",
 ]);
@@ -154,13 +156,16 @@ const SIMPLE_RUNTIME_ENV_KEYS = new Set([
   ...SAFE_CHILD_ENV_KEYS,
   "APPDATA", "HOME", "LOCALAPPDATA", "USERPROFILE",
   "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+  "OPENCODE_MODEL", "OPENCODE_VARIANT",
   CLI_PATH_ENV, STAGING_ROOT_ENV,
   "AIAUTOTEST_NODE_PATH", "AIAUTOTEST_PLAYWRIGHT_CLI_PATH",
 ]);
 
-// Creates the default local runtime without requiring deployment-time target or
-// model configuration. A sealed deployment profile is still accepted for
-// backwards compatibility when INTRANET_GENERATION_PROFILE_PATH is present.
+// Creates the simple local runtime without a sealed deployment profile. The
+// operator supplies the OpenCode model selection through the launch
+// environment; the SUT target remains configurable in the service session.
+// A sealed deployment profile is still accepted for backwards compatibility
+// when INTRANET_GENERATION_PROFILE_PATH is present.
 export async function createInstalledOpenCodeRuntime({
   workspaceRoot,
   env = process.env,
@@ -178,6 +183,12 @@ export async function createInstalledOpenCodeRuntime({
   const configuredProfilePath = String(env[PROFILE_PATH_ENV] || "").trim();
   const simpleMode = !configuredProfilePath;
   env = simpleMode ? captureSimpleEnvironment(env) : captureEnvironment(env);
+  const simpleModel = simpleMode
+    ? String(env.OPENCODE_MODEL || "").trim()
+    : "";
+  const simpleVariant = simpleMode
+    ? String(env.OPENCODE_VARIANT || "").trim()
+    : "";
   const unverifiedCompatibility = unverifiedOpenCodeCompatibility(env);
   if (typeof runProcess !== "function") throw new TypeError("runProcess must be a function");
   if (typeof now !== "function") throw new TypeError("now must be a function");
@@ -189,6 +200,18 @@ export async function createInstalledOpenCodeRuntime({
   let generationProfiles = [];
   let resolveExecutionTarget = null;
   try {
+    if (simpleMode && !simpleModel && simpleVariant) {
+      throw blocker("GENERATION_OPENCODE_VARIANT_SELECTION_INVALID");
+    }
+    if (simpleMode && !simpleModel) {
+      throw blocker("GENERATION_OPENCODE_MODEL_SELECTION_REQUIRED");
+    }
+    if (simpleMode && !isSafeOpenCodeModelSelection(simpleModel)) {
+      throw blocker("GENERATION_OPENCODE_MODEL_SELECTION_INVALID");
+    }
+    if (simpleMode && simpleVariant && !isSafeOpenCodeVariantSelection(simpleVariant)) {
+      throw blocker("GENERATION_OPENCODE_VARIANT_SELECTION_INVALID");
+    }
     const manifest = await readJsonContract(
       path.join(resolvedWorkspaceRoot, SUPPORT_MANIFEST_PATH),
       "GENERATION_SUPPORT_MANIFEST_INVALID",
@@ -200,7 +223,7 @@ export async function createInstalledOpenCodeRuntime({
     let sealVerification = null;
     let profile;
     if (simpleMode) {
-      profile = createSimpleProfileConfiguration();
+      profile = createSimpleProfileConfiguration({ model: simpleModel });
     } else {
       profilePath = resolveProfilePath(resolvedWorkspaceRoot, configuredProfilePath);
       const preliminaryProfile = normalizeProfileConfiguration(
@@ -299,12 +322,10 @@ export async function createInstalledOpenCodeRuntime({
     let combinationDigest = digest(combination);
     const compatibilityFor = ({
       status,
-      observedVersion = null,
       verifiedCapabilities = [],
       missingCapabilities = [],
     }) => openCodeCompatibility({
       status,
-      observedVersion,
       supported,
       tooling,
       verifiedCapabilities,
@@ -365,6 +386,8 @@ export async function createInstalledOpenCodeRuntime({
         playwrightVersion,
         profile,
         runProcess,
+        simpleModel,
+        simpleVariant,
         stagingRoot,
         supported,
         target: preflightTarget,
@@ -466,7 +489,6 @@ export async function createInstalledOpenCodeRuntime({
         targetConfiguration: publicTargetConfiguration(profile, preflightTarget),
         compatibility: compatibilityFor({
           status: "compatible",
-          observedVersion: doctor.openCodeVersion,
           verifiedCapabilities: doctor.verifiedCapabilities,
         }),
       });
@@ -552,6 +574,7 @@ export async function createInstalledOpenCodeRuntime({
                 "json",
                 "--model",
                 profile.model,
+                ...(simpleVariant ? ["--variant", simpleVariant] : []),
                 "--title",
                 sessions.title,
                 "--dir",
@@ -607,7 +630,6 @@ export async function createInstalledOpenCodeRuntime({
             allowedToolsByRole: assets.allowedToolsByRole,
             command: tooling.cli.commandPath,
             environment: stage.environment,
-            openCodeVersion: generationDoctor.openCodeVersion,
             output,
             parentSessionId: sessions.parent,
             paths,
@@ -846,7 +868,6 @@ export async function createInstalledOpenCodeRuntime({
                 status: error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED"
                   ? "unsupported"
                   : "revalidation-required",
-                observedVersion: error?.observedOpenCodeVersion || null,
                 verifiedCapabilities: error?.verifiedCapabilities || [],
                 missingCapabilities: error?.missingCapabilities || [],
               }),
@@ -1314,11 +1335,8 @@ function normalizeProfileConfiguration(value) {
   if (
     typeof value.provider !== "string"
     || typeof value.model !== "string"
-    || (!isPlaceholder(value.provider) && !SAFE_IDENTIFIER_PATTERN.test(value.provider))
-    || (!isPlaceholder(value.model) && (
-      value.model.length > 240
-      || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}\/[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127}(?:\/[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127})*$/.test(value.model)
-    ))
+    || (!isPlaceholder(value.provider) && !isSafeOpenCodeProviderSelection(value.provider))
+    || (!isPlaceholder(value.model) && !isSafeOpenCodeModelSelection(value.model))
     || !SAFE_IDENTIFIER_PATTERN.test(String(generationProfile.id || ""))
     || !SAFE_IDENTIFIER_PATTERN.test(String(generationProfile.projectId || ""))
     || !Number.isSafeInteger(generationProfile.version)
@@ -1422,7 +1440,8 @@ function validateProfileBindings(profile) {
   }
 }
 
-function createSimpleProfileConfiguration() {
+function createSimpleProfileConfiguration({ model }) {
+  const [provider] = model.split("/");
   const targetRef = Object.freeze({
     kind: "runtime-configurable-target",
     id: "TARGET-LOCAL",
@@ -1444,8 +1463,8 @@ function createSimpleProfileConfiguration() {
   };
   return {
     schemaVersion: "intranet-generation-profile.simple.v1",
-    provider: "",
-    model: "",
+    provider,
+    model,
     generationProfile: Object.freeze({
       ...generationProfilePayload,
       digest: digest(generationProfilePayload),
@@ -1525,13 +1544,14 @@ function createSimpleDoctorCapabilityBinding({
   tooling,
 }) {
   return Object.freeze({
-    schemaVersion: "intranet-opencode-capability-binding.simple.v1",
+    schemaVersion: "intranet-opencode-capability-binding.simple.v2",
     generationProfileDigest: profile.generationProfile.digest,
     targetBindingDigest: profile.targetBinding.digest,
     targetGeneration,
     targetSnapshotDigest: digest(target.capabilityBinding),
     provider: doctor.provider,
     model: doctor.model,
+    variant: doctor.variant || null,
     cliIdentityDigest: tooling.cli.identityDigest,
     nodeIdentityDigest: tooling.node.identityDigest,
     playwrightCliIdentityDigest: tooling.playwright.identityDigest,
@@ -3695,6 +3715,8 @@ async function runSimpleDoctor({
   inheritOpenCodeUserEnvironment,
   profile,
   runProcess,
+  simpleModel,
+  simpleVariant,
   stagingRoot,
   supported,
   target,
@@ -3705,6 +3727,7 @@ async function runSimpleDoctor({
     assets,
     env,
     inheritOpenCodeUserEnvironment,
+    model: simpleModel,
     stagingRoot,
     target,
     tooling,
@@ -3773,6 +3796,8 @@ async function runSimpleDoctor({
           ORCHESTRATOR,
           "--format",
           "json",
+          ...(simpleModel ? ["--model", simpleModel] : []),
+          ...(simpleVariant ? ["--variant", simpleVariant] : []),
           "--title",
           sessions.title,
           "--dir",
@@ -3807,12 +3832,15 @@ async function runSimpleDoctor({
       exported: decodeCapabilityExportJson(exportResult.stdout),
       sessionId: sessions.parent,
     });
+    if (selectedModel.model !== simpleModel) {
+      throw blocker("GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED");
+    }
     verifiedCapabilities.add("cli.export-session-json");
     verifiedCapabilities.add("transcript.export-envelope");
     verifiedCapabilities.add("cli.required-command-arguments");
     capabilityEvidence = {
       config: configEvidence,
-      invocation: "local-default-model",
+      invocation: "explicit-operator-model",
       preflight: preflightEvidence,
       selectedModelDigest: rawDigest(selectedModel.model),
       transcriptEnvelopeDigest: selectedModel.envelopeDigest,
@@ -3820,6 +3848,7 @@ async function runSimpleDoctor({
     value = {
       provider: selectedModel.provider,
       model: selectedModel.model,
+      variant: simpleVariant || null,
       nodeVersion: process.versions.node,
       playwrightVersion: supported.playwrightVersion,
       verifiedCapabilities: OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
@@ -3831,8 +3860,11 @@ async function runSimpleDoctor({
         profileDigest: profile.generationProfile.digest,
       }),
     };
-  } catch (error) {
-    collectSessionIdsBestEffort(error?.eventStdout, sessions);
+  } catch (caughtError) {
+    const error = caughtError?.argumentContractFailure
+      ? capabilityUnsupported(["cli.required-command-arguments"])
+      : caughtError;
+    collectSessionIdsBestEffort(caughtError?.eventStdout, sessions);
     if (error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED") {
       error.verifiedCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
         verifiedCapabilities.has(id) && !error.missingCapabilities.includes(id)
@@ -3848,7 +3880,24 @@ async function runSimpleDoctor({
       sessions,
       stage,
     });
-    if (cleanupError) primaryError = cleanupError;
+    if (cleanupError) {
+      const identityError = cleanupError.code === "GENERATION_TOOL_IDENTITY_CHANGED"
+        ? cleanupError
+        : primaryError?.code === "GENERATION_TOOL_IDENTITY_CHANGED"
+          ? primaryError
+          : null;
+      if (identityError) primaryError = identityError;
+      else if (primaryError?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED") {
+        primaryError = capabilityUnsupported([
+          ...primaryError.missingCapabilities,
+          "cli.session-delete",
+        ], {
+          verifiedCapabilities: [...verifiedCapabilities],
+        });
+      } else {
+        primaryError = retainSecondaryFailure(primaryError, cleanupError);
+      }
+    }
     else if (value) {
       verifiedCapabilities.add("cli.session-list-json");
       verifiedCapabilities.add("cli.session-delete");
@@ -3886,24 +3935,25 @@ function verifySimpleCapabilityExport({ exported, sessionId }) {
     ? exported.messages.filter((message) => message?.info?.role === "assistant")
     : [];
   if (
-    !hasExactKeys(exported, ["info", "messages"])
+    !hasRequiredKeys(exported, ["info", "messages"])
     || !isPlainObject(exported.info)
     || exported.info.id !== sessionId
     || (exported.info.parentID !== undefined && exported.info.parentID !== null)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
-    || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
+    || exported.messages.some((message) => !hasRequiredKeys(message, ["info", "parts"]))
     || assistantMessages.length === 0
   ) throw blocker("GENERATION_OPENCODE_EXPORT_INVALID");
   const identities = assistantMessages.map((message) => {
-    const provider = String(message?.info?.providerID || "");
-    const modelId = String(message?.info?.modelID || "");
+    const provider = message?.info?.providerID;
+    const modelId = message?.info?.modelID;
     if (
       !isPlainObject(message.info)
       || message.info.sessionID !== sessionId
       || message.info.agent !== ORCHESTRATOR
-      || !SAFE_IDENTIFIER_PATTERN.test(provider)
-      || !/^[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127}(?:\/[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,127})*$/.test(modelId)
+      || typeof provider !== "string"
+      || typeof modelId !== "string"
+      || !isSafeOpenCodeModelSelection(`${provider}/${modelId}`)
       || !Array.isArray(message.parts)
       || message.parts.some((part) => part?.type === "tool")
     ) throw blocker("GENERATION_OPENCODE_EXPORT_INVALID");
@@ -3940,7 +3990,6 @@ async function runDoctor({
 }) {
   const verifiedCapabilities = new Set();
   const capabilityEvidence = {};
-  let observedOpenCodeVersion = null;
   const stage = await createStage({
     assets,
     env,
@@ -3962,29 +4011,6 @@ async function runDoctor({
   let configEvidence = null;
   let preflightEvidence = null;
   try {
-    let cliVersion;
-    try {
-      cliVersion = await doctorCommand({
-        blockerCode: "GENERATION_OPENCODE_CLI_UNAVAILABLE",
-        runProcess: stageRunProcess,
-        options: processOptions({
-          command: tooling.cli.commandPath,
-          args: ["--version"],
-          stage,
-        }),
-      });
-      observedOpenCodeVersion = parseOpenCodeVersion(cliVersion.stdout);
-      if (!observedOpenCodeVersion) throw new Error("invalid OpenCode version provenance");
-    } catch {
-      throw capabilityUnsupported(["cli.direct-spawn"]);
-    }
-    const openCodeVersion = observedOpenCodeVersion;
-    verifiedCapabilities.add("cli.direct-spawn");
-    capabilityEvidence.cliSpawn = {
-      observedVersionDigest: rawDigest(openCodeVersion),
-      status: "passed",
-    };
-
     const nodeVersionResult = await doctorCommand({
       blockerCode: "GENERATION_NODE_VERSION_UNAVAILABLE",
       runProcess: stageRunProcess,
@@ -4036,6 +4062,11 @@ async function runDoctor({
       model: profile.model,
       stdout: configResult.stdout,
     });
+    verifiedCapabilities.add("cli.direct-spawn");
+    capabilityEvidence.cliSpawn = {
+      commandIdentityDigest: tooling.cli.identityDigest,
+      status: "passed",
+    };
     verifiedCapabilities.add("cli.debug-config-json");
     verifiedCapabilities.add("config.pure-isolation");
     verifiedCapabilities.add("config.permission-agent-options");
@@ -4173,14 +4204,12 @@ async function runDoctor({
     verifiedCapabilities.add("cli.export-session-json");
     capabilityEvidence.export = verifyCapabilityExportEnvelope({
       exported: capabilityExport,
-      openCodeVersion,
       profile,
       sessionId: sessions.parent,
     });
     verifiedCapabilities.add("transcript.export-envelope");
     capabilityEvidence.commandArguments = {
       invocationShapeDigest: digest([
-        "--version",
         "--pure debug config",
         "--pure models <provider>",
         "--pure mcp list",
@@ -4193,7 +4222,6 @@ async function runDoctor({
     verifiedCapabilities.add("cli.required-command-arguments");
 
     value = {
-      openCodeVersion,
       nodeVersion,
       playwrightVersion: actualPlaywrightVersion,
       verifiedCapabilities: OPENCODE_REQUIRED_CAPABILITIES.filter((id) => verifiedCapabilities.has(id)),
@@ -4220,7 +4248,6 @@ async function runDoctor({
       ? capabilityUnsupported(["cli.required-command-arguments"])
       : caughtError;
     if (error?.blockerCode === "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED") {
-      error.observedOpenCodeVersion = observedOpenCodeVersion;
       error.verifiedCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
         verifiedCapabilities.has(id) && !error.missingCapabilities.includes(id)
       ));
@@ -4247,7 +4274,6 @@ async function runDoctor({
           : []),
         "cli.session-delete",
       ], {
-          observedVersion: observedOpenCodeVersion,
           verifiedCapabilities: [...verifiedCapabilities],
       });
     }
@@ -4533,20 +4559,19 @@ function decodeCapabilityExportJson(stdout) {
   }
 }
 
-function verifyCapabilityExportEnvelope({ exported, openCodeVersion, profile, sessionId }) {
+function verifyCapabilityExportEnvelope({ exported, profile, sessionId }) {
   const assistantMessages = Array.isArray(exported?.messages)
     ? exported.messages.filter((message) => message?.info?.role === "assistant")
     : [];
   const [providerID, ...modelParts] = profile.model.split("/");
   if (
-    !hasExactKeys(exported, ["info", "messages"])
+    !hasRequiredKeys(exported, ["info", "messages"])
     || !isPlainObject(exported.info)
     || exported.info.id !== sessionId
     || (exported.info.parentID !== undefined && exported.info.parentID !== null)
-    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
-    || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
+    || exported.messages.some((message) => !hasRequiredKeys(message, ["info", "parts"]))
     || assistantMessages.length === 0
     || assistantMessages.some((message) => (
       !isPlainObject(message.info)
@@ -4941,7 +4966,6 @@ async function verifyRoleTranscripts({
   allowedToolsByRole,
   command,
   environment,
-  openCodeVersion,
   output,
   parentSessionId,
   paths,
@@ -4960,7 +4984,6 @@ async function verifyRoleTranscripts({
     stageDirectory,
   });
   const parent = verifyExportedParentSession({
-    openCodeVersion,
     parentSessionId,
     profile,
     stdout: parentResult.stdout,
@@ -4977,7 +5000,6 @@ async function verifyRoleTranscripts({
     });
     conclusions.push(verifyExportedRoleSession({
       allowedTools: allowedToolsByRole[roleRef.role],
-      openCodeVersion,
       output,
       parentSessionId,
       paths,
@@ -5447,7 +5469,6 @@ async function exportOpenCodeSession({
 }
 
 function verifyExportedParentSession({
-  openCodeVersion,
   parentSessionId,
   profile,
   stdout,
@@ -5459,14 +5480,13 @@ function verifyExportedParentSession({
     throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_INVALID", "OpenCode emitted an invalid session export.");
   }
   if (
-    !hasExactKeys(exported, ["info", "messages"])
+    !hasRequiredKeys(exported, ["info", "messages"])
     || !isPlainObject(exported.info)
     || exported.info.id !== parentSessionId
     || (exported.info.parentID !== undefined && exported.info.parentID !== null)
-    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
-    || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
+    || exported.messages.some((message) => !hasRequiredKeys(message, ["info", "parts"]))
   ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_PROTOCOL_MISMATCH", "OpenCode session export protocol did not match the supported contract.");
   const assistantMessages = exported.messages.filter((message) => message.info?.role === "assistant");
   const [providerID, ...modelParts] = profile.model.split("/");
@@ -5497,7 +5517,6 @@ function verifyExportedParentSession({
 
 function verifyExportedRoleSession({
   allowedTools,
-  openCodeVersion,
   output,
   parentSessionId,
   paths,
@@ -5512,14 +5531,13 @@ function verifyExportedRoleSession({
     throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_INVALID", "OpenCode emitted an invalid session export.");
   }
   if (
-    !hasExactKeys(exported, ["info", "messages"])
+    !hasRequiredKeys(exported, ["info", "messages"])
     || !isPlainObject(exported.info)
     || exported.info.id !== roleRef.sessionId
     || exported.info.parentID !== parentSessionId
-    || (openCodeVersion && exported.info.version !== openCodeVersion)
     || !Array.isArray(exported.messages)
     || exported.messages.length === 0
-    || exported.messages.some((message) => !hasExactKeys(message, ["info", "parts"]))
+    || exported.messages.some((message) => !hasRequiredKeys(message, ["info", "parts"]))
   ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_PROTOCOL_MISMATCH", "OpenCode session export protocol did not match the supported contract.");
   const assistantMessages = exported.messages.filter((message) => message.info?.role === "assistant");
   const [providerID, ...modelParts] = profile.model.split("/");
@@ -5902,7 +5920,7 @@ function parseRootSessionList(stdout) {
   if (
     !Array.isArray(value)
     || value.some((entry) => (
-      !hasExactKeys(entry, ["created", "directory", "id", "projectId", "title", "updated"])
+      !hasRequiredKeys(entry, ["created", "directory", "id", "projectId", "title", "updated"])
       || !SESSION_ID_PATTERN.test(String(entry.id || ""))
       || typeof entry.title !== "string"
       || !Number.isFinite(entry.updated)
@@ -5912,7 +5930,14 @@ function parseRootSessionList(stdout) {
       || !path.isAbsolute(entry.directory)
     ))
   ) throw new Error("invalid session list");
-  return value;
+  return value.map(({ created, directory, id, projectId, title, updated }) => ({
+    created,
+    directory,
+    id,
+    projectId,
+    title,
+    updated,
+  }));
 }
 
 function createSessionTitle() {
@@ -6283,8 +6308,30 @@ function resolveSafeLocalIdentityPath(filePath) {
   return resolved;
 }
 
-function parseOpenCodeVersion(stdout) {
-  return String(stdout || "").trim().match(/^(?:opencode\s+)?v?(\d+\.\d+\.\d+)$/i)?.[1] || "";
+function isSafeOpenCodeProviderSelection(value) {
+  return isSafeOpenCodeSelectionToken(value, OPENCODE_MODEL_SELECTION_MAX_BYTES)
+    && !value.includes("/");
+}
+
+function isSafeOpenCodeModelSelection(value) {
+  if (!isSafeOpenCodeSelectionToken(value, OPENCODE_MODEL_SELECTION_MAX_BYTES)) return false;
+  const segments = value.split("/");
+  return segments.length >= 2
+    && segments.every((segment) => segment && segment !== "." && segment !== "..")
+    && isSafeOpenCodeProviderSelection(segments[0]);
+}
+
+function isSafeOpenCodeVariantSelection(value) {
+  return isSafeOpenCodeSelectionToken(value, OPENCODE_VARIANT_SELECTION_MAX_BYTES);
+}
+
+function isSafeOpenCodeSelectionToken(value, maxBytes) {
+  return typeof value === "string"
+    && value.length > 0
+    && value === value.trim()
+    && Buffer.byteLength(value, "utf8") <= maxBytes
+    && !value.startsWith("-")
+    && !/[\s\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 }
 
 function parseNodeVersion(stdout) {
@@ -6414,10 +6461,7 @@ function blocker(code) {
   return error;
 }
 
-function capabilityUnsupported(missingCapabilities, {
-  observedVersion = null,
-  verifiedCapabilities = [],
-} = {}) {
+function capabilityUnsupported(missingCapabilities, { verifiedCapabilities = [] } = {}) {
   const allowed = new Set(OPENCODE_REQUIRED_CAPABILITIES);
   const missing = [...new Set(missingCapabilities || [])].filter((id) => allowed.has(id));
   const error = blocker("GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED");
@@ -6425,7 +6469,6 @@ function capabilityUnsupported(missingCapabilities, {
   error.verifiedCapabilities = OPENCODE_REQUIRED_CAPABILITIES.filter((id) => (
     verifiedCapabilities.includes(id) && !missing.includes(id)
   ));
-  error.observedOpenCodeVersion = observedVersion;
   return error;
 }
 
@@ -6525,7 +6568,6 @@ function publicCombination(value) {
 
 function openCodeCompatibility({
   status,
-  observedVersion,
   supported,
   tooling,
   verifiedCapabilities,
@@ -6581,6 +6623,10 @@ function configurationBlocked(blockers) {
 function hasExactKeys(value, keys) {
   return isPlainObject(value)
     && canonicalJson(Object.keys(value).sort()) === canonicalJson([...keys].sort());
+}
+
+function hasRequiredKeys(value, keys) {
+  return isPlainObject(value) && keys.every((key) => Object.hasOwn(value, key));
 }
 
 function escapeRegExp(value) {

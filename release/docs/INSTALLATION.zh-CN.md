@@ -28,11 +28,13 @@ $InstallRoot = "<全新安装目录绝对路径>"
 
 powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" install -PayloadRoot $PayloadRoot -InstallRoot $InstallRoot
 powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" setup -InstallRoot $InstallRoot
+$env:OPENCODE_MODEL = "<provider/model>" # 先用 opencode models 选择并替换占位符
 powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
 ```
 
-`install` 将校验过的 Release 放入内容寻址安装目录；`setup` 写入最小本机配置；`start`
-只启动 loopback 服务。三条命令都必须返回退出码 `0`，且 stdout 首行必须是
+`install` 将校验过的 Release 放入内容寻址安装目录；`setup` 写入最小本机配置；设置
+`OPENCODE_MODEL` 后，`start` 只启动 loopback 服务。三条 lifecycle 命令都必须返回退出码
+`0`，且 stdout 首行必须是
 `INTRANET_LIFECYCLE=PASS` 或 `INTRANET_LIFECYCLE=NOOP`。
 
 默认页面是 `http://127.0.0.1:4318/intranet`。需要其它本机端口时，在启动前运行：
@@ -45,16 +47,24 @@ setup 只接收安装目录和可选本机端口。被测系统 URL 在页面“
 
 ## OpenCode
 
-产品自动从 `PATH` 发现 OpenCode，不安装、不升级也不按版本号选择它。找不到命令时，由
-用户在产品之外安装 OpenCode，或将原生可执行文件目录加入 `PATH`。未登录时只需：
+产品自动从 `PATH` 发现 OpenCode，不安装也不升级它。产品不使用 `opencode --version`
+作为准入条件，也不声称字面上支持每个旧版本；它验证实际命令、参数与 JSON 输出能力。
+能力不足时可以建议升级 OpenCode，但不会仅因版本字符串不同而拒绝。找不到命令时，由
+用户在产品之外安装 OpenCode，或将原生可执行文件目录加入 `PATH`。由用户运行：
 
 ```powershell
 opencode auth login
 opencode auth list
+opencode models
 ```
 
-`auth list` 只用于让用户确认登录状态。产品和自动化操作者不得查找、读取、复制或打印
-`auth.json`，也不得要求用户粘贴该文件内容。
+`auth list` 只让用户确认自己的登录状态；`models` 用于选择该用户可用的
+`provider/model`。安装与 setup 不替用户选择。simple Generation 要求在启动服务前设置
+`OPENCODE_MODEL=<provider/model>`；`OPENCODE_VARIANT` 是可选项，仅当用户的 CLI、provider
+和模型支持该 variant 时设置。这两个变量只承载选择标识，不得放入 token 或其他 secret。
+
+产品和自动化操作者不得查找、读取、复制或打印 `auth.json`，也不得要求用户粘贴该文件
+内容。产品只允许 OpenCode 自己通过宿主目录读取其认证存储。
 
 ## 升级
 
@@ -64,7 +74,7 @@ opencode auth list
 2. `backup` 备份当前实例；
 3. 用新解包目录对同一 `$InstallRoot` 运行 `install`；
 4. 运行 `setup` 绑定当前最小配置；
-5. 运行 `verify`，再运行 `start`；
+5. 运行 `verify`，在当前会话设置用户选择的 `OPENCODE_MODEL`，再运行 `start`；
 6. 打开页面，确认原有用例和脚本，再按需设置被测系统 URL。
 
 ```powershell
@@ -73,6 +83,7 @@ powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest
 powershell.exe -NoProfile -NonInteractive -File "$NewPayloadRoot\release\AIAutoTest.ps1" install -PayloadRoot $NewPayloadRoot -InstallRoot $InstallRoot
 powershell.exe -NoProfile -NonInteractive -File "$NewPayloadRoot\release\AIAutoTest.ps1" setup -InstallRoot $InstallRoot
 powershell.exe -NoProfile -NonInteractive -File "$NewPayloadRoot\release\AIAutoTest.ps1" verify -InstallRoot $InstallRoot
+$env:OPENCODE_MODEL = "<provider/model>" # 先用 opencode models 选择并替换占位符
 powershell.exe -NoProfile -NonInteractive -File "$NewPayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
 ```
 
@@ -101,6 +112,7 @@ powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher rollback -In
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher restore -InstallRoot $InstallRoot -BackupPath $PreUpgradeBackupPath
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher verify -InstallRoot $InstallRoot
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher doctor -InstallRoot $InstallRoot -Scope Platform
+$env:OPENCODE_MODEL = "<provider/model>" # 恢复部署方自己的选择，不从 Release 猜测
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher start -InstallRoot $InstallRoot
 ```
 

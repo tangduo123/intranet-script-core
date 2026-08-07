@@ -7,13 +7,25 @@ or access to an external SUT.
 ## First-use contract
 
 Use Windows PowerShell 5.1 with `-NoProfile -NonInteractive` and invoke only the
-shipped `release/AIAutoTest.ps1` dispatcher:
+shipped `release/AIAutoTest.ps1` dispatcher. Install and setup first, then use
+the external OpenCode CLI to confirm authentication and choose one of that
+user's available models. Set the selection in the same PowerShell session that
+starts the service:
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -InstallRoot "<INSTALL_ROOT>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>" -Port 4318
+opencode auth list
+opencode models
+$env:OPENCODE_MODEL = "<provider/model>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
 ```
+
+`OPENCODE_MODEL=<provider/model>` is required for simple Generation. Replace
+the placeholder with a value from that user's `opencode models` output.
+`OPENCODE_VARIANT` is optional: set it to a user-selected variant only when the
+installed CLI, provider, and model support that variant; otherwise leave it
+unset. Neither selection is a credential.
 
 `setup` is idempotent and target-independent. Its only inputs are `InstallRoot`
 and the optional loopback `Port`; configure the SUT URL later in the loopback UI.
@@ -36,6 +48,10 @@ nonzero exit or `INTRANET_LIFECYCLE=FAIL` as failure; do not wrap it as success.
   executable to `PATH`.
 - If login is missing, stop and ask the human to run `opencode auth login`, then
   `opencode auth list`.
+- Ask the human to run `opencode models` and choose their own `provider/model`.
+  Do not choose a provider, model, or variant for them, infer one from global
+  configuration, or impose a product default. Pass their required
+  `OPENCODE_MODEL` and optional `OPENCODE_VARIANT` through unchanged.
 - Never locate, read, copy, parse, persist, log, or print `auth.json`. Never ask
   the human to paste authentication-file contents into the product.
 

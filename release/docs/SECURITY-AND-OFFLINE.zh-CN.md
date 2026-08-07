@@ -24,7 +24,8 @@ receipt、关闭校验或修改 release pointer 绕过失败。
 ## OpenCode 与认证
 
 OpenCode 是外部前提，由使用环境安装和登录。产品只从 `PATH` 发现其原生可执行文件，
-不安装、不升级、不按版本号准入，也不扫描全局配置。
+不安装、不升级，也不通过 `opencode --version` 准入；是否可用由实际命令、参数与 JSON
+输出能力决定。版本信息可以用于排障和升级建议，但不是兼容性承诺或拒绝条件。
 
 需要登录时，由用户直接运行：
 
@@ -33,9 +34,15 @@ opencode auth login
 opencode auth list
 ```
 
-产品与自动化操作者不得定位、打开、读取、复制、解析、打印或持久化 `auth.json`，不得要求
-用户粘贴认证文件，也不得把 token、cookie 或 credential 写入命令行、配置、receipt、日志、
+simple Generation 的 isolated stage 只保留 OpenCode 自己读取认证存储所需的宿主目录，
+产品通过公开 CLI 使用认证状态，绝不读取、复制、持久化、记录或打印 `auth.json` 或任何
+其他 OpenCode 认证文件。产品与自动化操作者不得定位、打开或解析这些文件，不得要求用户
+粘贴认证文件，也不得把 token、cookie 或 credential 写入命令行、配置、receipt、日志、
 备份清单或生成脚本。
+
+必需的 `OPENCODE_MODEL=<provider/model>` 与可选的 `OPENCODE_VARIANT` 都只承载用户自己的
+选择标识，不是认证桥接通道，不得在其中放置 secret。产品不把具体 provider、模型、
+variant、当前用户名、盘符或宿主绝对路径写入 Release payload。
 
 ## 被测系统 URL
 

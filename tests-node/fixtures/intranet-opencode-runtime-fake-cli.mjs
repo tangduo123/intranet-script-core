@@ -46,7 +46,7 @@ if (matches("--pure", "mcp", "list")) {
 }
 
 if (
-  [10, 12].includes(args.length)
+  [10, 12, 14].includes(args.length)
   && args[0] === "--pure"
   && args[1] === "run"
   && option("--agent") === "intranet-script-core-orchestrator"
@@ -223,6 +223,7 @@ function emitEvents({ parentSessionId, output, roles }) {
 }
 
 function taskEvent(parentSessionId, role, sessionId, timestamp, task) {
+  const { providerID, modelID } = fixtureModelIdentity();
   return {
     type: "tool_use",
     timestamp,
@@ -241,7 +242,7 @@ function taskEvent(parentSessionId, role, sessionId, timestamp, task) {
         metadata: {
           parentSessionId,
           sessionId,
-          model: { providerID: "fixture-provider", modelID: "fixture-model" },
+          model: { providerID, modelID },
         },
         output: `<task id="${sessionId}" state="completed"><task_result>complete</task_result></task>`,
       },
@@ -251,6 +252,7 @@ function taskEvent(parentSessionId, role, sessionId, timestamp, task) {
 
 async function exportedSession(sessionId, role) {
   const stage = path.dirname(process.env.OPENCODE_CONFIG);
+  const { providerID, modelID } = fixtureModelIdentity();
   if (sessionId === "ses_fixture_preflight") {
     return {
       info: {
@@ -266,8 +268,8 @@ async function exportedSession(sessionId, role) {
           sessionID: sessionId,
           role: "assistant",
           agent: "intranet-script-core-orchestrator",
-          providerID: "fixture-provider",
-          modelID: "fixture-model",
+          providerID,
+          modelID,
           time: { created: 1, completed: 2 },
         },
         parts: [{
@@ -324,8 +326,8 @@ async function exportedSession(sessionId, role) {
         sessionID: sessionId,
         role: "assistant",
         agent: role,
-        providerID: "fixture-provider",
-        modelID: "fixture-model",
+        providerID,
+        modelID,
         time: { created: 1, completed: 2 },
       },
       parts: tools.map(([tool, input], index) => ({
@@ -346,6 +348,13 @@ async function exportedSession(sessionId, role) {
       })),
     }],
   };
+}
+
+function fixtureModelIdentity() {
+  const [providerID, ...modelParts] = String(
+    process.env.OPENCODE_MODEL || "fixture-provider/fixture-model",
+  ).split("/");
+  return { providerID, modelID: modelParts.join("/") };
 }
 
 function roleOutput({ planPath, seedPath, specPath }) {

@@ -77,8 +77,12 @@ powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher rollback -In
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher restore -InstallRoot $InstallRoot -BackupPath $PreUpgradeBackupPath
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher verify -InstallRoot $InstallRoot
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher doctor -InstallRoot $InstallRoot -Scope Platform
+$env:OPENCODE_MODEL = "<provider/model>" # 用 opencode models 恢复部署方自己的选择
 powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher start -InstallRoot $InstallRoot
 ```
+
+`OPENCODE_VARIANT` 仍是可选项，仅当当前 CLI、provider 和模型支持时恢复。Release 和备份
+都不替用户保存具体 provider、模型或 variant。
 
 `restore` 必须返回与升级前保存值相同的 `BACKUP_ID` 和 `BACKUP_PATH`；同时保留
 `ROLLBACK_RECEIPT_PATH` 与 `RESTORE_RECEIPT_PATH`。任一命令失败就停止，不执行后续

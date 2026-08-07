@@ -34,7 +34,7 @@ if ([IO.Path]::GetFileName($ZipPath) -cne [string]$BuildReceipt.archiveName) { t
 
 任一检查失败都停止，不要解包或修补文件。
 
-## 2. 解包、安装并启动
+## 2. 解包并安装
 
 继续在同一个 PowerShell 窗口执行。`$PayloadRoot` 必须尚不存在；`$InstallRoot` 必须是
 另一个新的绝对目录，两者不能互相包含。
@@ -55,27 +55,53 @@ powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest
 if ($LASTEXITCODE -ne 0) { throw "install 失败" }
 powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" setup -InstallRoot $InstallRoot
 if ($LASTEXITCODE -ne 0) { throw "setup 失败" }
-powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
-if ($LASTEXITCODE -ne 0) { throw "start 失败" }
 ```
 
-`install`、`setup`、`start`、打开页面和修改设置都不会调用 OpenCode 或模型。成功命令的
-退出码为 `0`，stdout 首行是 `INTRANET_LIFECYCLE=PASS` 或
+`install`、`setup` 都不会调用 OpenCode 或模型。成功命令的退出码为 `0`，stdout 首行是
+`INTRANET_LIFECYCLE=PASS` 或
 `INTRANET_LIFECYCLE=NOOP`。其它结果都按失败处理。
 
-## 3. 确认 OpenCode 可用
+## 3. 确认 OpenCode、选择模型并启动
 
 OpenCode 不在产品 ZIP 中，产品会从 `PATH` 自动发现它：
 
 ```powershell
 Get-Command opencode -ErrorAction Stop
 opencode auth list
+opencode models
 ```
 
 - 找不到命令：在产品之外安装 OpenCode，或把原生可执行文件目录加入 `PATH`，然后重新
   启动服务。
 - 尚未登录：运行 `opencode auth login`，完成后再运行 `opencode auth list` 确认状态。
+- 选定模型不可用：从 `opencode models` 的结果选择用户可用的模型，再按下文更新必需变量。
 - 不要把认证文件交给产品。产品和自动化操作者不得定位、读取或打印 `auth.json`。
+
+要让 OpenCode 作为 Playwright 脚本生成宿主，从 `opencode models` 的结果选择该用户自己的
+`provider/model`。`OPENCODE_MODEL=<provider/model>` 是必需配置；在即将启动服务的同一个
+PowerShell 会话中设置：
+
+```powershell
+$env:OPENCODE_MODEL = "<provider/model>"
+```
+
+`OPENCODE_VARIANT` 是可选项，仅当用户当前的 CLI、provider 和模型支持相应 variant 时再
+设置 `$env:OPENCODE_VARIANT = "<variant>"`。变量中不得放 token、cookie 或其他 secret。
+产品会显式透传选择，并让 OpenCode 自己从所需宿主目录读取认证存储；产品不会读取、复制、
+记录或打印其中的认证文件。
+
+产品不以 `opencode --version` 判断是否可用，也不声称兼容每个旧版本；doctor 会验证正式
+生成需要的命令、参数和 JSON 输出能力。缺少能力时按页面提示排查，必要时升级 OpenCode。
+
+完成选择后，在保留上述环境变量的同一个 PowerShell 会话启动产品：
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest.ps1" start -InstallRoot $InstallRoot
+if ($LASTEXITCODE -ne 0) { throw "start 失败" }
+```
+
+`start` 不调用模型；成功时退出码为 `0`，stdout 首行是 `INTRANET_LIFECYCLE=PASS` 或
+`INTRANET_LIFECYCLE=NOOP`。
 
 这些检查不发送生成请求。
 
@@ -116,7 +142,8 @@ GET /api/intranet/governance
 
 ## 常见问题
 
-- 页面打不开：运行 `start`，并确认没有其它程序占用 `4318`；自定义端口可运行
+- 页面打不开：确认当前会话已设置 `OPENCODE_MODEL` 后运行 `start`，并确认没有其它程序占用
+  `4318`；自定义端口可运行
   `setup -InstallRoot $InstallRoot -Port <PORT>`，然后打开对应 loopback 地址。
 - 页面提示未找到 OpenCode：修复 `PATH` 后重启服务，再点击生成。
 - 页面提示未登录：由用户运行 `opencode auth login`，不要粘贴认证文件内容。

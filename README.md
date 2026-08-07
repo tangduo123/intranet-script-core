@@ -12,11 +12,14 @@ Source code 压缩包）：
 - `intranet-script-core-<VERSION>.zip.sha256`
 - `intranet-script-core-<VERSION>.build-receipt.json`
 
-校验 ZIP 的 SHA-256 和 build receipt，解包后依次执行：
+校验 ZIP 的 SHA-256 和 build receipt，解包后执行安装与 setup。再按下文运行
+`opencode auth list`、`opencode models` 并把选中的 `provider/model` 替换进占位符，最后
+启动产品：
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -InstallRoot "<INSTALL_ROOT>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>"
+$env:OPENCODE_MODEL = "<provider/model>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
 ```
 
@@ -36,9 +39,17 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 
 OpenCode 由使用方在产品之外安装并登录，产品会从 `PATH` 自动发现它。若未发现，先安装
 OpenCode 或将原生可执行文件加入 `PATH`；若未登录，只运行 `opencode auth login`，再用
-`opencode auth list` 确认登录状态；需要确认候选模型时运行 `opencode models`。这些命令可
-由用户或其 agent 在产品之外执行。产品和自动化操作者都不会读取或打印 `auth.json`，也
-不会修改用户的 OpenCode 配置。
+`opencode auth list` 确认登录状态，再运行 `opencode models` 查看该用户自己的
+`provider/model`。要让 OpenCode 作为 Playwright 脚本生成宿主，必须在启动产品前设置
+`OPENCODE_MODEL=<provider/model>`。`OPENCODE_VARIANT` 是可选项，仅当用户当前的 OpenCode
+CLI、provider 和模型支持所选 variant 时才设置。
+
+产品把上述选择作为明确参数透传，不内置 provider、模型或 variant，也不从当前机器的
+全局配置猜测选择。产品不使用 `opencode --version` 准入，也不笼统声称兼容每个旧版本；
+它验证实际生成需要的命令、参数和 JSON 输出能力，能力缺失时可建议用户升级 OpenCode。
+isolated stage 保留 OpenCode 自己读取认证存储所需的宿主目录，但产品和自动化操作者绝不
+读取、复制、持久化、记录或打印 `auth.json` 或其他认证文件，也不会修改用户的 OpenCode
+配置。
 
 安装、setup、start 和打开页面都不会调用 OpenCode 或模型。只有用户点击“生成
 Playwright 脚本”时，产品才会调用 OpenCode。

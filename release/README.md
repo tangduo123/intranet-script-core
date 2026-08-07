@@ -10,6 +10,7 @@ OpenCode 是外部前提，不包含在安装包中。
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" install -InstallRoot "<INSTALL_ROOT>"
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" setup -InstallRoot "<INSTALL_ROOT>"
+$env:OPENCODE_MODEL = "<provider/model>" # 先用 opencode models 选择并替换占位符
 powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
 ```
 
@@ -23,7 +24,13 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 
 产品从 `PATH` 自动发现 OpenCode。未发现时，请在产品之外安装 OpenCode，或将其原生
 可执行文件加入 `PATH`。未登录时运行 `opencode auth login`；运行 `opencode auth list`
-只用于确认登录状态。产品与自动化操作者不得读取或打印 `auth.json`。
+确认登录状态，再运行 `opencode models` 查看该用户自己的 `provider/model`。启动产品前
+必须设置 `OPENCODE_MODEL=<provider/model>`；`OPENCODE_VARIANT` 是可选项，仅在当前 CLI、
+provider 和模型支持相应 variant 时设置。产品显式透传用户选择，不内置任何具体值。
+
+OpenCode 只按实际命令、参数和 JSON 输出能力准入，不以版本号绑定。isolated stage 只保留
+OpenCode 自己读取认证存储所需的宿主目录；产品与自动化操作者绝不读取、复制、持久化、
+记录或打印 `auth.json` 或其他认证文件。
 
 ## 安装包边界
 

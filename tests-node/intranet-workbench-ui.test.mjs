@@ -234,6 +234,44 @@ test("登录或模型检查失败时直接给出产品外恢复步骤", async ()
   }
 });
 
+test("尚未选择模型时指导用户配置产品而不是修改 OpenCode 认证", async () => {
+  const unavailable = {
+    ...blockedToolReport(),
+    blockers: ["GENERATION_OPENCODE_MODEL_SELECTION_REQUIRED"],
+    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+  };
+  const app = await startWorkbenchApp({
+    tasks: [],
+    route: (request) => {
+      if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return { payload: unavailable };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
+        return { payload: unavailable };
+      }
+      return null;
+    },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(app.url);
+    await fillUseCase(page);
+    await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+    await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+
+    const recoveryText = await page.locator("#generationErrorMessage").innerText();
+    assert.match(recoveryText, /尚未为产品选择 OpenCode 模型/u);
+    assert.match(recoveryText, /opencode models/u);
+    assert.match(recoveryText, /OPENCODE_MODEL/u);
+    assert.match(recoveryText, /OPENCODE_VARIANT.*可选/u);
+    assert.doesNotMatch(recoveryText, /固定|默认模型|GENERATION_|auth\.json/u);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
+
 test("诊断摘要只复制安全状态和处理步骤", async () => {
   const unavailable = {
     ...blockedToolReport(),

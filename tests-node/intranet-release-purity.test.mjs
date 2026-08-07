@@ -671,6 +671,67 @@ test("product-authored text cannot present Codex or ChatGPT as a product host", 
   }
 });
 
+test("operator guidance cannot carry a build-machine absolute path", () => {
+  for (const hostPath of [
+    "C:\\Users\\SpecificBuilder\\AppData\\Roaming\\npm",
+    "/home/specific-builder/.config/opencode",
+    "/Users/specific-builder/Library/Application Support/opencode",
+  ]) {
+    assert.throws(
+      () => verifyIntranetReleasePurity([{
+        path: "docs/INSTALLATION.zh-CN.md",
+        bytes: Buffer.from(`Use ${hostPath} to start the product.\n`, "utf8"),
+        role: "operator-doc",
+        sourceId: "doc-installation",
+      }]),
+      (error) => {
+        assert.deepEqual(error.violations.map(({ code }) => code), [
+          "HOST_PATH_CONTENT_FORBIDDEN",
+        ]);
+        assert.equal(JSON.stringify(error.violations).includes(hostPath), false);
+        return true;
+      },
+    );
+  }
+});
+
+test("operator guidance uses placeholders instead of binding an OpenCode model or variant", () => {
+  for (const concreteSelection of [
+    "OPENCODE_MODEL=vendor/concrete-model",
+    "$env:OPENCODE_VARIANT = \"maximum\"",
+    "opencode run --model vendor/concrete-model --variant high",
+  ]) {
+    assert.throws(
+      () => verifyIntranetReleasePurity([{
+        path: "docs/CONFIGURATION.zh-CN.md",
+        bytes: Buffer.from(`${concreteSelection}\n`, "utf8"),
+        role: "operator-doc",
+        sourceId: "doc-configuration",
+      }]),
+      (error) => {
+        assert.deepEqual(error.violations.map(({ code }) => code), [
+          "OPENCODE_SELECTION_LITERAL_FORBIDDEN",
+        ]);
+        assert.equal(JSON.stringify(error.violations).includes(concreteSelection), false);
+        return true;
+      },
+    );
+  }
+
+  const receipt = verifyIntranetReleasePurity([{
+    path: "docs/CONFIGURATION.zh-CN.md",
+    bytes: Buffer.from([
+      "OPENCODE_MODEL=<provider/model>",
+      "$env:OPENCODE_VARIANT = \"<optional-variant>\"",
+      "opencode run --model <provider/model> --variant <optional-variant>",
+      "",
+    ].join("\n"), "utf8"),
+    role: "operator-doc",
+    sourceId: "doc-configuration",
+  }]);
+  assert.equal(receipt.status, "PASS");
+});
+
 test("secret material is rejected while errors remain content-free", () => {
   const secret = "sk-live-0123456789abcdef0123456789abcdef";
 

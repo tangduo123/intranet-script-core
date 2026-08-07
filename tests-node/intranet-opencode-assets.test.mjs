@@ -402,7 +402,8 @@ test("public docs give people and OpenCode one short use-case to Playwright-scri
   assert.match(firstUseDocs, /opencode auth login/u);
   assert.match(firstUseDocs, /opencode auth list/u);
   assert.match(firstUseDocs, /(?:PATH|路径)[^。\r\n]*(?:OpenCode|opencode)|(?:OpenCode|opencode)[^。\r\n]*(?:PATH|路径)/iu);
-  assert.doesNotMatch(firstUseDocs, /opencode\s+--version|OpenCode\s+\d+\.\d+\.\d+/iu);
+  assert.doesNotMatch(firstUseDocs, /OpenCode\s+v?\d+\.\d+(?:\.\d+)?/iu);
+  assert.match(firstUseDocs, /(?:不使用|不以)\s*`opencode --version`/u);
   assert.doesNotMatch(
     firstUseDocs,
     /能力合同|capability contract|provenance|已验证参考版本|Generation profile|profile digest|generation-seal|generation-plan|generation-verify|REVIEW_DIGEST|INTRANET_BINDING_MAC_KEY|OPENCODE_AUTH_CONTENT/iu,

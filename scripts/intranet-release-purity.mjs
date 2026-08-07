@@ -457,8 +457,40 @@ function scanProductContent(entries, vendorExceptionManifest) {
         entryId: entryIdentity(entry),
       });
     }
+    const portabilityCode = operatorPortabilityViolationCode(entry, content);
+    if (portabilityCode) {
+      violations.push({
+        code: portabilityCode,
+        entryId: entryIdentity(entry),
+      });
+    }
   }
   return violations;
+}
+
+function operatorPortabilityViolationCode(entry, content) {
+  if (entry.role !== "operator-doc") return null;
+  if (/(?:^|[\s"'`(])(?:[A-Za-z]:[\\/]|\\\\[^\\/\r\n]+[\\/]|\/(?:home|Users)\/[^/\s]+(?:\/|$))/mu.test(content)) {
+    return "HOST_PATH_CONTENT_FORBIDDEN";
+  }
+  const selectionPatterns = [
+    /\bOPENCODE_(?:MODEL|VARIANT)\b\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;`]+))/giu,
+    /--(?:model|variant)\s+(?:"([^"]*)"|'([^']*)'|([^\s;`]+))/giu,
+  ];
+  for (const pattern of selectionPatterns) {
+    for (const match of content.matchAll(pattern)) {
+      const value = match.slice(1).find((candidate) => candidate !== undefined)?.trim() || "";
+      if (!isPortableOperatorPlaceholder(value)) {
+        return "OPENCODE_SELECTION_LITERAL_FORBIDDEN";
+      }
+    }
+  }
+  return null;
+}
+
+function isPortableOperatorPlaceholder(value) {
+  return /^(?:<[^>\r\n]+>|\$\{[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\}|__[A-Z0-9_]+__|TODO(?:[-_./][A-Z0-9_.-]+)?)$/iu
+    .test(value);
 }
 
 function hasSecretContent(content) {

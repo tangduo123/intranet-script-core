@@ -22,6 +22,9 @@ const rootPackageManifestPath = fileURLToPath(
 const rootPackageLockPath = fileURLToPath(
   new URL("../package-lock.json", import.meta.url),
 );
+const releaseAgentsPath = fileURLToPath(
+  new URL("../release/AGENTS.md", import.meta.url),
+);
 const noticePath = fileURLToPath(
   new URL("../release/NOTICE", import.meta.url),
 );
@@ -46,20 +49,38 @@ const rootReadmePath = fileURLToPath(
 const releaseReadmePath = fileURLToPath(
   new URL("../release/README.md", import.meta.url),
 );
+const installationGuidePath = fileURLToPath(
+  new URL("../release/docs/INSTALLATION.zh-CN.md", import.meta.url),
+);
+const configurationGuidePath = fileURLToPath(
+  new URL("../release/docs/CONFIGURATION.zh-CN.md", import.meta.url),
+);
+const securityGuidePath = fileURLToPath(
+  new URL("../release/docs/SECURITY-AND-OFFLINE.zh-CN.md", import.meta.url),
+);
+const userGuidePath = fileURLToPath(
+  new URL("../release/docs/USER-GUIDE.zh-CN.md", import.meta.url),
+);
+const operationsGuidePath = fileURLToPath(
+  new URL("../release/docs/OPERATIONS.zh-CN.md", import.meta.url),
+);
+const recoveryGuidePath = fileURLToPath(
+  new URL("../release/docs/RECOVERY.zh-CN.md", import.meta.url),
+);
 
 const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.17";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.18";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-06T12:09:34Z";
+const EXPECTED_SBOM_CREATED = "2026-08-07T13:17:01Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.17 candidate declares one product identity and preserves published rc.16, rc.15, rc.14, and rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.17";
+test("the rc.18 candidate declares one product identity and preserves published rc.17, rc.16, rc.15, rc.14, and rc.8 notes", async () => {
+  const expectedVersion = "0.1.0-rc.18";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -103,7 +124,17 @@ test("the rc.17 candidate declares one product identity and preserves published 
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.17",
+    "# intranet-script-core 0.1.0-rc.18",
+  );
+
+  const rc17Heading = Buffer.from("# intranet-script-core 0.1.0-rc.17", "utf8");
+  const rc17Offset = releaseNotes.indexOf(rc17Heading);
+  assert.notEqual(rc17Offset, -1);
+  const frozenRc17Suffix = releaseNotes.subarray(rc17Offset);
+  assert.equal(frozenRc17Suffix.byteLength, 25315);
+  assert.equal(
+    createHash("sha256").update(frozenRc17Suffix).digest("hex"),
+    "e73941a0cca176041b7f1f08d017d62d7e4744fa5835721c5cd39ce88a94c7a9",
   );
 
   const rc16Heading = Buffer.from("# intranet-script-core 0.1.0-rc.16", "utf8");
@@ -194,7 +225,7 @@ test("the rc.17 candidate declares one product identity and preserves published 
   assert.match(currentNotes, /rc\.13 has no GitHub tag, Release, or published assets and must not be downloaded or installed\./u);
 });
 
-test("the source and distributable metadata declare one rc.17 product identity", async () => {
+test("the source and distributable metadata declare one rc.18 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -240,7 +271,8 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.17");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.18");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.17$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.16$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.15$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.14$/mu);
@@ -322,6 +354,103 @@ test("the public release surfaces use version-neutral install examples and prese
     normalizedReleaseNotes,
     /annotated tag object `885d9c1e81f9517e68ed47efd48de8b8902af71a`; it was never promoted into the authoritative repository/u,
   );
+});
+
+test("the public guides require a deployment-owned OpenCode selection and preserve the authentication boundary", async () => {
+  const [
+    rootReadme,
+    releaseAgents,
+    releaseReadme,
+    installationGuide,
+    configurationGuide,
+    securityGuide,
+    userGuide,
+    operationsGuide,
+    recoveryGuide,
+    releaseNotes,
+  ] = await Promise.all([
+    readFile(rootReadmePath, "utf8"),
+    readFile(releaseAgentsPath, "utf8"),
+    readFile(releaseReadmePath, "utf8"),
+    readFile(installationGuidePath, "utf8"),
+    readFile(configurationGuidePath, "utf8"),
+    readFile(securityGuidePath, "utf8"),
+    readFile(userGuidePath, "utf8"),
+    readFile(operationsGuidePath, "utf8"),
+    readFile(recoveryGuidePath, "utf8"),
+    readFile(releaseNotesPath, "utf8"),
+  ]);
+  const rc17Offset = releaseNotes.indexOf("# intranet-script-core 0.1.0-rc.17");
+  assert.notEqual(rc17Offset, -1);
+  const rc18Notes = releaseNotes.slice(0, rc17Offset);
+
+  for (const guide of [rootReadme, releaseReadme, configurationGuide, userGuide]) {
+    assert.match(guide, /`OPENCODE_MODEL=<provider\/model>`/u);
+    assert.match(guide, /`OPENCODE_VARIANT`/u);
+    assert.match(guide, /可选/u);
+  }
+  assert.match(releaseAgents, /`OPENCODE_MODEL=<provider\/model>`/u);
+  assert.match(releaseAgents, /`OPENCODE_VARIANT`/u);
+  assert.match(releaseAgents, /optional/u);
+
+  for (const currentSurface of [
+    rootReadme,
+    releaseAgents,
+    releaseReadme,
+    installationGuide,
+    configurationGuide,
+    securityGuide,
+    userGuide,
+    operationsGuide,
+    recoveryGuide,
+    rc18Notes,
+  ]) {
+    assert.doesNotMatch(currentSurface, /opencode-go|gpt-5\.6-luna|`max`/iu);
+    assert.doesNotMatch(currentSurface, /\bOpenCode\s+v?\d+\.\d+(?:\.\d+)?\b/iu);
+  }
+
+  assert.match(rootReadme, /OpenCode 作为 Playwright 脚本生成宿主/u);
+  assert.match(releaseAgents, /opencode auth list/u);
+  assert.match(releaseAgents, /opencode models/u);
+  assert.match(releaseAgents, /\$env:OPENCODE_MODEL = "<provider\/model>"/u);
+  assert.match(userGuide, /opencode auth list/u);
+  assert.match(userGuide, /opencode models/u);
+
+  assert.match(
+    installationGuide,
+    /不使用 `opencode --version`\s*作为准入条件/u,
+  );
+  assert.match(
+    installationGuide,
+    /实际命令、参数与 JSON 输出能力/u,
+  );
+  assert.match(
+    securityGuide,
+    /isolated stage 只保留 OpenCode 自己读取认证存储所需的宿主目录/u,
+  );
+  assert.match(
+    securityGuide,
+    /绝不读取、复制、持久化、记录或打印 `auth\.json` 或任何\s*其他 OpenCode\s*认证文件/u,
+  );
+  assert.match(operationsGuide, /unknown option/u);
+  assert.match(operationsGuide, /缺少所需的命令、参数或 JSON 能力/u);
+  assert.match(operationsGuide, /建议升级 OpenCode/u);
+
+  const packagedGuides = [
+    releaseReadme,
+    installationGuide,
+    configurationGuide,
+    securityGuide,
+    userGuide,
+    operationsGuide,
+    recoveryGuide,
+  ].join("\n");
+  assert.doesNotMatch(packagedGuides, /(?:^|[\s"'`(])[A-Za-z]:[\\/]/mu);
+  assert.doesNotMatch(packagedGuides, /\/(?:Users|home)\/[A-Za-z0-9._-]+/u);
+  const currentUsername = String(process.env.USERNAME || "").trim();
+  if (currentUsername.length >= 3) {
+    assert.doesNotMatch(packagedGuides, new RegExp(currentUsername.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "iu"));
+  }
 });
 
 test("the rc.8 release notes preserve the published rc.7 notes byte for byte", async () => {

@@ -2950,11 +2950,12 @@ test("start uses simple setup without sealed environment and forwards only safe 
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "XDG_STATE_HOME",
+    "OPENCODE_MODEL",
+    "OPENCODE_VARIANT",
   ];
   const forbiddenKeys = [
     "OPENCODE_CLI_PATH",
     "OPENCODE_AUTH_CONTENT",
-    "OPENCODE_MODEL",
     "OPENAI_API_KEY",
     "HTTPS_PROXY",
   ];
@@ -2983,13 +2984,14 @@ test("start uses simple setup without sealed environment and forwards only safe 
     XDG_DATA_HOME: path.join(fixtureRoot, "xdg", "data"),
     XDG_CACHE_HOME: path.join(fixtureRoot, "xdg", "cache"),
     XDG_STATE_HOME: path.join(fixtureRoot, "xdg", "state"),
+    OPENCODE_MODEL: "fixture-provider/fixture-model",
+    OPENCODE_VARIANT: "max",
   };
   const startEnvironment = {
     ...process.env,
     ...safeValues,
     OPENCODE_CLI_PATH: path.join(fixtureRoot, "must-not-be-pinned.exe"),
     OPENCODE_AUTH_CONTENT: '{"fixture":{"type":"api","key":"must-not-cross"}}',
-    OPENCODE_MODEL: "must-not-cross/model",
     OPENAI_API_KEY: "must-not-cross-openai",
     HTTPS_PROXY: "http://must-not-cross.invalid:9443",
   };
