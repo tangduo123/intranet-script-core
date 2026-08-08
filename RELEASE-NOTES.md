@@ -1,3 +1,67 @@
+# intranet-script-core 0.1.0-rc.20
+
+`0.1.0-rc.20` restores model connectivity behind an explicitly authorized host
+proxy while keeping model traffic, browser traffic, credentials, and release
+identity isolated from one another.
+
+What changed for users:
+
+- Simple runtime configuration v4 adds
+  `network.inheritProxyEnvironment`. It defaults to `false`; existing v3
+  configurations remain valid and also do not inherit a proxy. When an
+  installer explicitly sets it to `true`, only `HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, and `ALL_PROXY` are admitted from the service-start environment.
+  Windows environment-name casing is handled without binding the product to one
+  workstation.
+- The packaged `config/intranet-runtime.example.json` intentionally remains a
+  v3, no-proxy template so the frozen rc.18 lifecycle can still integrity-check
+  rc.20 during offline rollback transitions. Fresh `setup` writes v4 with proxy
+  inheritance disabled; installers opt in only with the documented private v4
+  form.
+- Authorized proxy values are passed through both governed environment
+  boundaries to OpenCode. They are never written to runtime configuration,
+  lifecycle state, receipts, governance records, diagnostics, the UI, or the
+  Release payload. Proxy URLs and any embedded user information are treated as
+  sensitive generation values.
+- Playwright validation and SUT access continue to receive a separately rebuilt
+  environment. Model proxy variables do not become a browser proxy; a reviewed
+  Playwright proxy remains the only supported way to proxy SUT traffic.
+- Model preflight now distinguishes authentication, proxy, region, unavailable
+  model, and network-timeout failures. The UI no longer tells a user to log in
+  again when the actual failure is a regional or network restriction.
+- `start` reports only the safe boolean state of `OPENCODE_MODEL` selection. It
+  never prints the selected provider, model, variant, proxy, or credential.
+- A dead, safely verified control-center PID file is recovered automatically
+  only after the lifecycle proves that its PID is gone and no matching healthy
+  instance owns the configured loopback port. Live, unsafe, or ambiguous PID
+  files still fail closed.
+- Once the service accepts an editable SUT URL, the current browser remembers it
+  even if the following model preflight fails. After a service restart, the next
+  explicit generation request rebinds that browser-owned value; installation
+  and service start remain target-independent.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.20.zip`
+- `intranet-script-core-0.1.0-rc.20.zip.sha256`
+- `intranet-script-core-0.1.0-rc.20.build-receipt.json`
+
+Release assets must be generated from the clean tagged rc.20 source with the
+reviewed release builder. Editing an earlier candidate or an installed rc.18
+payload in place invalidates its identity and is not a supported remediation.
+
+Release verification does not call a real model or an external system under
+test. Those connections remain deliberate user actions after local setup.
+
+The published rc.18 source and release remain immutable: commit
+`5cfcc53d218fcbf7d61a4af8c63cefed11012394`, tree
+`12e7b96052c563a32d45a004b51cb3350a84248d`, annotated tag object
+`c35f274cb64c2619c5ecb801e133d47f4330b25b`, and release digest
+`b6669bfa497e01f60d352d41342bdfeb97645291fdbd5dc0e86f1c2da7145fec`.
+No rc.19 tag or GitHub Release was created; rc.20 is a distinct fix-forward
+identity. The complete rc.18 section and all older history below it are
+preserved byte for byte.
+
 # intranet-script-core 0.1.0-rc.18
 
 `0.1.0-rc.18` fixes simple Generation preflight without binding the product to

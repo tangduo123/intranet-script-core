@@ -683,11 +683,19 @@ function containsForbiddenConfigurationLiteral(value) {
   if (Array.isArray(value)) return value.some(containsForbiddenConfigurationLiteral);
   if (!value || typeof value !== "object") return false;
   return Object.entries(value).some(([key, child]) => {
+    if (isProxyInheritancePolicyKey(key)) {
+      return key !== "inheritProxyEnvironment" || typeof child !== "boolean";
+    }
     if (isSensitiveConfigurationKey(key)) {
       return !isSymbolicConfigurationValue(child, key);
     }
     return containsForbiddenConfigurationLiteral(child);
   });
+}
+
+function isProxyInheritancePolicyKey(key) {
+  const normalized = key.replace(/[^a-z0-9]/giu, "").toLowerCase();
+  return normalized === "inheritproxyenvironment";
 }
 
 function isSensitiveConfigurationKey(key) {

@@ -459,6 +459,13 @@ test("approved frozen input runs through the fixed one-worker Playwright CLI and
     const runner = createIntranetPlaywrightRunner({
       productRoot,
       instanceRoot,
+      env: {
+        ...process.env,
+        HTTP_PROXY: "http://model-user:model-password@model-proxy.fixture.internal:9100",
+        https_proxy: "http://model-user:model-password@model-proxy.fixture.internal:9101",
+        No_Proxy: "localhost,127.0.0.1",
+        all_proxy: "socks5://model-user:model-password@model-proxy.fixture.internal:9102",
+      },
       now: () => artifactCreatedAt,
       async resolveTarget(input) {
         targetCalls.push(structuredClone({
@@ -475,6 +482,8 @@ test("approved frozen input runs through the fixed one-worker Playwright CLI and
       'const records = loadTestRecords("DATA-000001");',
       'for (const rec of records) test(`[${rec.name}] passes`, async () => {',
       '  expect(rec.data.value).toBe("ok");',
+      '  const modelProxyKeys = new Set(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"]);',
+      '  expect(Object.keys(process.env).filter((key) => modelProxyKeys.has(key.toUpperCase()))).toEqual([]);',
       '  await test.info().attach("neutral-evidence", { body: Buffer.from("neutral evidence"), contentType: "text/plain" });',
       '  await test.info().attach("frozen-dataset", { path: "test-data/DATA-000001.json", contentType: "application/json" });',
       '});',

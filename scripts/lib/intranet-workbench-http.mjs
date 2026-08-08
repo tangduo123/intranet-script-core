@@ -5,6 +5,15 @@ const MAX_JSON_BODY_BYTES = 1_048_576;
 const DEFAULT_REPORT_SESSION_TTL_MS = 2 * 60 * 1000;
 const MAX_REPORT_SESSION_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_REPORT_SESSION_LIMIT = 64;
+const REDACTED_OPENCODE_PREFLIGHT_CODES = new Set([
+  "GENERATION_OPENCODE_AUTH_FAILED",
+  "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+  "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+  "GENERATION_OPENCODE_MODEL_UNAVAILABLE",
+  "GENERATION_OPENCODE_NETWORK_TIMEOUT",
+  "GENERATION_OPENCODE_PROXY_FAILED",
+  "GENERATION_OPENCODE_REGION_UNAVAILABLE",
+]);
 const REPORT_SESSION_CSP = [
   "default-src 'none'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
@@ -710,11 +719,14 @@ function sendCaughtError(response, error) {
   const code = hasExplicitStatus && typeof error?.code === "string" && error.code
     ? error.code
     : "INTRANET_INTERNAL_ERROR";
-  const message = !hasExplicitStatus || status === 500
-    ? "An internal intranet workbench error occurred."
-    : String(error?.message || "The intranet request failed.");
+  const redactOpenCodePreflight = REDACTED_OPENCODE_PREFLIGHT_CODES.has(code);
+  const message = redactOpenCodePreflight
+    ? "The installed OpenCode runtime is not ready."
+    : !hasExplicitStatus || status === 500
+      ? "An internal intranet workbench error occurred."
+      : String(error?.message || "The intranet request failed.");
   const safeDiagnostics = sanitizeGenerationDiagnostics(error?.details?.diagnostics);
-  const details = !hasExplicitStatus || status === 500
+  const details = !hasExplicitStatus || status === 500 || redactOpenCodePreflight
     ? (safeDiagnostics ? { diagnostics: safeDiagnostics } : undefined)
     : error?.details;
   return sendError(response, status, code, message, details);

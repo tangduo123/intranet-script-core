@@ -11,6 +11,10 @@ if (args.length === 1 && args[0] === "run-test-mcp-server") {
   const visibleKeys = [
     "AIAUTOTEST_BROWSER_PROXY",
     "AIAUTOTEST_TARGET_BASE_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
     "NODE_PATH",
     "PLAYWRIGHT_MCP_OUTPUT_DIR",
     "PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE",

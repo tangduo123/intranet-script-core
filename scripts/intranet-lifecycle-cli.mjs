@@ -31,6 +31,7 @@ const STOP_SCHEMA = "intranet-server-stop.v1";
 const RUNTIME_CONFIG_SCHEMA_V1 = "intranet-runtime-config.v1";
 const RUNTIME_CONFIG_SCHEMA_V2 = "intranet-runtime-config.v2";
 const RUNTIME_CONFIG_SCHEMA_V3 = "intranet-runtime-config.v3";
+const RUNTIME_CONFIG_SCHEMA_V4 = "intranet-runtime-config.v4";
 const RUNTIME_CONFIG_RECEIPT_SCHEMA = "intranet-runtime-config-receipt.v1";
 const LIFECYCLE_LOCK_SCHEMA = "intranet-lifecycle-lock.v1";
 const BACKUP_SCHEMA = "intranet-lifecycle-backup.v1";
@@ -55,6 +56,7 @@ const RESERVED_RUNTIME_ENVIRONMENT_REFERENCES = new Set([
   "INTRANET_INSTANCE_ID",
   "INTRANET_INSTANCE_ROOT",
   "INTRANET_LIFECYCLE_START_RESULT_PATH",
+  "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT",
   "INTRANET_OPENCODE_STAGING_ROOT",
   "INTRANET_RELEASE_DIGEST",
   "INTRANET_RELEASE_ID",
@@ -85,6 +87,12 @@ const SIMPLE_RUNTIME_HOST_ENVIRONMENT_KEYS = Object.freeze([
   "XDG_STATE_HOME",
   "OPENCODE_MODEL",
   "OPENCODE_VARIANT",
+]);
+const SIMPLE_RUNTIME_PROXY_ENVIRONMENT_KEYS = Object.freeze([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
 ]);
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const REQUIRED_PAYLOAD_IDENTITIES = Object.freeze([
@@ -357,9 +365,10 @@ async function configureInstallationUnlocked({ installRoot, configFile }) {
 async function setupInstallationUnlocked({ installRoot, port = 4318 }) {
   const prepared = await prepareRuntimeConfigurationUpdate(installRoot);
   const configuration = validateRuntimeConfiguration({
-    schemaVersion: RUNTIME_CONFIG_SCHEMA_V3,
+    schemaVersion: RUNTIME_CONFIG_SCHEMA_V4,
     mode: "simple",
     control: { port: parsePort(port) },
+    network: { inheritProxyEnvironment: false },
   }, {
     exitCode: 2,
     code: "LIFECYCLE_RUNTIME_CONFIG_INVALID",
@@ -1301,6 +1310,21 @@ function validateRuntimeConfiguration(value, { exitCode, code }) {
       control: Object.freeze({ port: value.control.port }),
     });
   }
+  if (value.schemaVersion === RUNTIME_CONFIG_SCHEMA_V4) {
+    if (!hasExactKeys(value, ["schemaVersion", "mode", "control", "network"])
+      || value.mode !== "simple"
+      || !isPlainObject(value.network)
+      || !hasExactKeys(value.network, ["inheritProxyEnvironment"])
+      || typeof value.network.inheritProxyEnvironment !== "boolean") invalid();
+    return Object.freeze({
+      schemaVersion: RUNTIME_CONFIG_SCHEMA_V4,
+      mode: "simple",
+      control: Object.freeze({ port: value.control.port }),
+      network: Object.freeze({
+        inheritProxyEnvironment: value.network.inheritProxyEnvironment,
+      }),
+    });
+  }
   if (!hasExactKeys(value, [
     "schemaVersion",
     "control",
@@ -1380,8 +1404,12 @@ async function startInstallationUnlocked({ installRoot, port }) {
   }
   const selectedPort = configuredPort;
   const identity = createRuntimeIdentity(verified.pointer, root);
+  const openCodeModelValue = readHostEnvironmentValue("OPENCODE_MODEL");
+  const openCodeModelConfigured = typeof openCodeModelValue === "string"
+    && openCodeModelValue.trim() !== "";
   const statePath = path.join(root, "lifecycle-state.json");
   const existingState = await readLifecycleState(statePath);
+  let staleStatePresent = false;
   if (existingState) {
     if (existingState.status !== "running") {
       throw lifecycleError(14, "LIFECYCLE_STATE_RECOVERY_REQUIRED", "The lifecycle state requires recovery.");
@@ -1408,16 +1436,26 @@ async function startInstallationUnlocked({ installRoot, port }) {
         state: existingState,
       });
     }
-    await rm(statePath, { force: true });
+    staleStatePresent = true;
   }
-  const runtimeEnvironmentSnapshot = runtimeBinding.configuration.schemaVersion === RUNTIME_CONFIG_SCHEMA_V3
-    ? captureSimpleRuntimeHostEnvironment()
-    : captureRuntimeEnvironmentReferences(runtimeBinding.configuration.environmentReferences);
   const instanceRoot = path.join(root, "instance");
   await ensureRealDirectory(instanceRoot, {
     create: true,
     parentRoot: path.dirname(path.dirname(verified.releaseRoot)),
   });
+  await reconcileManagedPidFile({
+    instanceRoot,
+    identity,
+    port: selectedPort,
+  });
+  if (staleStatePresent) await rm(statePath, { force: true });
+  const runtimeEnvironmentSnapshot = [RUNTIME_CONFIG_SCHEMA_V3, RUNTIME_CONFIG_SCHEMA_V4]
+    .includes(runtimeBinding.configuration.schemaVersion)
+    ? captureSimpleRuntimeHostEnvironment({
+      inheritProxyEnvironment: runtimeBinding.configuration.schemaVersion === RUNTIME_CONFIG_SCHEMA_V4
+        && runtimeBinding.configuration.network.inheritProxyEnvironment,
+    })
+    : captureRuntimeEnvironmentReferences(runtimeBinding.configuration.environmentReferences);
   const runtimeNodePath = path.join(verified.releaseRoot, "runtime", "node", "node.exe");
   const entryPath = path.join(verified.releaseRoot, "scripts", "intranet-control-center.mjs");
   // Win32 needs namespaced launch paths beyond MAX_PATH, but Node requires an ordinary .mjs argv path.
@@ -1447,6 +1485,7 @@ async function startInstallationUnlocked({ installRoot, port }) {
     identity,
     pid: child.pid,
     port: selectedPort,
+    openCodeModelConfigured,
   });
   await writeJsonAtomic(path.dirname(statePath), path.basename(statePath), startingState);
   let health = null;
@@ -1471,6 +1510,7 @@ async function startInstallationUnlocked({ installRoot, port }) {
     identity,
     pid: child.pid,
     port: selectedPort,
+    openCodeModelConfigured,
   });
   await writeJsonAtomic(path.dirname(statePath), path.basename(statePath), runningState);
   child.unref();
@@ -1542,7 +1582,7 @@ async function stopInstallationUnlocked({ installRoot }) {
   return Object.freeze({ status: "PASS", command: "stop", pointer: verified.pointer });
 }
 
-function createLifecycleState({ status, pointer, identity, pid, port }) {
+function createLifecycleState({ status, pointer, identity, pid, port, openCodeModelConfigured }) {
   return Object.freeze({
     schemaVersion: STATE_SCHEMA,
     status,
@@ -1555,6 +1595,7 @@ function createLifecycleState({ status, pointer, identity, pid, port }) {
     host: "127.0.0.1",
     port,
     healthPath: HEALTH_PATH,
+    openCodeModelConfigured,
   });
 }
 
@@ -1589,7 +1630,9 @@ async function readLifecycleState(statePath) {
     || !Number.isInteger(value.port)
     || value.port < 1
     || value.port > 65_535
-    || value.healthPath !== HEALTH_PATH) {
+    || value.healthPath !== HEALTH_PATH
+    || (Object.hasOwn(value, "openCodeModelConfigured")
+      && typeof value.openCodeModelConfigured !== "boolean")) {
     throw lifecycleError(14, "LIFECYCLE_STATE_RECOVERY_REQUIRED", "The lifecycle state contract is invalid.");
   }
   return Object.freeze({
@@ -1604,7 +1647,151 @@ async function readLifecycleState(statePath) {
     host: value.host,
     port: value.port,
     healthPath: value.healthPath,
+    ...(Object.hasOwn(value, "openCodeModelConfigured")
+      ? { openCodeModelConfigured: value.openCodeModelConfigured }
+      : {}),
   });
+}
+
+async function reconcileManagedPidFile({ instanceRoot, identity, port }) {
+  const pidPath = path.join(instanceRoot, ".intranet-control-center.pid");
+  let instanceBinding;
+  try {
+    instanceBinding = await bindDirectoryIdentity(instanceRoot);
+  } catch (error) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID directory requires recovery.", error);
+  }
+  const observed = await readManagedPidFile(pidPath);
+  if (!observed) {
+    const health = await readHealth(port, 500).catch(() => null);
+    if (healthMatches({ health, identity, pid: health?.pid })) {
+      throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The configured port already serves this managed instance.");
+    }
+    return;
+  }
+  if (isProcessAlive(observed.pid)) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file requires recovery.");
+  }
+  const health = await readHealth(port, 500).catch(() => null);
+  if (healthMatches({ health, identity, pid: health?.pid })) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The configured port already serves this managed instance.");
+  }
+  try {
+    await assertBoundDirectory(instanceBinding);
+  } catch (error) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID directory changed during recovery.", error);
+  }
+  if (process.env.INTRANET_LIFECYCLE_FAULT_POINT === "managed-pid-rebind-before-quarantine") {
+    await injectManagedPidRebindFault(pidPath);
+  }
+  const quarantinePath = path.join(
+    instanceRoot,
+    `.intranet-pid-quarantine-${process.pid}-${randomUUID()}`,
+  );
+  try {
+    await rename(pidPath, quarantinePath);
+  } catch (error) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file changed during recovery.", error);
+  }
+  let quarantined = null;
+  try {
+    await assertBoundDirectory(instanceBinding);
+    quarantined = await readManagedPidFile(quarantinePath);
+    if (!quarantined
+      || quarantined.pid !== observed.pid
+      || !sameStableFileIdentity(observed.stats, quarantined.stats)
+      || !observed.bytes.equals(quarantined.bytes)) {
+      throw new Error("managed PID file identity changed during quarantine");
+    }
+    if (await pathExists(pidPath)) {
+      throw new Error("managed PID path was replaced during quarantine");
+    }
+    await assertBoundDirectory(instanceBinding);
+    await rm(quarantinePath);
+  } catch (error) {
+    if (quarantined?.bytes) {
+      await restoreQuarantinedPidFile({
+        instanceBinding,
+        pidPath,
+        bytes: quarantined.bytes,
+      });
+    }
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file changed during recovery.", error);
+  }
+}
+
+async function injectManagedPidRebindFault(pidPath) {
+  await rename(pidPath, `${pidPath}.${randomUUID()}.fault-original`);
+  await writeFile(pidPath, String(process.ppid), { encoding: "utf8", flag: "wx" });
+}
+
+async function restoreQuarantinedPidFile({ instanceBinding, pidPath, bytes }) {
+  try {
+    await assertBoundDirectory(instanceBinding);
+    await writeFile(pidPath, bytes, { flag: "wx" });
+    await assertBoundDirectory(instanceBinding);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readManagedPidFile(pidPath) {
+  let initial;
+  try {
+    initial = await lstat(pidPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file is unavailable.", error);
+  }
+  if (!initial.isFile()
+    || initial.isSymbolicLink()
+    || initial.nlink !== 1
+    || initial.size < 1
+    || initial.size > 16
+    || !pathsEqual(await realpath(pidPath), pidPath)) {
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file is unsafe.");
+  }
+  let handle;
+  try {
+    handle = await open(pidPath, "r");
+    const opened = await handle.stat();
+    if (!opened.isFile()
+      || opened.nlink !== 1
+      || opened.size < 1
+      || opened.size > 16
+      || !sameStableFileIdentity(initial, opened)) {
+      throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file identity is unsafe.");
+    }
+    const first = await readFileHandleExactly(handle, opened.size);
+    const middle = await handle.stat();
+    const second = await readFileHandleExactly(handle, opened.size);
+    const finalHandle = await handle.stat();
+    const finalPath = await lstat(pidPath);
+    if (!sameStableFileSnapshot(opened, middle)
+      || !sameStableFileSnapshot(opened, finalHandle)
+      || !sameStableFileIdentity(opened, finalPath)
+      || finalPath.nlink !== 1
+      || finalPath.isSymbolicLink()
+      || !pathsEqual(await realpath(pidPath), pidPath)
+      || !first.equals(second)) {
+      throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file changed while it was read.");
+    }
+    const text = first.toString("utf8");
+    if (!/^[1-9][0-9]*$/u.test(text)) {
+      throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file contract is invalid.");
+    }
+    const pid = Number(text);
+    if (!Number.isSafeInteger(pid) || pid > 4_294_967_295) {
+      throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file contract is invalid.");
+    }
+    return Object.freeze({ pid, stats: opened, bytes: first });
+  } catch (error) {
+    if (Number.isInteger(error?.exitCode)) throw error;
+    throw lifecycleError(14, "LIFECYCLE_PID_FILE_RECOVERY_REQUIRED", "The managed PID file is unavailable or unstable.", error);
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 function createRuntimeIdentity(pointer, installRoot) {
@@ -1652,11 +1839,18 @@ function createServerEnvironment({
   };
 }
 
-function captureSimpleRuntimeHostEnvironment() {
+function captureSimpleRuntimeHostEnvironment({ inheritProxyEnvironment }) {
   const entries = [];
   for (const key of SIMPLE_RUNTIME_HOST_ENVIRONMENT_KEYS) {
     const value = readHostEnvironmentValue(key);
     if (typeof value === "string" && value) entries.push([key, value]);
+  }
+  if (inheritProxyEnvironment) {
+    for (const key of SIMPLE_RUNTIME_PROXY_ENVIRONMENT_KEYS) {
+      const value = readHostEnvironmentValue(key);
+      if (typeof value === "string" && value) entries.push([key, value]);
+    }
+    entries.push(["INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT", "1"]);
   }
   return Object.freeze(Object.fromEntries(entries));
 }
@@ -3231,6 +3425,11 @@ async function main() {
       ...(result.scope ? [`SCOPE=${result.scope}`] : []),
       ...(typeof result.ready === "boolean" ? [`READY=${String(result.ready)}`] : []),
       ...(result.lifecycleStatus ? [`LIFECYCLE_STATE=${result.lifecycleStatus}`] : []),
+      ...(result.command === "start" && result.state
+        ? [`OPENCODE_MODEL_CONFIGURED=${typeof result.state.openCodeModelConfigured === "boolean"
+          ? String(result.state.openCodeModelConfigured)
+          : "unknown"}`]
+        : []),
       ...(result.state ? [`PID=${result.state.pid}`, `PORT=${result.state.port}`] : []),
       "",
     ].join("\n");

@@ -101,14 +101,19 @@ if ($LASTEXITCODE -ne 0) { throw "start 失败" }
 ```
 
 `start` 不调用模型；成功时退出码为 `0`，stdout 首行是 `INTRANET_LIFECYCLE=PASS` 或
-`INTRANET_LIFECYCLE=NOOP`。
+`INTRANET_LIFECYCLE=NOOP`。新启动还应输出 `OPENCODE_MODEL_CONFIGURED=true`；该布尔值不会
+暴露所选模型。
+
+若模型因当前出口地区不可用，先阅读[设置中的模型代理](CONFIGURATION.zh-CN.md)。宿主代理
+默认关闭，必须由安装方显式授权；不要因地区或代理错误重复登录，也不要把代理 URL 或凭据
+写入配置或诊断。该授权只影响 OpenCode，不改变 Playwright 访问被测系统的网络路径。
 
 这些检查不发送生成请求。
 
 ## 4. 生成脚本
 
 1. 打开 `http://127.0.0.1:4318/intranet`。
-2. 进入“设置”，填写被测系统 URL 并保存。被测系统 URL 可以在页面随时修改且无需重新安装；初始化不绑定任何被测平台。保存 URL 不调用模型。
+2. 进入“设置”，填写被测系统 URL 并保存。被测系统 URL 可以在页面随时修改且无需重新安装；初始化不绑定任何被测平台。服务接受后，当前浏览器会记住该地址，即使随后的模型预检失败也不丢失；保存 URL 不调用模型。
 3. 回到“生成脚本”，填写用例名称、操作步骤和预期结果；测试数据是可选项。少量字段可直接
    使用友好表单；需要多组数据时切换到“高级 JSON”，填写 `{"records":[...]}`。高级模式也
    兼容普通 JSON 对象，并将它作为一条名为 `default` 的已启用记录。每条已启用记录生成一个
@@ -147,6 +152,7 @@ GET /api/intranet/governance
   `setup -InstallRoot $InstallRoot -Port <PORT>`，然后打开对应 loopback 地址。
 - 页面提示未找到 OpenCode：修复 `PATH` 后重启服务，再点击生成。
 - 页面提示未登录：由用户运行 `opencode auth login`，不要粘贴认证文件内容。
+- 页面提示地区不可用或代理失败：不要重复登录；由安装方检查出口地区与显式授权的模型代理。
 - 生成失败：用例内容仍会保留；先记录页面的安全诊断引用，按阶段提示修复后再次点击生成。
 
 日常停止、校验和诊断见[日常运维](OPERATIONS.zh-CN.md)；备份、恢复和程序回滚见

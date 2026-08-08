@@ -778,6 +778,65 @@ test("configuration roles reject endpoint, provider, model, credential, CA, and 
   );
 });
 
+test("configuration roles admit the explicit proxy-inheritance authorization boolean without admitting a proxy literal", () => {
+  for (const inheritProxyEnvironment of [false, true]) {
+    const receipt = verifyIntranetReleasePurity([{
+      path: "config/intranet-runtime.example.json",
+      bytes: Buffer.from(JSON.stringify({
+        network: { inheritProxyEnvironment },
+      }), "utf8"),
+      role: "configuration-template",
+      sourceId: "runtime-config-template",
+    }]);
+    assert.equal(receipt.status, "PASS");
+  }
+
+  assert.throws(
+    () => verifyIntranetReleasePurity([{
+      path: "config/intranet-runtime.example.json",
+      bytes: Buffer.from(JSON.stringify({
+        network: { inheritProxyEnvironment: "http://proxy-literal.invalid:8080" },
+      }), "utf8"),
+      role: "configuration-template",
+      sourceId: "runtime-config-template",
+    }]),
+    (error) => {
+      assert.deepEqual(error.violations.map(({ code }) => code), [
+        "CONFIG_LITERAL_FORBIDDEN",
+      ]);
+      assert.doesNotMatch(JSON.stringify(error.violations), /proxy-literal/u);
+      return true;
+    },
+  );
+});
+
+test("proxy-inheritance authorization rejects non-booleans and normalized key aliases", () => {
+  for (const network of [
+    { inheritProxyEnvironment: null },
+    { inheritProxyEnvironment: "{env:HTTP_PROXY}" },
+    { inheritProxyEnvironment: "<proxy>" },
+    { inheritProxyEnvironment: [] },
+    { "inherit-proxy-environment": false },
+    { inherit_proxy_environment: true },
+    { InheritProxyEnvironment: false },
+  ]) {
+    assert.throws(
+      () => verifyIntranetReleasePurity([{
+        path: "config/intranet-runtime.example.json",
+        bytes: Buffer.from(JSON.stringify({ network }), "utf8"),
+        role: "configuration-template",
+        sourceId: "runtime-config-template",
+      }]),
+      (error) => {
+        assert.deepEqual(error.violations.map(({ code }) => code), [
+          "CONFIG_LITERAL_FORBIDDEN",
+        ]);
+        return true;
+      },
+    );
+  }
+});
+
 test("configuration roles reject endpoint-like URL literals while accepting symbolic references", () => {
   for (const key of [
     "targetBaseUrl",

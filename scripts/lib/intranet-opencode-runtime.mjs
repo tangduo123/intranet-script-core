@@ -160,6 +160,10 @@ const SIMPLE_RUNTIME_ENV_KEYS = new Set([
   CLI_PATH_ENV, STAGING_ROOT_ENV,
   "AIAUTOTEST_NODE_PATH", "AIAUTOTEST_PLAYWRIGHT_CLI_PATH",
 ]);
+const PROXY_ENVIRONMENT_KEYS = new Set([
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+]);
+const PROXY_ENVIRONMENT_AUTHORIZATION = "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT";
 
 // Creates the simple local runtime without a sealed deployment profile. The
 // operator supplies the OpenCode model selection through the launch
@@ -183,6 +187,9 @@ export async function createInstalledOpenCodeRuntime({
   const configuredProfilePath = String(env[PROFILE_PATH_ENV] || "").trim();
   const simpleMode = !configuredProfilePath;
   env = simpleMode ? captureSimpleEnvironment(env) : captureEnvironment(env);
+  const simpleProxySensitiveValues = simpleMode
+    ? proxyEnvironmentSensitiveValues(env)
+    : Object.freeze([]);
   const simpleModel = simpleMode
     ? String(env.OPENCODE_MODEL || "").trim()
     : "";
@@ -951,7 +958,10 @@ export async function createInstalledOpenCodeRuntime({
       enumerable: false,
       configurable: false,
       get() {
-        return Object.freeze([...target.sensitiveValues]);
+        return Object.freeze([...new Set([
+          ...target.sensitiveValues,
+          ...simpleProxySensitiveValues,
+        ])]);
       },
     });
     Object.defineProperty(runtime, "resolveExecutionTarget", {
@@ -967,6 +977,7 @@ export async function createInstalledOpenCodeRuntime({
       compatibility: unverifiedCompatibility,
       generationProfiles,
       resolveExecutionTarget,
+      resolvedSensitiveValues: simpleProxySensitiveValues,
     });
   }
 }
@@ -1122,6 +1133,7 @@ function blockedRuntime({
   doctorReceipt = null,
   generationProfiles = [],
   resolveExecutionTarget = null,
+  resolvedSensitiveValues = [],
 }) {
   const diagnosis = Object.freeze({
     ok: true,
@@ -1157,7 +1169,7 @@ function blockedRuntime({
     enumerable: false,
     configurable: false,
     writable: false,
-    value: Object.freeze([]),
+    value: Object.freeze([...new Set(resolvedSensitiveValues)]),
   });
   if (typeof resolveExecutionTarget === "function") {
     Object.defineProperty(runtime, "resolveExecutionTarget", {
@@ -3285,6 +3297,7 @@ async function createStage({
         };
     const environment = {
       ...childEnvironment(env),
+      ...(inheritOpenCodeUserEnvironment ? openCodeProxyEnvironment(env) : {}),
       ...userEnvironment,
       TEMP: runtimePaths.temp,
       TMP: runtimePaths.temp,
@@ -3608,6 +3621,38 @@ function childEnvironment(env) {
   return Object.fromEntries(entries);
 }
 
+function openCodeProxyEnvironment(env) {
+  const entries = Object.keys(env)
+    .filter((key) => PROXY_ENVIRONMENT_KEYS.has(key.toUpperCase()))
+    .sort((left, right) => left.localeCompare(right, "en"))
+    .flatMap((key) => typeof env[key] === "string" ? [[key, env[key]]] : []);
+  return Object.fromEntries(entries);
+}
+
+function proxyEnvironmentSensitiveValues(env) {
+  const values = new Set();
+  for (const [key, value] of Object.entries(openCodeProxyEnvironment(env))) {
+    if (!value) continue;
+    values.add(value);
+    if (key.toUpperCase() === "NO_PROXY") continue;
+    try {
+      const parsed = new URL(value);
+      for (const credential of [parsed.username, parsed.password]) {
+        if (!credential) continue;
+        values.add(credential);
+        try {
+          values.add(decodeURIComponent(credential));
+        } catch {
+          // The full proxy value and encoded credential remain sensitive.
+        }
+      }
+    } catch {
+      // Non-URL proxy syntax remains sensitive as a complete value.
+    }
+  }
+  return Object.freeze([...values]);
+}
+
 function createPlaywrightChildEnvironment({ environment, target }) {
   const allowed = new Set([
     "APPDATA",
@@ -3811,6 +3856,7 @@ async function runSimpleDoctor({
       }),
     });
     const preflightEvidence = verifyPreflightEvents({
+      environment: stage.environment,
       stdout: preflightResult.stdout,
       sessions,
       generationOutputProtocolVersion: supported.generationOutputProtocolVersion,
@@ -4169,6 +4215,7 @@ async function runDoctor({
     }
     try {
       preflightEvidence = verifyPreflightEvents({
+        environment: stage.environment,
         stdout: preflightResult.stdout,
         sessions,
         generationOutputProtocolVersion: supported.generationOutputProtocolVersion,
@@ -4324,23 +4371,161 @@ async function doctorCommand({ runProcess, options, blockerCode }) {
   try {
     result = await runProcess(options);
   } catch (cause) {
-    const error = blocker(blockerCode);
-    error.eventStdout = String(cause?.stdout || "");
+    const error = blocker(classifyDoctorCommandFailureCode({
+      blockerCode,
+      environment: options?.env,
+      failure: cause,
+      stdout: cause?.stdout,
+      stderr: cause?.stderr,
+    }));
+    error.eventStdout = sessionEventEvidence(cause?.stdout);
     error.argumentContractFailure = isCliArgumentContractFailure(cause?.stderr);
     throw error;
   }
   if (result?.exitCode !== 0) {
-    const error = blocker(blockerCode);
-    error.eventStdout = String(result?.stdout || "");
+    const error = blocker(classifyDoctorCommandFailureCode({
+      blockerCode,
+      environment: options?.env,
+      failure: result,
+      stdout: result?.stdout,
+      stderr: result?.stderr,
+    }));
+    error.eventStdout = sessionEventEvidence(result?.stdout);
     error.argumentContractFailure = isCliArgumentContractFailure(result?.stderr);
     throw error;
   }
   return result;
 }
 
+function classifyDoctorCommandFailureCode({ blockerCode, environment, failure, stdout, stderr }) {
+  const eventEvidence = preflightStdoutFailureEvidence(stdout);
+  return classifyDoctorFailureCode({
+    blockerCode,
+    environment,
+    failure: eventEvidence
+      ? {
+          code: failure?.code,
+          cause: failure?.cause,
+          eventCode: eventEvidence.code,
+          eventName: eventEvidence.name,
+          eventStatus: eventEvidence.status,
+          eventStatusCode: eventEvidence.statusCode,
+          name: failure?.name,
+          status: failure?.status,
+          statusCode: failure?.statusCode,
+        }
+      : failure,
+    stderr: [stderr, eventEvidence?.message]
+      .filter((value) => typeof value === "string" && value.length > 0)
+      .join(" "),
+  });
+}
+
+function classifyDoctorFailureCode({ blockerCode, environment, failure, stderr }) {
+  if (blockerCode !== "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED") return blockerCode;
+  const failureCodes = [failure?.code, failure?.cause?.code, failure?.eventCode];
+  const evidence = stripAnsi([
+    stderr,
+    failure?.name,
+    failure?.eventName,
+    ...failureCodes,
+    failure?.status,
+    failure?.statusCode,
+    failure?.eventStatus,
+    failure?.eventStatusCode,
+  ].filter((value) => typeof value === "string" || Number.isFinite(value)).join(" "))
+    .slice(0, 64 * 1024)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (failureCodes.some((code) => [
+    "PROCESS_TIMEOUT",
+    "ETIMEDOUT",
+    "ESOCKETTIMEDOUT",
+    "UND_ERR_CONNECT_TIMEOUT",
+    "UND_ERR_HEADERS_TIMEOUT",
+    "UND_ERR_BODY_TIMEOUT",
+  ].includes(code))) {
+    return "GENERATION_OPENCODE_NETWORK_TIMEOUT";
+  }
+  if (/model\s+is\s+not\s+available\s+in\s+(?:your|this|the)\s+region/i.test(evidence)) {
+    return "GENERATION_OPENCODE_REGION_UNAVAILABLE";
+  }
+  const proxyConfigured = Object.entries(environment || {}).some(([key, value]) => (
+    PROXY_ENVIRONMENT_KEYS.has(key.toUpperCase())
+    && key.toUpperCase() !== "NO_PROXY"
+    && typeof value === "string"
+    && value.length > 0
+  ));
+  if (
+    proxyConfigured
+    && (
+      failureCodes.some((code) => [
+        "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND",
+        "ERR_PROXY_CONNECTION_FAILED",
+      ].includes(code))
+      || /\b(?:EAI_AGAIN|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|ERR_PROXY_CONNECTION_FAILED)\b|connection\s+refused|(?:name|host)\s+(?:resolution|lookup)\s+failed/i
+        .test(evidence)
+    )
+  ) return "GENERATION_OPENCODE_PROXY_FAILED";
+  if (
+    /\b407\b|proxy\s+authentication\s+required|tunnell?ing\s+socket|(?:proxy|socks).{0,80}(?:connection|connect|failed|failure|refused|unreachable)/i
+      .test(evidence)
+  ) return "GENERATION_OPENCODE_PROXY_FAILED";
+  if (
+    /(?:connect(?:ion)?|network|request|gateway|upstream).{0,80}(?:timed?\s*out|time-?out)|\bdeadline\s+exceeded\b|\bE(?:SOCKET)?TIMEDOUT\b/i
+      .test(evidence)
+  ) return "GENERATION_OPENCODE_NETWORK_TIMEOUT";
+  if (
+    /\b401\b|\bunauthori[sz]ed\b|authentication\s+(?:failed|required)|provider\s*auth(?:entication)?\s*error|invalid\s+(?:api\s+)?(?:key|token|credential)|opencode\s+auth\s+login/i
+      .test(evidence)
+  ) return "GENERATION_OPENCODE_AUTH_FAILED";
+  if (
+    /(?:unknown|invalid|unsupported)\s+model|model.{0,120}(?:not\s+found|does\s+not\s+exist|not\s+available|unavailable)/i
+      .test(evidence)
+  ) return "GENERATION_OPENCODE_MODEL_UNAVAILABLE";
+  return blockerCode;
+}
+
 function isCliArgumentContractFailure(stderr) {
   const value = stripAnsi(stderr).replace(/\s+/g, " ").trim();
   return /(?:unknown|unrecognized|unsupported|invalid)\s+(?:option|argument|command)|unexpected\s+argument|not\s+a\s+valid\s+(?:option|command)/i.test(value);
+}
+
+function sessionEventEvidence(stdout) {
+  const events = [];
+  for (const line of String(stdout || "").split(/\r?\n/)) {
+    let source;
+    try {
+      source = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const parent = SESSION_ID_PATTERN.test(String(source?.sessionID || ""))
+      ? String(source.sessionID)
+      : null;
+    const child = SESSION_ID_PATTERN.test(String(source?.part?.state?.metadata?.sessionId || ""))
+      ? String(source.part.state.metadata.sessionId)
+      : null;
+    if (!parent && !child) continue;
+    events.push({
+      ...(parent ? { sessionID: parent } : {}),
+      ...(child ? { part: { state: { metadata: { sessionId: child } } } } : {}),
+    });
+  }
+  return events.length > 0 ? `${events.map(canonicalJson).join("\n")}\n` : "";
+}
+
+function preflightStdoutFailureEvidence(stdout) {
+  for (const line of String(stdout || "").split(/\r?\n/)) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event?.type === "error") return preflightEventFailureEvidence(event);
+  }
+  return null;
 }
 
 function verifyEffectiveConfig({ assets, environment, model: _model, stdout }) {
@@ -4489,7 +4674,7 @@ function verifyMcpList(stdout) {
   return { serverDigest: rawDigest("playwright-test"), status: "connected" };
 }
 
-function verifyPreflightEvents({ stdout, sessions, generationOutputProtocolVersion }) {
+function verifyPreflightEvents({ environment, stdout, sessions, generationOutputProtocolVersion }) {
   let events;
   try {
     events = jsonEventLines(stdout, "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED");
@@ -4502,6 +4687,7 @@ function verifyPreflightEvents({ stdout, sessions, generationOutputProtocolVersi
   let finishedSteps = 0;
   for (const event of events) {
     collectValidatedParent(event, sessions);
+    if (event.type === "error") throw classifyPreflightEventFailure({ environment, event });
     if (event.type === "step_start") {
       if (activeStep || text !== null) throw capabilityUnsupported(["events.generation-jsonl"]);
       activeStep = true;
@@ -4549,6 +4735,32 @@ function verifyPreflightEvents({ stdout, sessions, generationOutputProtocolVersi
     outputProtocol: payload.outputProtocol,
     status: "passed",
   };
+}
+
+function classifyPreflightEventFailure({ environment, event }) {
+  const evidence = preflightEventFailureEvidence(event);
+  return blocker(classifyDoctorFailureCode({
+    blockerCode: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+    environment,
+    failure: evidence,
+    stderr: evidence.message,
+  }));
+}
+
+function preflightEventFailureEvidence(event) {
+  const eventError = isPlainObject(event?.error) ? event.error : {};
+  const eventData = isPlainObject(eventError.data) ? eventError.data : {};
+  return Object.freeze({
+    code: typeof eventError.code === "string" || Number.isFinite(eventError.code)
+      ? eventError.code
+      : eventData.code,
+    name: eventError.name,
+    status: eventError.status ?? eventData.status,
+    statusCode: eventError.statusCode ?? eventData.statusCode,
+    message: [eventError.message, eventData.message]
+      .filter((value) => typeof value === "string")
+      .join(" "),
+  });
 }
 
 function decodeCapabilityExportJson(stdout) {
@@ -6365,8 +6577,13 @@ function captureEnvironment(env) {
 
 function captureSimpleEnvironment(env) {
   const entries = [];
+  const inheritProxyEnvironment = env[PROXY_ENVIRONMENT_AUTHORIZATION] === "1";
   for (const key of Object.keys(env).sort((left, right) => left.localeCompare(right, "en"))) {
-    if (!SIMPLE_RUNTIME_ENV_KEYS.has(key.toUpperCase())) continue;
+    const normalizedKey = key.toUpperCase();
+    if (
+      !SIMPLE_RUNTIME_ENV_KEYS.has(normalizedKey)
+      && !(inheritProxyEnvironment && PROXY_ENVIRONMENT_KEYS.has(normalizedKey))
+    ) continue;
     const value = env[key];
     if (typeof value === "string") entries.push([key, value]);
   }

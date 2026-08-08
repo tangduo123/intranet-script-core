@@ -12,8 +12,11 @@ const TOOL_MISSING_BLOCKERS = new Set([
   "GENERATION_OPENCODE_CLI_UNAVAILABLE",
   "GENERATION_TOOL_IDENTITY_CHANGED",
 ]);
-const AUTH_MODEL_BLOCKERS = new Set([
-  "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+const AUTH_BLOCKERS = new Set([
+  "GENERATION_OPENCODE_AUTH_FAILED",
+]);
+const MODEL_UNAVAILABLE_BLOCKERS = new Set([
+  "GENERATION_OPENCODE_MODEL_UNAVAILABLE",
   "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
 ]);
 const MODEL_SELECTION_BLOCKERS = new Set([
@@ -353,6 +356,7 @@ async function prepareTool(baseUrl) {
       headers: jsonHeaders("ui-generation-target"),
       body: JSON.stringify({ baseUrl }),
     });
+    rememberSuccessfulUrl(baseUrl);
   }
   if (targetNeedsUpdate || !report?.ready) {
     report = await api("/api/intranet/generation/preflight", {
@@ -1279,11 +1283,46 @@ function readinessPresentation(report) {
       detail: "请由用户或其 agent 在产品外安装 OpenCode 或将其加入 PATH，然后重启本地服务。",
     };
   }
-  if ([...blockers].some((code) => AUTH_MODEL_BLOCKERS.has(code))) {
+  if (blockers.has("GENERATION_OPENCODE_PROXY_FAILED")) {
     return {
       status: "blocked",
-      label: "OpenCode 尚不能调用模型",
-      detail: "请由用户或其 agent 在产品外运行 opencode auth login，再运行 opencode auth list 确认登录状态；若仍失败，运行 opencode models 确认可用模型，然后重新点击生成。产品不会读取认证文件。",
+      label: "受控模型代理不可用",
+      detail: "当前安装授权的模型代理不可用。请联系安装方检查受控模型代理配置后重新点击生成。",
+    };
+  }
+  if (blockers.has("GENERATION_OPENCODE_REGION_UNAVAILABLE")) {
+    return {
+      status: "blocked",
+      label: "当前网络出口地区不可用",
+      detail: "所选模型无法从当前出口地区使用。请联系安装方授权受控模型代理，或改用当前地区可用的模型后重新点击生成。",
+    };
+  }
+  if ([...blockers].some((code) => MODEL_UNAVAILABLE_BLOCKERS.has(code))) {
+    return {
+      status: "blocked",
+      label: "OpenCode 模型不可用",
+      detail: "请先运行 opencode models 确认该用户可用的模型，重设 OPENCODE_MODEL=<provider/model>，然后重启本地服务。",
+    };
+  }
+  if (blockers.has("GENERATION_OPENCODE_NETWORK_TIMEOUT")) {
+    return {
+      status: "blocked",
+      label: "模型网络连接超时",
+      detail: "请检查网络与已授权的模型代理是否可用，然后重新点击生成；持续超时请联系安装方。",
+    };
+  }
+  if ([...blockers].some((code) => AUTH_BLOCKERS.has(code))) {
+    return {
+      status: "blocked",
+      label: "OpenCode 登录状态不可用",
+      detail: "请由用户或其 agent 在产品外运行 opencode auth login，再运行 opencode auth list 确认登录状态，然后重新点击生成。产品不会读取认证文件。",
+    };
+  }
+  if (blockers.has("GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED")) {
+    return {
+      status: "blocked",
+      label: "模型调用未完成",
+      detail: "本次模型调用未能完成。请重新点击生成；若持续失败，请复制安全诊断摘要交给安装方排查模型、网络或授权配置。",
     };
   }
   if (

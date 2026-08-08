@@ -51,6 +51,13 @@ isolated stage 保留 OpenCode 自己读取认证存储所需的宿主目录，�
 读取、复制、持久化、记录或打印 `auth.json` 或其他认证文件，也不会修改用户的 OpenCode
 配置。
 
+默认配置不继承宿主代理。若安装环境的模型出口必须使用代理，安装方可按
+[设置指南](release/docs/CONFIGURATION.zh-CN.md)显式启用
+`network.inheritProxyEnvironment`；产品只允许四个标准代理变量进入 OpenCode，并把其值按
+敏感信息处理。Playwright 访问被测系统时不会继承这个模型代理。
+发布包中的公共示例为兼容冻结的 rc18 离线回滚验证而继续使用 v3；`setup` 会生成默认关闭
+代理继承的 v4 配置，只有安装方提供私有 v4 配置时才会授权代理。
+
 安装、setup、start 和打开页面都不会调用 OpenCode 或模型。只有用户点击“生成
 Playwright 脚本”时，产品才会调用 OpenCode。
 

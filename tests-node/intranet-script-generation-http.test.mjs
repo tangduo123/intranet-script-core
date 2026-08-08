@@ -5235,6 +5235,75 @@ test("a managed process failure returns a stable safe code and records a redacte
   assert.equal(JSON.stringify(governance.body).includes("TOP-SECRET-SENTINEL"), false);
 });
 
+test("OpenCode preflight failures are redacted configuration facts", async (t) => {
+  const combination = fixtureCombination();
+  const proxySecret = "http://proxy-user:proxy-password@proxy.example.test:8080";
+  for (const [index, code] of [
+    "GENERATION_OPENCODE_PROXY_FAILED",
+    "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+  ].entries()) {
+    await t.test(code, async (subtest) => {
+      const harness = await createHarness(subtest, {
+        scriptDevelopment: {
+          async doctor() {
+            return {
+              ok: true,
+              ready: true,
+              blockers: [],
+              combination,
+              supportedCombination: combination,
+              doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+            };
+          },
+          async develop() {
+            const error = new Error(`proxy preflight failed via ${proxySecret}`);
+            error.status = 409;
+            error.code = code;
+            error.details = { proxyUrl: proxySecret };
+            throw error;
+          },
+          async validate({ output }) {
+            return output;
+          },
+        },
+        generationProfiles: [fixtureProfile()],
+      });
+      const task = await createDataReadyTask(harness.url);
+
+      const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+        method: "POST",
+        headers: { ...projectHeaders, "Idempotency-Key": `generation-safe-preflight-failure-000${index + 1}` },
+        body: JSON.stringify({
+          expectedTaskVersion: task.version,
+          expectedTaskDigest: task.digest,
+          profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+        }),
+      });
+      const governance = await requestJson(harness.url, "/api/intranet/governance", {
+        headers: projectHeaders,
+      });
+      const persistedState = await readFile(
+        path.join(harness.workspaceRoot, "data", "intranet-workbench-state.json"),
+        "utf8",
+      );
+
+      assert.deepEqual([generated.status, generated.body.code], [409, code]);
+      assert.equal(generated.body.details.diagnostics.phase, "configuration");
+      const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
+      assert.equal(failure.failureCode, code);
+      assert.equal(failure.failurePhase, "configuration");
+      for (const [surface, observable] of [
+        ["HTTP response", JSON.stringify(generated.body)],
+        ["governance response", JSON.stringify(governance.body)],
+        ["persisted state", persistedState],
+      ]) {
+        assert.equal(observable.includes(proxySecret), false, surface);
+        assert.equal(observable.includes("proxy-password"), false, surface);
+      }
+    });
+  }
+});
+
 test("an unknown generation failure keeps only its safe governance reference", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({

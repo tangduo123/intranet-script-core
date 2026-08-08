@@ -332,18 +332,19 @@ function Test-StartLifecycleResultProtocol {
     if ($lines[0] -ceq "INTRANET_LIFECYCLE=PASS" -or
         $lines[0] -ceq "INTRANET_LIFECYCLE=NOOP") {
         if ($ChildExitCode -ne 0 -or
-            $lines.Count -ne 5 -or
+            $lines.Count -ne 6 -or
             $lines[1] -cne "COMMAND=start" -or
             $lines[2] -cnotmatch '^RELEASE_DIGEST=[a-fA-F0-9]{64}$' -or
-            $lines[3] -cnotmatch '^PID=[1-9][0-9]*$' -or
-            $lines[4] -cnotmatch '^PORT=[1-9][0-9]*$') {
+            $lines[3] -cnotmatch '^OPENCODE_MODEL_CONFIGURED=(?:true|false|unknown)$' -or
+            $lines[4] -cnotmatch '^PID=[1-9][0-9]*$' -or
+            $lines[5] -cnotmatch '^PORT=[1-9][0-9]*$') {
             return $false
         }
         [long]$startPid = 0
         [int]$startPort = 0
-        return [long]::TryParse($lines[3].Substring(4), [ref]$startPid) -and
+        return [long]::TryParse($lines[4].Substring(4), [ref]$startPid) -and
             $startPid -gt 0 -and
-            [int]::TryParse($lines[4].Substring(5), [ref]$startPort) -and
+            [int]::TryParse($lines[5].Substring(5), [ref]$startPort) -and
             $startPort -ge 1 -and
             $startPort -le 65535
     }

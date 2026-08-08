@@ -307,6 +307,12 @@ if (command === "start" && delegated.status === 0) {
     writeFileSync(resultPath, published.replace("COMMAND=start\\n", "COMMAND=start\\nUNKNOWN_KEY=value\\n"), "utf8");
   } else if (resultMode === "wrong-order") {
     writeFileSync(resultPath, published.replace(/PID=(\\d+)\\nPORT=(\\d+)\\n/u, "PORT=$2\\nPID=$1\\n"), "utf8");
+  } else if (resultMode === "invalid-model-status") {
+    writeFileSync(
+      resultPath,
+      published.replace(/OPENCODE_MODEL_CONFIGURED=(?:true|false|unknown)\\n/u, "OPENCODE_MODEL_CONFIGURED=TRUE\\n"),
+      "utf8",
+    );
   } else if (resultMode === "extra-blank") {
     writeFileSync(resultPath, published.replace("COMMAND=start\\n", "COMMAND=start\\n\\n"), "utf8");
   } else if (resultMode === "pass-with-code") {
@@ -402,6 +408,8 @@ async function createRunnablePayload(root, options = {}) {
     : [];
   const serverBytes = Buffer.from(`
 import { createServer } from "node:http";
+import { rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const host = process.env.INTRANET_CONTROL_HOST;
 const port = Number(process.env.INTRANET_CONTROL_PORT);
@@ -409,10 +417,17 @@ const releaseId = process.env.INTRANET_RELEASE_ID;
 const releaseDigest = process.env.INTRANET_RELEASE_DIGEST;
 const instanceId = process.env.INTRANET_INSTANCE_ID;
 const environmentProbeKeys = ${JSON.stringify(environmentProbeKeys)};
+const managedPidPath = ${JSON.stringify(options.managedPidFile === true)}
+  ? path.join(process.env.INTRANET_INSTANCE_ROOT, ".intranet-control-center.pid")
+  : null;
 const forbiddenEnvironment = Object.keys(process.env)
   .filter((key) => /(?:OPENCODE|OPENAI|MODEL|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY)/iu.test(key))
   .sort();
 let stopping = false;
+if (managedPidPath) {
+  writeFileSync(managedPidPath, String(process.pid), { encoding: "utf8", flag: "wx" });
+  process.on("exit", () => rmSync(managedPidPath, { force: true }));
+}
 const server = createServer((request, response) => {
   if (request.method === "GET" && request.url === "/api/server/health") {
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -1476,9 +1491,10 @@ test("setup creates the minimal target-independent runtime configuration and is 
   const repeated = runCli(setupArguments, fixtureRoot, { env: environment });
 
   const configuration = {
-    schemaVersion: "intranet-runtime-config.v3",
+    schemaVersion: "intranet-runtime-config.v4",
     mode: "simple",
     control: { port: 4318 },
+    network: { inheritProxyEnvironment: false },
   };
   const { configDigest, receipt, receiptDigest } = runtimeConfigurationReceiptIdentity(
     configuration,
@@ -1630,6 +1646,42 @@ test("configure rejects inline secret sentinels and extra keys without echo or p
   );
 });
 
+test("configure enforces the exact simple v4 mode control and network contract", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-config-v4-exact-"));
+  t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const fixture = await createPayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const valid = {
+    schemaVersion: "intranet-runtime-config.v4",
+    mode: "simple",
+    control: { port: 4318 },
+    network: { inheritProxyEnvironment: false },
+  };
+  const invalidConfigurations = [
+    { ...valid, mode: "reviewed" },
+    { schemaVersion: valid.schemaVersion, mode: valid.mode, control: valid.control },
+    { ...valid, network: { inheritProxyEnvironment: "false" } },
+    { ...valid, network: { ...valid.network, extra: false } },
+    { ...valid, control: { ...valid.control, extra: false } },
+    { ...valid, extra: false },
+  ];
+  for (const [index, configuration] of invalidConfigurations.entries()) {
+    const configFile = path.join(fixtureRoot, `invalid-v4-${index}.json`);
+    await writeFile(configFile, `${canonicalJson(configuration)}\n`, "utf8");
+    const rejected = runCli([
+      "configure", "--install-root", installRoot, "--config-file", configFile,
+    ], fixtureRoot);
+    assert.equal(rejected.status, 2, `${index}: ${rejected.stdout || rejected.stderr}`);
+    assert.match(rejected.stdout, /^CODE=LIFECYCLE_RUNTIME_CONFIG_INVALID$/m);
+  }
+  await assert.rejects(readFile(path.join(
+    installRoot, "instance", "config", "intranet-runtime.json",
+  )), { code: "ENOENT" });
+});
+
 test("configure rejects duplicate or unsorted credential references", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-config-refs-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
@@ -1682,6 +1734,7 @@ test("configure rejects reserved, loader, product-internal, and mixed-case envir
     "BUN_OPTIONS",
     "AIAUTOTEST_TARGET_BASE_URL",
     "OPENCODE_MODEL",
+    "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT",
     "INTRANET_RELEASE_DIGEST",
     "INTRANET_LIFECYCLE_START_RESULT_PATH",
     "Intranet_Mixed_Case",
@@ -2957,7 +3010,11 @@ test("start uses simple setup without sealed environment and forwards only safe 
     "OPENCODE_CLI_PATH",
     "OPENCODE_AUTH_CONTENT",
     "OPENAI_API_KEY",
+    "HTTP_PROXY",
     "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT",
   ];
   const fixture = await createRunnablePayload(fixtureRoot, {
     environmentProbeKeys: [...safeKeys, ...forbiddenKeys],
@@ -2993,7 +3050,11 @@ test("start uses simple setup without sealed environment and forwards only safe 
     OPENCODE_CLI_PATH: path.join(fixtureRoot, "must-not-be-pinned.exe"),
     OPENCODE_AUTH_CONTENT: '{"fixture":{"type":"api","key":"must-not-cross"}}',
     OPENAI_API_KEY: "must-not-cross-openai",
+    HTTP_PROXY: "http://must-not-cross-http.invalid:9080",
     HTTPS_PROXY: "http://must-not-cross.invalid:9443",
+    NO_PROXY: "must-not-cross.invalid",
+    ALL_PROXY: "socks5://must-not-cross-all.invalid:1080",
+    INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "must-not-cross-marker",
   };
   assert.equal(runCli([
     "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
@@ -3017,6 +3078,131 @@ test("start uses simple setup without sealed environment and forwards only safe 
     assert.equal(runtime.probedEnvironment[key], null, key);
     assert.equal(runtime.environmentKeys.includes(key), false, key);
   }
+});
+
+test("simple v4 explicitly inherits only canonical proxy environment without persisting proxy values", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-simple-proxy-"));
+  const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
+  const fixture = await createRunnablePayload(fixtureRoot, {
+    environmentProbeKeys: [...proxyKeys, "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT"],
+  });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // The lifecycle may already be stopped or may have failed before spawning.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const port = await getFreeLoopbackPort();
+  const configuration = {
+    schemaVersion: "intranet-runtime-config.v4",
+    mode: "simple",
+    control: { port },
+    network: { inheritProxyEnvironment: true },
+  };
+  const configFile = await writeRuntimeConfigurationInput(fixtureRoot, configuration);
+  const proxyValues = {
+    HTTP_PROXY: "http://fixture-user:fixture-password@proxy-http.invalid:8080",
+    HTTPS_PROXY: "http://fixture-user:fixture-password@proxy-https.invalid:8443",
+    NO_PROXY: "127.0.0.1,localhost,.fixture.invalid",
+    ALL_PROXY: "socks5://fixture-user:fixture-password@proxy-all.invalid:1080",
+  };
+  const hostEnvironmentWithoutProxy = Object.fromEntries(
+    Object.entries(process.env)
+      .filter(([key]) => !proxyKeys.includes(key.toUpperCase())),
+  );
+  const suppliedProxyValues = process.platform === "win32"
+    ? Object.fromEntries(Object.entries(proxyValues).map(([key, value]) => [key.toLowerCase(), value]))
+    : proxyValues;
+  const environment = { ...hostEnvironmentWithoutProxy, ...suppliedProxyValues };
+
+  const installed = runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot, { env: environment });
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const configured = runCli([
+    "configure", "--install-root", installRoot, "--config-file", configFile,
+  ], fixtureRoot, { env: environment });
+  assert.equal(configured.status, 0, configured.stdout || configured.stderr);
+
+  const started = runCli([
+    "start", "--install-root", installRoot,
+  ], fixtureRoot, { env: environment, omitRuntimeEnvironmentDefaults: true });
+
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  const runtime = await (await fetch(`http://127.0.0.1:${port}/__fixture/runtime`)).json();
+  assert.deepEqual(runtime.probedEnvironment, {
+    ...proxyValues,
+    INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+  });
+  const configRoot = path.join(installRoot, "instance", "config");
+  const persistedText = [
+    installed.stdout,
+    installed.stderr,
+    configured.stdout,
+    configured.stderr,
+    started.stdout,
+    started.stderr,
+    await readFile(statePath, "utf8"),
+    await readFile(path.join(configRoot, "intranet-runtime.json"), "utf8"),
+    ...await Promise.all((await readdir(path.join(configRoot, "receipts")))
+      .map((name) => readFile(path.join(configRoot, "receipts", name), "utf8"))),
+  ].join("\n");
+  for (const value of Object.values(proxyValues)) assert.doesNotMatch(persistedText, new RegExp(value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+});
+
+test("simple v3 remains startable and interprets proxy inheritance as disabled", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-simple-v3-proxy-"));
+  const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
+  const markerKey = "INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT";
+  const fixture = await createRunnablePayload(fixtureRoot, {
+    environmentProbeKeys: [...proxyKeys, markerKey],
+  });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // The lifecycle may already be stopped or may have failed before spawning.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const port = await getFreeLoopbackPort();
+  const configFile = await writeRuntimeConfigurationInput(fixtureRoot, {
+    schemaVersion: "intranet-runtime-config.v3",
+    mode: "simple",
+    control: { port },
+  });
+  const proxyValues = {
+    HTTP_PROXY: "http://v3-http.invalid:8080",
+    HTTPS_PROXY: "http://v3-https.invalid:8443",
+    NO_PROXY: "127.0.0.1,localhost",
+    ALL_PROXY: "socks5://v3-all.invalid:1080",
+    [markerKey]: "1",
+  };
+  const environment = { ...process.env, ...proxyValues };
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot, { env: environment }).status, 0);
+  const configured = runCli([
+    "configure", "--install-root", installRoot, "--config-file", configFile,
+  ], fixtureRoot, { env: environment });
+  assert.equal(configured.status, 0, configured.stdout || configured.stderr);
+
+  const started = runCli(["start", "--install-root", installRoot], fixtureRoot, {
+    env: environment,
+    omitRuntimeEnvironmentDefaults: true,
+  });
+
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  const runtime = await (await fetch(`http://127.0.0.1:${port}/__fixture/runtime`)).json();
+  assert.deepEqual(runtime.probedEnvironment, Object.fromEntries(
+    [...proxyKeys, markerKey].map((key) => [key, null]),
+  ));
 });
 
 test("start reports every non-empty declared environment reference that is absent without spawning or leaking values", async (t) => {
@@ -3087,6 +3273,286 @@ test("start reports every non-empty declared environment reference that is absen
   }
 });
 
+test("start removes a safe orphan PID file with no lifecycle state and starts normally", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-orphan-pid-"));
+  const fixture = await createRunnablePayload(fixtureRoot, { managedPidFile: true });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  let startedPid = null;
+  t.after(async () => {
+    if (startedPid !== null) {
+      const stopped = runCli(["stop", "--install-root", installRoot], fixtureRoot);
+      if (stopped.status !== 0) await terminateFixtureProcess(startedPid).catch(() => {});
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  const installed = runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot);
+  assert.equal(installed.status, 0, installed.stdout || installed.stderr);
+  const port = await getFreeLoopbackPort();
+  const setup = runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot);
+  assert.equal(setup.status, 0, setup.stdout || setup.stderr);
+  const departed = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  assert.equal(Number.isInteger(departed.pid) && departed.pid > 0, true);
+  await terminateFixtureProcess(departed.pid);
+  await writeFile(pidPath, String(departed.pid), "utf8");
+
+  const modelFreeEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "OPENCODE_MODEL"),
+  );
+  const started = runCli(["start", "--install-root", installRoot], fixtureRoot, {
+    env: modelFreeEnvironment,
+    omitRuntimeEnvironmentDefaults: true,
+  });
+
+  assert.equal(started.status, 0, started.stdout || started.stderr);
+  assert.match(started.stdout, /^OPENCODE_MODEL_CONFIGURED=false$/m);
+  const state = await readJson(statePath);
+  startedPid = state.pid;
+  assert.equal(state.openCodeModelConfigured, false);
+  assert.notEqual(startedPid, departed.pid);
+  assert.equal(await readFile(pidPath, "utf8"), String(startedPid));
+});
+
+test("start recovers both stale lifecycle state and its safe PID file after forced termination", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-forced-stop-pid-"));
+  const fixture = await createRunnablePayload(fixtureRoot, { managedPidFile: true });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  let startedPid = null;
+  t.after(async () => {
+    if (startedPid !== null) {
+      const stopped = runCli(["stop", "--install-root", installRoot], fixtureRoot);
+      if (stopped.status !== 0) await terminateFixtureProcess(startedPid).catch(() => {});
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  const first = runCli(["start", "--install-root", installRoot], fixtureRoot);
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  const staleState = await readJson(statePath);
+  await terminateFixtureProcess(staleState.pid);
+  assert.equal(await readFile(pidPath, "utf8"), String(staleState.pid));
+
+  const restarted = runCli(["start", "--install-root", installRoot], fixtureRoot);
+
+  assert.equal(restarted.status, 0, restarted.stdout || restarted.stderr);
+  const recoveredState = await readJson(statePath);
+  startedPid = recoveredState.pid;
+  assert.notEqual(recoveredState.pid, staleState.pid);
+  assert.equal(await readFile(pidPath, "utf8"), String(recoveredState.pid));
+});
+
+test("start fails closed without deleting or killing a PID file owned by a live unrelated process", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-live-orphan-pid-"));
+  const fixture = await createRunnablePayload(fixtureRoot, { managedPidFile: true });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(async () => {
+    try {
+      const state = await readJson(statePath);
+      await terminateFixtureProcess(state.pid);
+    } catch {
+      // A correct rejection does not spawn the managed service.
+    }
+    await terminateFixtureProcess(unrelated.pid).catch(() => {});
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(Number.isInteger(unrelated.pid) && unrelated.pid > 0, true);
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  await writeFile(pidPath, String(unrelated.pid), "utf8");
+
+  const rejected = runCli(["start", "--install-root", installRoot], fixtureRoot);
+
+  assert.equal(rejected.status, 14, rejected.stdout || rejected.stderr);
+  assert.match(rejected.stdout, /^CODE=LIFECYCLE_PID_FILE_RECOVERY_REQUIRED$/m);
+  assert.doesNotThrow(() => process.kill(unrelated.pid, 0));
+  assert.equal(await readFile(pidPath, "utf8"), String(unrelated.pid));
+  await assert.rejects(readFile(statePath), { code: "ENOENT" });
+});
+
+test("start preserves a stale PID file when the configured port already serves the same instance identity", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-hidden-owned-service-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  let ownedPid = null;
+  t.after(async () => {
+    if (ownedPid !== null) await terminateFixtureProcess(ownedPid).catch(() => {});
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  const first = runCli(["start", "--install-root", installRoot], fixtureRoot);
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  ownedPid = (await readJson(statePath)).pid;
+  await rm(statePath);
+  const departed = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await terminateFixtureProcess(departed.pid);
+  await writeFile(pidPath, String(departed.pid), "utf8");
+
+  const rejected = runCli(["start", "--install-root", installRoot], fixtureRoot);
+
+  assert.equal(rejected.status, 14, rejected.stdout || rejected.stderr);
+  assert.match(rejected.stdout, /^CODE=LIFECYCLE_PID_FILE_RECOVERY_REQUIRED$/m);
+  assert.equal(await readFile(pidPath, "utf8"), String(departed.pid));
+  assert.doesNotThrow(() => process.kill(ownedPid, 0));
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/server/health`)).json();
+  assert.equal(health.pid, ownedPid);
+});
+
+test("start fails closed and preserves stale state when the PID file is absent but the configured port serves the same identity", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-hidden-owned-service-no-pid-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  let ownedPid = null;
+  t.after(async () => {
+    if (ownedPid !== null) await terminateFixtureProcess(ownedPid).catch(() => {});
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  const first = runCli(["start", "--install-root", installRoot], fixtureRoot);
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  const runningState = await readJson(statePath);
+  ownedPid = runningState.pid;
+  const departed = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await terminateFixtureProcess(departed.pid);
+  const staleState = { ...runningState, pid: departed.pid };
+  await writeFile(statePath, `${canonicalJson(staleState)}\n`, "utf8");
+  await assert.rejects(readFile(pidPath), { code: "ENOENT" });
+
+  const rejected = runCli(["start", "--install-root", installRoot], fixtureRoot);
+
+  assert.equal(rejected.status, 14, rejected.stdout || rejected.stderr);
+  assert.match(rejected.stdout, /^CODE=LIFECYCLE_PID_FILE_RECOVERY_REQUIRED$/m);
+  assert.deepEqual(await readJson(statePath), staleState);
+  assert.doesNotThrow(() => process.kill(ownedPid, 0));
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/server/health`)).json();
+  assert.equal(health.pid, ownedPid);
+});
+
+test("start fails closed without deleting a PID path replacement introduced after validation", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-pid-rebind-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const pidPath = path.join(installRoot, "instance", ".intranet-control-center.pid");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // A correct rejection does not spawn the managed service.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  const departed = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await terminateFixtureProcess(departed.pid);
+  await writeFile(pidPath, String(departed.pid), "utf8");
+
+  const rejected = runCli(["start", "--install-root", installRoot], fixtureRoot, {
+    env: {
+      ...process.env,
+      INTRANET_LIFECYCLE_FAULT_POINT: "managed-pid-rebind-before-quarantine",
+    },
+  });
+
+  assert.equal(rejected.status, 14, rejected.stdout || rejected.stderr);
+  assert.match(rejected.stdout, /^CODE=LIFECYCLE_PID_FILE_RECOVERY_REQUIRED$/m);
+  assert.equal(await readFile(pidPath, "utf8"), String(process.pid));
+  assert.doesNotThrow(() => process.kill(process.pid, 0));
+  await assert.rejects(readFile(statePath), { code: "ENOENT" });
+});
+
+test("start fails closed without deleting an unsafe hardlinked PID file", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-unsafe-pid-"));
+  const fixture = await createRunnablePayload(fixtureRoot, { managedPidFile: true });
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const instanceRoot = path.join(installRoot, "instance");
+  const pidPath = path.join(instanceRoot, ".intranet-control-center.pid");
+  const sourcePath = path.join(instanceRoot, "pid-source.txt");
+  t.after(async () => {
+    try {
+      await terminateFixtureProcess((await readJson(statePath)).pid);
+    } catch {
+      // A correct rejection does not spawn the managed service.
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  await writeFile(sourcePath, "2147483647", "utf8");
+  await link(sourcePath, pidPath);
+
+  const rejected = runCli(["start", "--install-root", installRoot], fixtureRoot);
+
+  assert.equal(rejected.status, 14, rejected.stdout || rejected.stderr);
+  assert.match(rejected.stdout, /^CODE=LIFECYCLE_PID_FILE_RECOVERY_REQUIRED$/m);
+  assert.equal((await lstat(pidPath)).nlink, 2);
+  assert.equal(await readFile(pidPath, "utf8"), "2147483647");
+  await assert.rejects(readFile(statePath), { code: "ENOENT" });
+});
+
 test("start uses the installed bundled Node, exact loopback identity, and is idempotent", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-start-"));
   const fixture = await createRunnablePayload(fixtureRoot);
@@ -3142,6 +3608,8 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
   assert.equal(first.stderr, "");
   assert.match(first.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
   assert.match(first.stdout, /^COMMAND=start$/m);
+  assert.match(first.stdout, /^OPENCODE_MODEL_CONFIGURED=true$/m);
+  assert.doesNotMatch(first.stdout, /must-not-reach-server/u);
   const firstState = await readJson(statePath);
   assert.equal(firstState.schemaVersion, "intranet-lifecycle-state.v1");
   assert.equal(firstState.status, "running");
@@ -3150,6 +3618,8 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
   assert.match(firstState.instanceId, /^[a-f0-9]{64}$/u);
   assert.equal(firstState.host, "127.0.0.1");
   assert.equal(firstState.port, port);
+  assert.equal(firstState.openCodeModelConfigured, true);
+  assert.doesNotMatch(await readFile(statePath, "utf8"), /must-not-reach-server/u);
   const health = await (await fetch(`http://127.0.0.1:${port}/api/server/health`)).json();
   assert.deepEqual(Object.keys(health).sort(), [
     "instanceId",
@@ -3210,7 +3680,48 @@ test("start uses the installed bundled Node, exact loopback identity, and is ide
   assert.equal(second.status, 0, second.stdout || second.stderr);
   assert.equal(second.stderr, "");
   assert.match(second.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(second.stdout, /^OPENCODE_MODEL_CONFIGURED=true$/m);
   assert.equal((await readJson(statePath)).pid, firstState.pid);
+});
+
+test("start reports unknown for a running legacy lifecycle state that lacks model configuration status", async (t) => {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-legacy-model-state-"));
+  const fixture = await createRunnablePayload(fixtureRoot);
+  const installRoot = path.join(fixtureRoot, "install");
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  let startedPid = null;
+  t.after(async () => {
+    if (startedPid !== null) {
+      const stopped = runCli(["stop", "--install-root", installRoot], fixtureRoot);
+      if (stopped.status !== 0) await terminateFixtureProcess(startedPid).catch(() => {});
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+  assert.equal(runCli([
+    "install", "--payload-root", fixture.payloadRoot, "--install-root", installRoot,
+  ], fixtureRoot).status, 0);
+  const port = await getFreeLoopbackPort();
+  assert.equal(runCli([
+    "setup", "--install-root", installRoot, "--port", String(port),
+  ], fixtureRoot).status, 0);
+  const first = runCli(["start", "--install-root", installRoot], fixtureRoot, {
+    env: { ...process.env, OPENCODE_MODEL: "fixture-provider/private-model-value" },
+  });
+  assert.equal(first.status, 0, first.stdout || first.stderr);
+  const legacyState = await readJson(statePath);
+  startedPid = legacyState.pid;
+  delete legacyState.openCodeModelConfigured;
+  await writeFile(statePath, `${canonicalJson(legacyState)}\n`, "utf8");
+
+  const repeated = runCli(["start", "--install-root", installRoot], fixtureRoot, {
+    env: { ...process.env, OPENCODE_MODEL: "different-private-model-value" },
+  });
+
+  assert.equal(repeated.status, 0, repeated.stdout || repeated.stderr);
+  assert.match(repeated.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(repeated.stdout, /^OPENCODE_MODEL_CONFIGURED=unknown$/m);
+  assert.doesNotMatch(repeated.stdout, /private-model-value/u);
+  assert.equal(Number(outputValue(repeated.stdout, "PID")), startedPid);
 });
 
 test("start launches the installed bundled Node when its Windows path exceeds MAX_PATH", {
@@ -4660,8 +5171,13 @@ test("the PowerShell dispatcher starts and stops when bundle and install paths c
   assert.equal(started.stderr, "");
   assert.match(started.stdout, /^INTRANET_LIFECYCLE=PASS$/m);
   assert.match(started.stdout, /^COMMAND=start$/m);
+  assert.match(started.stdout, /^OPENCODE_MODEL_CONFIGURED=(?:true|false)$/m);
   startedPid = Number(outputValue(started.stdout, "PID"));
   assert.equal(Number.isInteger(startedPid) && startedPid > 0, true);
+  const statePath = path.join(installRoot, "lifecycle-state.json");
+  const legacyState = await readJson(statePath);
+  delete legacyState.openCodeModelConfigured;
+  await writeFile(statePath, `${canonicalJson(legacyState)}\n`, "utf8");
   const startedAgain = runDispatcher(installedDispatcher, [
     "start",
     "-InstallRoot", installRoot,
@@ -4669,6 +5185,7 @@ test("the PowerShell dispatcher starts and stops when bundle and install paths c
   assert.equal(startedAgain.status, 0, startedAgain.stdout || startedAgain.stderr);
   assert.equal(startedAgain.stderr, "");
   assert.match(startedAgain.stdout, /^INTRANET_LIFECYCLE=NOOP$/m);
+  assert.match(startedAgain.stdout, /^OPENCODE_MODEL_CONFIGURED=unknown$/m);
   assert.equal(Number(outputValue(startedAgain.stdout, "PID")), startedPid);
   assert.equal(Number(outputValue(startedAgain.stdout, "PORT")), port);
   const stopped = runDispatcher(installedDispatcher, [
@@ -4898,6 +5415,7 @@ test("the PowerShell dispatcher rejects structurally malformed start results wit
     "duplicate-key",
     "unknown-key",
     "wrong-order",
+    "invalid-model-status",
     "extra-blank",
     "pass-with-code",
     "no-final-newline",
@@ -5512,9 +6030,10 @@ test("the PowerShell 5.1 dispatcher performs target-independent setup with an op
     "config",
     "intranet-runtime.json",
   )), {
-    schemaVersion: "intranet-runtime-config.v3",
+    schemaVersion: "intranet-runtime-config.v4",
     mode: "simple",
     control: { port },
+    network: { inheritProxyEnvironment: false },
   });
   assert.doesNotMatch(`${first.stdout}${repeated.stdout}`, /must-not-be-read|must-not-be-bound/u);
 });
@@ -5566,7 +6085,7 @@ test("the PowerShell 5.1 dispatcher forwards backup restore and exact-digest rol
   assert.match(rolledBack.stdout, /^ROLLBACK_RECEIPT_PATH=.+$/m);
 });
 
-test("a v1 backup makes a pointer-only v3 rollback startable only after restore by the new dispatcher", async (t) => {
+test("a v1 backup makes a pointer-only v4 rollback startable only after restore by the new dispatcher", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-upgrade-rollback-restore-"));
   const installRoot = path.join(fixtureRoot, "install");
   let recoveryDispatcher = null;
@@ -5648,8 +6167,8 @@ test("a v1 backup makes a pointer-only v3 rollback startable only after restore 
     "instance",
     "config",
     "intranet-runtime.json",
-  ))).schemaVersion, "intranet-runtime-config.v3");
-  await writeFile(sentinelPath, "rc15-v3-state\n", "utf8");
+  ))).schemaVersion, "intranet-runtime-config.v4");
+  await writeFile(sentinelPath, "rc20-v4-state\n", "utf8");
 
   const rolledBack = runDispatcher(recoveryDispatcher, [
     "rollback", "-InstallRoot", installRoot, "-ReleaseId", baseline.releaseDigest,
@@ -5666,7 +6185,7 @@ test("a v1 backup makes a pointer-only v3 rollback startable only after restore 
     "instance",
     "config",
     "intranet-runtime.json",
-  ))).schemaVersion, "intranet-runtime-config.v3");
+  ))).schemaVersion, "intranet-runtime-config.v4");
 
   const bareStart = runDispatcher(recoveryDispatcher, [
     "start", "-InstallRoot", installRoot,

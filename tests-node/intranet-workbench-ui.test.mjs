@@ -183,18 +183,112 @@ test("已找到 OpenCode 但生成未就绪时不会显示绿色检查成功或�
   }
 });
 
-test("登录或模型检查失败时直接给出产品外恢复步骤", async () => {
+test("各类 OpenCode 预检失败显示对应恢复步骤且不暴露内部错误码", async () => {
+  const cases = [{
+    blocker: "GENERATION_OPENCODE_AUTH_FAILED",
+    expected: [/OpenCode 登录状态不可用/u, /opencode auth login/u, /opencode auth list/u],
+    forbidden: [/opencode models/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_PROXY_FAILED",
+    report: { proxyUrl: "http://secret-user:secret-pass@proxy.example.test:8080" },
+    expected: [/受控模型代理不可用/u, /联系安装方/u],
+    forbidden: [/opencode auth (?:login|list)/u, /secret-user|secret-pass|proxy\.example\.test/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_REGION_UNAVAILABLE",
+    expected: [/出口地区不可用/u, /联系安装方授权受控模型代理/u, /可用的模型/u],
+    forbidden: [/登录|opencode auth (?:login|list)/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_MODEL_UNAVAILABLE",
+    expected: [/OpenCode 模型不可用/u, /opencode models/u, /重设 OPENCODE_MODEL/u],
+    forbidden: [/登录|opencode auth (?:login|list)/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+    expected: [/OpenCode 模型不可用/u, /opencode models/u, /重设 OPENCODE_MODEL/u],
+    forbidden: [/登录|opencode auth (?:login|list)/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_NETWORK_TIMEOUT",
+    expected: [/模型网络.*超时/u, /检查网络/u, /已授权的模型代理/u],
+    forbidden: [/登录|opencode auth (?:login|list)/u],
+  }, {
+    blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+    expected: [/模型调用未完成/u, /安装方/u],
+    forbidden: [/认证失败|登录|opencode auth (?:login|list)/u],
+  }];
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const currentCase of cases) {
+      const unavailable = {
+        ...blockedToolReport(),
+        ...currentCase.report,
+        toolAvailable: true,
+        toolStatus: "available",
+        blockers: [currentCase.blocker],
+        targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+      };
+      const app = await startWorkbenchApp({
+        tasks: [],
+        route: (request) => {
+          if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+            return { payload: unavailable };
+          }
+          if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
+            return { payload: unavailable };
+          }
+          return null;
+        },
+      });
+      const page = await browser.newPage();
+      try {
+        await page.goto(app.url);
+        await fillUseCase(page);
+        await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
+        await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
+
+        const recoveryText = await page.locator("#generationErrorMessage").innerText();
+        for (const pattern of currentCase.expected) assert.match(recoveryText, pattern, currentCase.blocker);
+        for (const pattern of currentCase.forbidden) assert.doesNotMatch(recoveryText, pattern, currentCase.blocker);
+        assert.doesNotMatch(recoveryText, /GENERATION_|auth\.json/u, currentCase.blocker);
+
+        await page.getByRole("button", { name: "打开设置" }).click();
+        const settingsText = await page.getByRole("dialog", { name: "设置" }).innerText();
+        assert.doesNotMatch(settingsText, /GENERATION_|auth\.json/u, currentCase.blocker);
+        assert.equal(
+          app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
+          false,
+        );
+      } finally {
+        await page.close();
+        await app.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("目标 URL 被服务接受后立即记住，预检失败和刷新不会丢失或自动请求", async () => {
+  const acceptedBaseUrl = "https://shop.example.com";
   const unavailable = {
     ...blockedToolReport(),
     toolAvailable: true,
     toolStatus: "available",
-    blockers: ["GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED"],
-    targetConfiguration: runtimeTargetConfiguration("https://shop.example.com"),
+    blockers: ["GENERATION_OPENCODE_PROXY_FAILED"],
+    targetConfiguration: runtimeTargetConfiguration(acceptedBaseUrl),
   };
   const app = await startWorkbenchApp({
     tasks: [],
     route: (request) => {
       if (request.method === "GET" && request.pathname === "/api/intranet/generation/doctor") {
+        return {
+          payload: {
+            ...blockedToolReport(),
+            toolAvailable: true,
+            toolStatus: "available",
+            targetConfiguration: runtimeTargetConfiguration(null),
+          },
+        };
+      }
+      if (request.method === "POST" && request.pathname === "/api/intranet/generation/target") {
         return { payload: unavailable };
       }
       if (request.method === "POST" && request.pathname === "/api/intranet/generation/preflight") {
@@ -211,23 +305,20 @@ test("登录或模型检查失败时直接给出产品外恢复步骤", async ()
     await page.getByRole("button", { name: "生成 Playwright 脚本" }).click();
     await page.getByRole("heading", { name: "暂时无法生成脚本" }).waitFor();
 
-    const recoveryText = await page.locator("#generationErrorMessage").innerText();
-    assert.match(recoveryText, /OpenCode 尚不能调用模型/u);
-    assert.match(recoveryText, /opencode auth login/u);
-    assert.match(recoveryText, /opencode auth list/u);
-    assert.match(recoveryText, /opencode models/u);
-    assert.match(recoveryText, /用户或其 agent/u);
-    assert.doesNotMatch(recoveryText, /GENERATION_|auth\.json/u);
-
-    await page.getByRole("button", { name: "打开设置" }).click();
-    await page.getByText("OpenCode 尚不能调用模型", { exact: true }).waitFor();
-    const settingsText = await page.getByRole("dialog", { name: "设置" }).innerText();
-    assert.match(settingsText, /产品不会读取认证文件/u);
-    assert.doesNotMatch(settingsText, /GENERATION_|auth\.json/u);
     assert.equal(
-      app.requests.some((request) => ["/api/intranet/tasks", "/api/intranet/datasets"].includes(request.pathname)),
-      false,
+      await page.evaluate(() => localStorage.getItem("aiautotest.intranet.default-url")),
+      acceptedBaseUrl,
     );
+    assert.deepEqual(app.requests.map(({ method, pathname }) => `${method} ${pathname}`), [
+      "GET /api/intranet/generation/doctor",
+      "POST /api/intranet/generation/target",
+      "POST /api/intranet/generation/preflight",
+    ]);
+
+    const requestCountBeforeReload = app.requests.length;
+    await page.reload();
+    assert.equal(await page.getByLabel("被测系统 URL").inputValue(), acceptedBaseUrl);
+    assert.equal(app.requests.length, requestCountBeforeReload);
   } finally {
     await browser.close();
     await app.close();

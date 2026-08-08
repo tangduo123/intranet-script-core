@@ -4929,7 +4929,7 @@ function generationFailurePhase(code) {
     value.includes("CONFIGURATION")
     || value.includes("DOCTOR")
     || value.includes("PREFLIGHT")
-      || /^GENERATION_OPENCODE_(?:AUTH|CAPABILITY|CLI|EFFECTIVE_CONFIG|MCP|MODEL)/u.test(value)
+      || /^GENERATION_OPENCODE_(?:AUTH|CAPABILITY|CLI|EFFECTIVE_CONFIG|MCP|MODEL|NETWORK|PROXY|REGION)/u.test(value)
   ) return "configuration";
   if (
     value.startsWith("GENERATION_OPENCODE_")

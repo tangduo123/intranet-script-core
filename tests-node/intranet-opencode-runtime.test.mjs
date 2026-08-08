@@ -147,6 +147,310 @@ test("the default runtime explicitly selects the configured OpenCode model and v
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("simple runtime inherits proxy variables only for authorized OpenCode hosts and isolates Playwright", async (t) => {
+  const proxyEnvironment = {
+    HTTP_PROXY: "http://proxy-user:proxy-password@127.0.0.1:9100",
+    https_proxy: "http://127.0.0.1:9101",
+    No_Proxy: "localhost,127.0.0.1",
+    all_proxy: "socks5://127.0.0.1:9102",
+  };
+  const authorized = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      ...proxyEnvironment,
+      INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+    },
+  });
+  await authorized.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+  const diagnosis = await authorized.runtime.scriptDevelopment.preflight();
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  await authorized.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(authorized.profile.generationProfile),
+  );
+
+  const openCodeKinds = new Set([
+    "debug-config", "preflight", "export", "session-list", "delete", "generation",
+  ]);
+  const openCodeCalls = authorized.harness.calls.filter(({ kind }) => openCodeKinds.has(kind));
+  assert.ok(openCodeCalls.some(({ kind }) => kind === "preflight"));
+  assert.ok(openCodeCalls.some(({ kind }) => kind === "generation"));
+  assert.ok(openCodeCalls.some(({ kind }) => kind === "export"));
+  assert.ok(openCodeCalls.some(({ kind }) => kind === "delete"));
+  for (const { kind, options } of openCodeCalls) {
+    assert.equal(options.env.HTTP_PROXY, proxyEnvironment.HTTP_PROXY, `${kind} HTTP_PROXY`);
+    assert.equal(options.env.https_proxy, proxyEnvironment.https_proxy, `${kind} https_proxy`);
+    assert.equal(options.env.No_Proxy, proxyEnvironment.No_Proxy, `${kind} No_Proxy`);
+    assert.equal(options.env.all_proxy, proxyEnvironment.all_proxy, `${kind} all_proxy`);
+    assert.equal(
+      options.env.INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT,
+      undefined,
+      `${kind} authorization marker`,
+    );
+  }
+  const playwrightCall = authorized.harness.calls.find(({ kind }) => kind === "playwright-json-validation");
+  assert.ok(playwrightCall);
+  for (const key of Object.keys(playwrightCall.options.env)) {
+    assert.equal(
+      ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"].includes(key.toUpperCase()),
+      false,
+      `${key} must not reach Playwright`,
+    );
+  }
+
+  const unauthorized = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      ...proxyEnvironment,
+      INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "0",
+    },
+  });
+  await unauthorized.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+  const unauthorizedDiagnosis = await unauthorized.runtime.scriptDevelopment.preflight();
+  assert.equal(unauthorizedDiagnosis.ready, true, JSON.stringify(unauthorizedDiagnosis));
+  for (const { options } of unauthorized.harness.calls) {
+    for (const key of Object.keys(options.env)) {
+      assert.equal(
+        ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"].includes(key.toUpperCase()),
+        false,
+        `${key} must require lifecycle authorization`,
+      );
+    }
+    assert.equal(options.env.INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT, undefined);
+  }
+});
+
+test("authorized simple proxy values are runtime secrets but never public diagnosis or receipt data", async (t) => {
+  const proxyEnvironment = {
+    HTTP_PROXY: "http://proxy%20user:p%40ss%2Fword@127.0.0.1:9200",
+    HTTPS_PROXY: "http://127.0.0.1:9201",
+    NO_PROXY: "localhost,127.0.0.1",
+    ALL_PROXY: "socks5://127.0.0.1:9202",
+  };
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    envOverrides: {
+      ...proxyEnvironment,
+      INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+
+  const sensitiveValues = new Set(prepared.runtime.resolvedSensitiveValues);
+  for (const value of Object.values(proxyEnvironment)) assert.equal(sensitiveValues.has(value), true, value);
+  assert.equal(sensitiveValues.has("proxy user"), true);
+  assert.equal(sensitiveValues.has("p@ss/word"), true);
+  assert.equal(Object.keys(prepared.runtime).includes("resolvedSensitiveValues"), false);
+  for (const publicValue of [
+    JSON.stringify(prepared.runtime),
+    JSON.stringify(diagnosis),
+    JSON.stringify(diagnosis.doctorReceipt),
+  ]) {
+    assert.doesNotMatch(publicValue, /proxy(?:%20| )user|p(?:%40|@)ss|127\.0\.0\.1:920[0-2]/i);
+  }
+});
+
+test("simple preflight classifies safe model-host failures without exposing stderr", async (t) => {
+  const cases = [
+    {
+      name: "region restriction outranks authentication wording in a 403",
+      blocker: "GENERATION_OPENCODE_REGION_UNAVAILABLE",
+      stderr: [
+        "403 Forbidden: authentication failed.",
+        "This model is not available in your region.",
+        "proxy=http://leaked-user:leaked-password@127.0.0.1:9300",
+      ].join(" "),
+    },
+    {
+      name: "authentication failure",
+      blocker: "GENERATION_OPENCODE_AUTH_FAILED",
+      stderr: "401 Unauthorized: invalid API key; run opencode auth login",
+    },
+    {
+      name: "proxy connection failure outranks proxy authentication wording",
+      blocker: "GENERATION_OPENCODE_PROXY_FAILED",
+      stderr: [
+        "Proxy authentication required (407).",
+        "Tunneling socket could not be established via http://leaked-user:leaked-password@127.0.0.1:9300",
+      ].join(" "),
+    },
+    {
+      name: "selected model unavailable",
+      blocker: "GENERATION_OPENCODE_MODEL_UNAVAILABLE",
+      stderr: "404 model fixture-provider/fixture-model not found",
+    },
+    {
+      name: "managed process timeout metadata",
+      blocker: "GENERATION_OPENCODE_NETWORK_TIMEOUT",
+      errorCode: "PROCESS_TIMEOUT",
+      stderr: "",
+    },
+    {
+      name: "network timeout metadata",
+      blocker: "GENERATION_OPENCODE_NETWORK_TIMEOUT",
+      errorCode: "ETIMEDOUT",
+      stderr: "model gateway request timed out",
+    },
+    {
+      name: "connection refusal with an authorized proxy",
+      blocker: "GENERATION_OPENCODE_PROXY_FAILED",
+      errorCode: "ECONNREFUSED",
+      stderr: "connect ECONNREFUSED 127.0.0.1:9400",
+      envOverrides: {
+        HTTP_PROXY: "http://proxy-user:proxy-password@127.0.0.1:9400",
+        INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+      },
+    },
+    {
+      name: "child-process stderr connection refusal with an authorized proxy",
+      blocker: "GENERATION_OPENCODE_PROXY_FAILED",
+      stderr: "connect ECONNREFUSED 127.0.0.1:9400",
+      envOverrides: {
+        HTTP_PROXY: "http://proxy-user:proxy-password@127.0.0.1:9400",
+        INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+      },
+    },
+    {
+      name: "NO_PROXY alone does not turn a direct connection refusal into a proxy failure",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      stderr: "connect ECONNREFUSED 127.0.0.1:9400",
+      envOverrides: {
+        HTTP_PROXY: "",
+        HTTPS_PROXY: "",
+        NO_PROXY: "localhost,127.0.0.1",
+        ALL_PROXY: "",
+        INTRANET_OPENCODE_INHERIT_PROXY_ENVIRONMENT: "1",
+      },
+    },
+    {
+      name: "network timeout stderr",
+      blocker: "GENERATION_OPENCODE_NETWORK_TIMEOUT",
+      stderr: "model gateway request timed out after 120000ms",
+    },
+    {
+      name: "ambiguous upstream failure preserves the compatibility blocker",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      stderr: "403 upstream request failed without classified evidence",
+    },
+    {
+      name: "exit-zero JSONL error event",
+      blocker: "GENERATION_OPENCODE_REGION_UNAVAILABLE",
+      eventError: {
+        name: "ProviderAuthError",
+        code: "403",
+      },
+      stderr: "This model is not available in your region",
+    },
+    {
+      name: "nonzero exit with a JSONL error event and empty stderr",
+      blocker: "GENERATION_OPENCODE_REGION_UNAVAILABLE",
+      eventError: {
+        name: "ProviderAuthError",
+        code: "403",
+      },
+      eventExitCode: 1,
+      stderr: "This model is not available in your region",
+    },
+    {
+      name: "ambiguous exit-zero JSONL error event preserves the compatibility blocker",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      eventError: {
+        name: "UnknownError",
+        code: "403",
+      },
+      stderr: "upstream request failed without classified evidence",
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        simpleRuntime: true,
+        runPreflight: false,
+        envOverrides: fixture.envOverrides,
+        mutate({ kind, result }) {
+          if (kind !== "preflight") return result;
+          if (fixture.eventError) {
+            const [sourceEvent] = parseEvents(result.stdout);
+            const eventResult = outputResult(`${JSON.stringify({
+              type: "error",
+              sessionID: sourceEvent.sessionID,
+              error: {
+                name: fixture.eventError.name,
+                data: {
+                  code: fixture.eventError.code,
+                  message: fixture.stderr,
+                },
+              },
+            })}\n`);
+            return {
+              ...eventResult,
+              exitCode: fixture.eventExitCode ?? eventResult.exitCode,
+            };
+          }
+          if (fixture.errorCode) {
+            const error = new Error("fixture model-host failure");
+            error.code = fixture.errorCode;
+            error.stdout = result.stdout;
+            error.stderr = fixture.stderr;
+            throw error;
+          }
+          return {
+            ...result,
+            exitCode: 1,
+            stderr: fixture.stderr,
+            stderrBytes: Buffer.byteLength(fixture.stderr),
+          };
+        },
+      });
+      await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+      const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
+      assert.equal(diagnosis.ready, false);
+      assert.deepEqual(diagnosis.blockers, [fixture.blocker]);
+      const diagnosisJson = JSON.stringify(diagnosis);
+      assert.doesNotMatch(
+        diagnosisJson,
+        /Forbidden|authentication failed|not available in your region|leaked-user|leaked-password|9300/i,
+      );
+      if (fixture.stderr) assert.equal(diagnosisJson.includes(fixture.stderr), false);
+      if (fixture.envOverrides?.HTTP_PROXY) {
+        assert.equal(diagnosisJson.includes(fixture.envOverrides.HTTP_PROXY), false);
+      }
+      let publicError = null;
+      try {
+        await prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        );
+      } catch (error) {
+        publicError = error;
+      }
+      assert.equal(publicError?.code, "GENERATION_CONFIGURATION_BLOCKED");
+      const publicErrorJson = JSON.stringify({
+          message: publicError?.message,
+          status: publicError?.status,
+          code: publicError?.code,
+          details: publicError?.details,
+        });
+      assert.doesNotMatch(
+        publicErrorJson,
+        /stderr|Forbidden|authentication failed|not available in your region|leaked-user|leaked-password|9300/i,
+      );
+      if (fixture.stderr) assert.equal(publicErrorJson.includes(fixture.stderr), false);
+      if (fixture.envOverrides?.HTTP_PROXY) {
+        assert.equal(publicErrorJson.includes(fixture.envOverrides.HTTP_PROXY), false);
+      }
+      assert.equal(prepared.harness.sessions.size, 0);
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
 test("the default runtime requires an operator-selected model and never chooses one for the user", async (t) => {
   const prepared = await prepareRuntime(t, {
     simpleRuntime: true,
@@ -1974,6 +2278,10 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
       AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await readFile(fakeCli)),
       AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
       AIAUTOTEST_TARGET_BASE_URL: "https://fixture.internal",
+      HTTP_PROXY: "http://model-user:model-password@model-proxy.fixture.internal:9100",
+      https_proxy: "http://model-user:model-password@model-proxy.fixture.internal:9101",
+      No_Proxy: "localhost,127.0.0.1",
+      all_proxy: "socks5://model-user:model-password@model-proxy.fixture.internal:9102",
       HOME: "ambient-home-must-not-pass",
       NODE_PATH: path.join(root, "node_modules"),
       OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret-must-not-pass"}}',
@@ -1991,7 +2299,10 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
     PLAYWRIGHT_MCP_OUTPUT_DIR: outputDirectory,
     PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE: "8388608",
   });
-  assert.doesNotMatch(result.stdout, /provider-secret|provider-key|target-secret|ambient-home|ambient-xdg/);
+  assert.doesNotMatch(
+    result.stdout,
+    /provider-secret|provider-key|target-secret|ambient-home|ambient-xdg|model-user|model-password|model-proxy/u,
+  );
 });
 
 test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme receipt contract", async (t) => {

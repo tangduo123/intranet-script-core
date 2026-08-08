@@ -331,7 +331,7 @@ test("the Generation onboarding example exposes the exact safe schema but remain
   assert.doesNotMatch(source, /(?:password|apiKey|token)\s*:/iu);
 });
 
-test("the default runtime example needs only local simple-mode control settings", async () => {
+test("the packaged runtime example remains v3-compatible for frozen lifecycle rollback", async () => {
   const source = await fs.readFile(
     path.join(root, "config", "intranet-runtime.example.json"),
     "utf8",
@@ -343,6 +343,7 @@ test("the default runtime example needs only local simple-mode control settings"
     mode: "simple",
     control: { port: 4318 },
   });
+  assert.doesNotMatch(source, /proxy/iu);
   assert.doesNotMatch(
     source,
     /OPENCODE_|GENERATION_PROFILE|TARGET_BASE_URL|AUTH_CONTENT|credential|environmentReferences/iu,

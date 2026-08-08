@@ -29,6 +29,10 @@ unset. Neither selection is a credential.
 
 `setup` is idempotent and target-independent. Its only inputs are `InstallRoot`
 and the optional loopback `Port`; configure the SUT URL later in the loopback UI.
+The v4 simple runtime defaults `network.inheritProxyEnvironment` to `false`.
+Only an installer may explicitly enable it. Even then, pass only the four
+standard proxy variables to OpenCode, treat their values as secrets, and never
+pass the model proxy to Playwright/SUT processes.
 
 Treat exit code `0` plus `INTRANET_LIFECYCLE=PASS|NOOP` as success. Treat every
 nonzero exit or `INTRANET_LIFECYCLE=FAIL` as failure; do not wrap it as success.

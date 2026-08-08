@@ -53,6 +53,47 @@ PowerShell 会话启动服务，都应在该会话重新提供必需的 `OPENCOD
 isolated stage 只保留 OpenCode 自己读取认证存储所需的宿主目录，产品仍不读取任何认证
 文件。
 
+## 模型代理（安装方显式授权）
+
+simple runtime 默认不继承宿主代理；旧的 `intranet-runtime-config.v3` 也继续按“不继承”
+解释。发布包内的公共示例故意保持 v3，使冻结的 rc18 生命周期在离线回滚矩阵中仍能完整
+验证 rc20；fresh `setup` 会生成 `inheritProxyEnvironment=false` 的 v4 配置。只有模型出口
+确实需要代理时，安装方才应在服务停止状态下创建一个私有配置文件：
+
+```json
+{
+  "schemaVersion": "intranet-runtime-config.v4",
+  "mode": "simple",
+  "control": {
+    "port": 4318
+  },
+  "network": {
+    "inheritProxyEnvironment": true
+  }
+}
+```
+
+用绝对路径应用配置；JSON 中只保存授权布尔值，不得填写代理 URL、用户名、密码或 token：
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" stop -InstallRoot "<INSTALL_ROOT>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" configure -InstallRoot "<INSTALL_ROOT>" -ConfigFile "<PRIVATE_CONFIG_ABSOLUTE_PATH>"
+$env:HTTP_PROXY = "<MODEL_PROXY_URL>"
+$env:HTTPS_PROXY = "<MODEL_PROXY_URL>"
+$env:NO_PROXY = "127.0.0.1,localhost,::1"
+$env:OPENCODE_MODEL = "<provider/model>"
+powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTest.ps1" start -InstallRoot "<INSTALL_ROOT>"
+```
+
+授权后只允许 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY` 从这次 `start` 的环境进入
+OpenCode。Windows 上兼容这些名称的大小写形式；其它宿主变量仍被过滤。代理值及其中的
+userinfo 都按敏感值处理，不写入 runtime config、receipt、lifecycle state、治理记录、
+诊断或前端。`start` 只输出 `OPENCODE_MODEL_CONFIGURED=true|false|unknown`，不会输出模型名
+或代理值。
+
+模型代理与被测系统网络相互隔离。Playwright 不继承上述四个变量；需要代理访问 SUT 时，
+必须使用经过独立评审的 Playwright browser proxy 配置，不能靠本节开关隐式改变。
+
 ## 本机端口
 
 默认端口是 `4318`。服务停止时可幂等地修改端口：

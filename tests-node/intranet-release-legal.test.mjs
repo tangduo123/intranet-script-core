@@ -72,15 +72,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.18";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.20";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-07T13:17:01Z";
+const EXPECTED_SBOM_CREATED = "2026-08-08T05:15:40Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.18 candidate declares one product identity and preserves published rc.17, rc.16, rc.15, rc.14, and rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.18";
+test("the rc.20 candidate declares one product identity and preserves published rc.18, rc.17, rc.16, rc.15, rc.14, and rc.8 notes", async () => {
+  const expectedVersion = "0.1.0-rc.20";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -124,7 +124,17 @@ test("the rc.18 candidate declares one product identity and preserves published 
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.18",
+    "# intranet-script-core 0.1.0-rc.20",
+  );
+
+  const rc18Heading = Buffer.from("# intranet-script-core 0.1.0-rc.18", "utf8");
+  const rc18Offset = releaseNotes.indexOf(rc18Heading);
+  assert.notEqual(rc18Offset, -1);
+  const frozenRc18Suffix = releaseNotes.subarray(rc18Offset);
+  assert.equal(frozenRc18Suffix.byteLength, 28159);
+  assert.equal(
+    createHash("sha256").update(frozenRc18Suffix).digest("hex"),
+    "b1fc49d56defca60992f9970c9b4d6f3f1914bde27d0ebe6e9e0606c4018d285",
   );
 
   const rc17Heading = Buffer.from("# intranet-script-core 0.1.0-rc.17", "utf8");
@@ -225,7 +235,7 @@ test("the rc.18 candidate declares one product identity and preserves published 
   assert.match(currentNotes, /rc\.13 has no GitHub tag, Release, or published assets and must not be downloaded or installed\./u);
 });
 
-test("the source and distributable metadata declare one rc.18 product identity", async () => {
+test("the source and distributable metadata declare one rc.20 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -271,7 +281,8 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.18");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.20");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.18$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.17$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.16$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.15$/mu);
@@ -380,9 +391,9 @@ test("the public guides require a deployment-owned OpenCode selection and preser
     readFile(recoveryGuidePath, "utf8"),
     readFile(releaseNotesPath, "utf8"),
   ]);
-  const rc17Offset = releaseNotes.indexOf("# intranet-script-core 0.1.0-rc.17");
-  assert.notEqual(rc17Offset, -1);
-  const rc18Notes = releaseNotes.slice(0, rc17Offset);
+  const rc18Offset = releaseNotes.indexOf("# intranet-script-core 0.1.0-rc.18");
+  assert.notEqual(rc18Offset, -1);
+  const rc20Notes = releaseNotes.slice(0, rc18Offset);
 
   for (const guide of [rootReadme, releaseReadme, configurationGuide, userGuide]) {
     assert.match(guide, /`OPENCODE_MODEL=<provider\/model>`/u);
@@ -392,6 +403,12 @@ test("the public guides require a deployment-owned OpenCode selection and preser
   assert.match(releaseAgents, /`OPENCODE_MODEL=<provider\/model>`/u);
   assert.match(releaseAgents, /`OPENCODE_VARIANT`/u);
   assert.match(releaseAgents, /optional/u);
+  assert.match(releaseAgents, /`network\.inheritProxyEnvironment` to `false`/u);
+  assert.match(configurationGuide, /"schemaVersion": "intranet-runtime-config\.v4"/u);
+  assert.match(configurationGuide, /"inheritProxyEnvironment": true/u);
+  assert.match(configurationGuide, /只允许 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`/u);
+  assert.match(configurationGuide, /Playwright 不继承上述四个变量/u);
+  assert.match(securityGuide, /代理 URL.*userinfo.*敏感/isu);
 
   for (const currentSurface of [
     rootReadme,
@@ -403,7 +420,7 @@ test("the public guides require a deployment-owned OpenCode selection and preser
     userGuide,
     operationsGuide,
     recoveryGuide,
-    rc18Notes,
+    rc20Notes,
   ]) {
     assert.doesNotMatch(currentSurface, /opencode-go|gpt-5\.6-luna|`max`/iu);
     assert.doesNotMatch(currentSurface, /\bOpenCode\s+v?\d+\.\d+(?:\.\d+)?\b/iu);

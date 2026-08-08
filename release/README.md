@@ -32,6 +32,10 @@ OpenCode 只按实际命令、参数和 JSON 输出能力准入，不以版本�
 OpenCode 自己读取认证存储所需的宿主目录；产品与自动化操作者绝不读取、复制、持久化、
 记录或打印 `auth.json` 或其他认证文件。
 
+默认配置不会继承宿主代理。模型出口需要代理时，安装方必须按[设置](docs/CONFIGURATION.zh-CN.md)
+显式授权；代理只进入 OpenCode，不进入 Playwright/SUT 子进程，且代理 URL 与其中的凭据不会
+出现在配置、状态、诊断或页面中。
+
 ## 安装包边界
 
 - Windows x64、Windows PowerShell 5.1；

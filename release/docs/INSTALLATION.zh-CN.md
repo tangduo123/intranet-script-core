@@ -44,6 +44,8 @@ powershell.exe -NoProfile -NonInteractive -File "$PayloadRoot\release\AIAutoTest
 ```
 
 setup 只接收安装目录和可选本机端口。被测系统 URL 在页面“设置”中添加并可随时修改。
+setup 生成的 v4 配置默认不继承宿主代理；模型出口确需代理时，按[设置](CONFIGURATION.zh-CN.md)
+由安装方显式授权，不能把代理 URL 或凭据写进配置文件。
 
 ## OpenCode
 
@@ -62,6 +64,10 @@ opencode models
 `provider/model`。安装与 setup 不替用户选择。simple Generation 要求在启动服务前设置
 `OPENCODE_MODEL=<provider/model>`；`OPENCODE_VARIANT` 是可选项，仅当用户的 CLI、provider
 和模型支持该 variant 时设置。这两个变量只承载选择标识，不得放入 token 或其他 secret。
+
+`start` 成功输出包含 `OPENCODE_MODEL_CONFIGURED=true|false|unknown`。新启动应为 `true`；
+`false` 表示这次启动会话没有提供模型，`unknown` 只用于兼容读取缺少该布尔字段的旧状态。
+该输出不调用模型，也不暴露具体 provider/model。
 
 产品和自动化操作者不得查找、读取、复制或打印 `auth.json`，也不得要求用户粘贴该文件
 内容。产品只允许 OpenCode 自己通过宿主目录读取其认证存储。
@@ -127,3 +133,4 @@ powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher start -Insta
 - 只有用户在页面点击“生成 Playwright 脚本”才可能调用 OpenCode；
 - 控制服务固定监听 loopback，不得暴露为共享服务；
 - 被测系统 URL 属于当前项目/服务会话设置，不属于安装身份。
+- 经显式授权的模型代理只进入 OpenCode；Playwright/SUT 不继承宿主模型代理。

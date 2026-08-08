@@ -44,11 +44,20 @@ simple Generation 的 isolated stage 只保留 OpenCode 自己读取认证存储
 选择标识，不是认证桥接通道，不得在其中放置 secret。产品不把具体 provider、模型、
 variant、当前用户名、盘符或宿主绝对路径写入 Release payload。
 
+宿主代理默认不继承。安装方显式授权后，只有 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、
+`ALL_PROXY` 可进入 OpenCode stage；代理 URL、userinfo 与派生凭据按敏感值处理，不得进入
+配置、状态、receipt、治理记录、诊断、前端或生成脚本。Playwright/SUT 子进程从独立白名单
+重建环境，不继承这些模型代理变量。
+
 ## 被测系统 URL
 
 安装和 setup 不接收被测系统 URL。URL 由用户在 loopback 页面中为当前项目/服务会话设置，
 可随时修改。不要在 URL 中放认证信息或 secret。页面应在发起生成前验证 URL 是允许的
 绝对 `http`/`https` 地址，并给出可操作的错误。
+
+服务接受 URL 后，当前浏览器可把它作为本机便利设置保存；即使后续模型预检失败，刷新或
+重启服务后输入框仍可恢复它，并在下一次用户明确点击生成时重新绑定。换浏览器、浏览器配置
+或控制端口不构成持久化保证；Release 和安装身份仍不包含 SUT URL。
 
 控制服务始终只监听 loopback；这与浏览器访问的被测系统地址是两个不同边界。不要将控制
 服务代理、端口转发或绑定到共享接口。在未增加身份、授权、租户隔离和审计前，本产品不是

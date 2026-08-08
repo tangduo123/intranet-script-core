@@ -84,6 +84,10 @@ powershell.exe -NoProfile -NonInteractive -File $RecoveryDispatcher start -Insta
 `OPENCODE_VARIANT` 仍是可选项，仅当当前 CLI、provider 和模型支持时恢复。Release 和备份
 都不替用户保存具体 provider、模型或 variant。
 
+恢复后的 runtime config 若来自 v3，模型代理继承仍默认为关闭；需要模型代理时必须重新
+应用 v4 显式授权，并在同一启动会话提供代理环境变量。备份和 restore 不保存代理 URL 或
+凭据。
+
 `restore` 必须返回与升级前保存值相同的 `BACKUP_ID` 和 `BACKUP_PATH`；同时保留
 `ROLLBACK_RECEIPT_PATH` 与 `RESTORE_RECEIPT_PATH`。任一命令失败就停止，不执行后续
 命令。产品不会执行自动回滚，也不承诺仅靠 pointer 切换即可启动。
