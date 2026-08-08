@@ -9,8 +9,8 @@ import { pathToFileURL } from "node:url";
 import { verifyReleaseArtifacts } from "./intranet-release-cli.mjs";
 
 const EXPECTED_DESCRIPTION = "Turn a test case into a Playwright script with OpenCode.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.20";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.20";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.21";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.21";
 const EXPECTED_RELEASE_TARGET = "main";
 const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
 const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
@@ -106,6 +106,28 @@ const FROZEN_RC18 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.18",
   tagObject: "c35f274cb64c2619c5ecb801e133d47f4330b25b",
   tree: "12e7b96052c563a32d45a004b51cb3350a84248d",
+});
+const FAILED_RC20 = Object.freeze({
+  commit: "2cdf0206d29122b1eccf6b54d1f30d7b378b92b8",
+  parent: FROZEN_RC18.commit,
+  tag: "intranet-script-core-0.1.0-rc.20",
+  candidateMirrorTagObject: "cc2ff0db51e2337644dc19ddbfa0c3769dd0fdce",
+  tree: "7ff80fd69df90d129e86b8042ba431d74ccb3a00",
+});
+const FAILED_RC20_R3_EVIDENCE = Object.freeze({
+  commit: "c90a902e3071db4058f5c2c0794ca895af96a564",
+  parent: FROZEN_RC18.commit,
+  tag: FAILED_RC20.tag,
+  candidateMirrorTagObject: "252ee54a5c3d74851aea455f26bc975d73b9fbeb",
+  tree: "6c7b87571b4695a65165c6e5b5e1d139edb25d34",
+  releaseDigest: "0a09a745471c598477da83e048098c381931f9803db27b3e9cb35fd6506a2c92",
+  manifestSha256: "841df5c85ae16e83ec560795e7962121814c4b2ed6fd34d34ec662aad787b625",
+  offlineTransition: Object.freeze({
+    result: "FAIL",
+    code: "OFFLINE_TRANSITION_DISPATCHER_FAILED",
+    detail: "rollback-baseline-to-candidate-pass",
+    childCode: "LIFECYCLE_ROLLBACK_RELEASE_INVALID",
+  }),
 });
 const FROZEN_RC4_PUBLICATION = Object.freeze({
   id: 363705657,
@@ -829,6 +851,7 @@ async function verify(argv, fetchImpl) {
     mainRef,
     headRefs,
     commitObject,
+    failedRc20CommitObject,
     frozenRc18CommitObject,
     frozenRc17CommitObject,
     frozenRc16CommitObject,
@@ -862,12 +885,14 @@ async function verify(argv, fetchImpl) {
     failedRc11Release,
     failedRc12Release,
     failedRc13Release,
+    failedRc20Release,
     notes,
   ] = await Promise.all([
     getJson(apiUrl(repositoryPath)),
     getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC20.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC18.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC17.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC16.commit}`)),
@@ -901,6 +926,7 @@ async function verify(argv, fetchImpl) {
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC11.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC12.tag)}`)),
     getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC13.tag)}`)),
+    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC20.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
@@ -921,6 +947,7 @@ async function verify(argv, fetchImpl) {
   const failedRc11TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC11.tag}`);
   const failedRc12TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC12.tag}`);
   const failedRc13TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC13.tag}`);
+  const failedRc20TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC20.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
     : null;
@@ -1039,11 +1066,34 @@ async function verify(argv, fetchImpl) {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC18.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC20.commit) {
     violations.push({
-      code: "REMOTE_RC20_PARENT_MISMATCH",
-      expected: [FROZEN_RC18.commit],
+      code: "REMOTE_RC21_PARENT_MISMATCH",
+      expected: [FAILED_RC20.commit],
       actual: currentParents,
+    });
+  }
+  const failedRc20Parents = Array.isArray(failedRc20CommitObject.parents)
+    ? failedRc20CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(failedRc20CommitObject.sha ?? "").toLowerCase() !== FAILED_RC20.commit
+    || String(failedRc20CommitObject.tree?.sha ?? "").toLowerCase() !== FAILED_RC20.tree
+    || failedRc20Parents.length !== 1
+    || failedRc20Parents[0] !== FAILED_RC20.parent
+  ) {
+    violations.push({
+      code: "FAILED_RC20_COMMIT_MISMATCH",
+      expected: {
+        commit: FAILED_RC20.commit,
+        tree: FAILED_RC20.tree,
+        parents: [FAILED_RC20.parent],
+      },
+      actual: {
+        commit: String(failedRc20CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(failedRc20CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: failedRc20Parents,
+      },
     });
   }
   const frozenRc18Parents = Array.isArray(frozenRc18CommitObject.parents)
@@ -1415,6 +1465,14 @@ async function verify(argv, fetchImpl) {
       tag: FAILED_RC13.tag,
       objectType: failedRc13TagRef.object?.type ?? null,
       objectSha: failedRc13TagRef.object?.sha ?? null,
+    });
+  }
+  if (failedRc20TagRef) {
+    violations.push({
+      code: "FAILED_RC20_TAG_PUBLISHED",
+      tag: FAILED_RC20.tag,
+      objectType: failedRc20TagRef.object?.type ?? null,
+      objectSha: failedRc20TagRef.object?.sha ?? null,
     });
   }
   if (!expectedTagRef) {
@@ -1792,7 +1850,7 @@ async function verify(argv, fetchImpl) {
         downloadedAssetBodies.get(`${expectedTag}.build-receipt.json`).toString("utf8"),
       );
       const expectedSourceBinding = {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.20" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.21" },
         commit: expectedCommit,
         tag: { name: expectedTag, objectId: localTagObject, targetCommit: expectedCommit },
       };
@@ -1922,6 +1980,13 @@ async function verify(argv, fetchImpl) {
       releaseId: failedRc13Release.value?.id ?? null,
     });
   }
+  if (failedRc20Release.exists) {
+    violations.push({
+      code: "FAILED_RC20_RELEASE_PUBLISHED",
+      tag: FAILED_RC20.tag,
+      releaseId: failedRc20Release.value?.id ?? null,
+    });
+  }
 
   const frozenRc4Publication = await verifyFrozenPublication({
     codePrefix: "FROZEN_RC4",
@@ -2012,7 +2077,7 @@ async function verify(argv, fetchImpl) {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FROZEN_RC18.commit,
+      expectedParent: FAILED_RC20.commit,
       remoteParents: currentParents,
     },
     heads: {
@@ -2217,6 +2282,19 @@ async function verify(argv, fetchImpl) {
       annotated: frozenRc18TagRef?.object?.type === "tag",
       tagCommit: String(frozenRc18TagObject?.object?.sha ?? "").toLowerCase() || null,
       ...frozenRc18Publication,
+    },
+    failedRc20: {
+      commit: FAILED_RC20.commit,
+      remoteCommit: String(failedRc20CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FAILED_RC20.tree,
+      remoteTree: String(failedRc20CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: failedRc20Parents,
+      tag: FAILED_RC20.tag,
+      candidateMirrorTagObject: FAILED_RC20.candidateMirrorTagObject,
+      tagPublished: Boolean(failedRc20TagRef),
+      releasePublished: failedRc20Release.exists,
+      releaseId: failedRc20Release.value?.id ?? null,
+      localEvidence: { r3: FAILED_RC20_R3_EVIDENCE },
     },
     release: {
       id: release.id,

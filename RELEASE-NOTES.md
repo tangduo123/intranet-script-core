@@ -1,3 +1,86 @@
+# intranet-script-core 0.1.0-rc.21
+
+`0.1.0-rc.21` is the immutable fix-forward successor to the unpublished rc.20
+candidate attempts. It preserves rc.20's controlled model-proxy inheritance,
+proxy/SUT isolation, safe preflight classification, stale-PID recovery, model
+selection status, and browser-owned target restoration. It also keeps the
+packaged public runtime example at v3/no-proxy so the frozen rc.18 lifecycle can
+integrity-check rc.21 during an offline rollback transition. Fresh `setup`
+still writes v4 with `network.inheritProxyEnvironment=false`; an installer must
+provide the documented private v4 form to authorize proxy inheritance.
+
+What changed for users:
+
+- Only an explicitly authorized simple v4 runtime passes `HTTP_PROXY`,
+  `HTTPS_PROXY`, `NO_PROXY`, and `ALL_PROXY` to OpenCode. Proxy values and URL
+  user information remain sensitive and never enter state, receipts, governance,
+  diagnostics, the UI, or release assets.
+- Playwright and SUT processes continue to receive independently rebuilt
+  environments and do not inherit the model proxy.
+- Model preflight distinguishes authentication, proxy, region, unavailable
+  model, and network-timeout failures without misdirecting users to log in again.
+- Lifecycle start reports only whether a model is configured, and safely
+  reconciles a dead orphan PID only after process, port, file, and instance
+  identity checks pass.
+- The packaged v3 example is intentionally conservative for rc.18 compatibility;
+  `setup` and the private opt-in contract remain v4, so the explicit authorization
+  boundary is unchanged.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.21.zip`
+- `intranet-script-core-0.1.0-rc.21.zip.sha256`
+- `intranet-script-core-0.1.0-rc.21.build-receipt.json`
+
+This candidate is validated without calling a real model or an external SUT.
+Those connections remain deliberate user actions after local installation.
+
+## rc.20 local failed candidates
+
+rc.20 is an immutable unpublished failed version with final audit status
+`LOCAL_FAILED_POST_BUILD_OFFLINE_TRANSITION_COMPATIBILITY`. Four remote-free
+candidate mirrors sealed the same rc.20 tag name before the version identity was
+closed; none of their tag objects was promoted into the authoritative repository:
+
+- attempt 1: commit `cb6948a1a525af853e9bf34057046e967668f72e`, tree
+  `3ec523bcb1924f75f5f7f5a7685ce48f37c79d3c`, annotated tag object
+  `8be46a17c51c58a59b37c6ee11ac1d04f4bfa8c4`; build stopped at
+  `CONFIG_LITERAL_FORBIDDEN`.
+- attempt 2: commit `dfd750e1927bdf2a7ed3da88bf4bb8c8a88a6028`, tree
+  `44f52e9b915a1b02059ecd39bae0914c8743c107`, annotated tag object
+  `3ce58112bb1192ab4fd5029b3e7fad1f0cbc5a3d`; review rejected a purity-policy
+  fallback that admitted non-Boolean or aliased proxy-authorization fields.
+- attempt 3: commit `c90a902e3071db4058f5c2c0794ca895af96a564`, tree
+  `6c7b87571b4695a65165c6e5b5e1d139edb25d34`, annotated tag object
+  `252ee54a5c3d74851aea455f26bc975d73b9fbeb`; both full gates and two fresh
+  byte-identical builds passed, but the rc.18-to-rc.20 transition failed closed
+  at `rollback-baseline-to-candidate-pass` with
+  `LIFECYCLE_ROLLBACK_RELEASE_INVALID`.
+- attempt 4, the canonical failed rc.20 commit: commit
+  `2cdf0206d29122b1eccf6b54d1f30d7b378b92b8`, tree
+  `7ff80fd69df90d129e86b8042ba431d74ccb3a00`, annotated tag object
+  `cc2ff0db51e2337644dc19ddbfa0c3769dd0fdce`. Its diagnostic build proved the
+  v3 public-template remediation across all seven rc.18-to-rc.20 transition
+  steps, but the already-consumed rc.20 version was not eligible for publication.
+
+Attempt 3 evidence remains local and immutable: release digest
+`0a09a745471c598477da83e048098c381931f9803db27b3e9cb35fd6506a2c92`, archive
+SHA-256 `f601d43dd291c02c8b0dae942af41dfed230447a330720b4c61236fe243ee30c`, build
+receipt SHA-256 `e02e4670fa8cd9a2d50b07a45a9cac0ae214adc3cbc781e9ee71de4efd265d68`,
+and failed transition receipt SHA-256
+`76b83310446dfa28415fa260f0677a895083afa9d4249f7bc8ec84ec0ca07797`.
+Attempt 4 diagnostic evidence remains local and immutable: release digest
+`fed7407b2ad8ad4c190c8ce714e5eb6de2527535a3fb005deb1fcafa1e966406`, archive
+SHA-256 `c89ecafec8086ac9ac397b5261bf3fa772d3a85c5327b76281f53d1d7748a5de`, build
+receipt SHA-256 `c5c385cfc465a6470e8ed3ce5cb70affe7d045a87e1545ea45b2f3ba6fc27967`,
+and passing diagnostic transition receipt SHA-256
+`183c5cfecc80ff1429f310ef3e5e07e17e5854573f7a9da3a68cfaadbfd62202`.
+
+rc.20 has no GitHub tag, Release, or published assets and must not be downloaded
+or installed. Its four candidate tag objects must not be recreated, moved,
+promoted, or published. rc.21 is the single direct child of the canonical failed
+rc.20 commit `2cdf0206d29122b1eccf6b54d1f30d7b378b92b8`.
+
 # intranet-script-core 0.1.0-rc.20
 
 `0.1.0-rc.20` restores model connectivity behind an explicitly authorized host

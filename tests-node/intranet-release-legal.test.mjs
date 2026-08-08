@@ -72,15 +72,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.20";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.21";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
 const EXPECTED_SBOM_CREATED = "2026-08-08T05:15:40Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.20 candidate declares one product identity and preserves published rc.18, rc.17, rc.16, rc.15, rc.14, and rc.8 notes", async () => {
-  const expectedVersion = "0.1.0-rc.20";
+test("the rc.21 candidate declares one product identity and preserves failed rc.20 plus published release notes", async () => {
+  const expectedVersion = "0.1.0-rc.21";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -124,7 +124,17 @@ test("the rc.20 candidate declares one product identity and preserves published 
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.20",
+    "# intranet-script-core 0.1.0-rc.21",
+  );
+
+  const rc20Heading = Buffer.from("# intranet-script-core 0.1.0-rc.20", "utf8");
+  const rc20Offset = releaseNotes.indexOf(rc20Heading);
+  assert.notEqual(rc20Offset, -1);
+  const frozenRc20Suffix = releaseNotes.subarray(rc20Offset);
+  assert.equal(frozenRc20Suffix.byteLength, 31744);
+  assert.equal(
+    createHash("sha256").update(frozenRc20Suffix).digest("hex"),
+    "289dde0e53544db764acc23417e4eb59780bf794276506a7ef12a5665941ce60",
   );
 
   const rc18Heading = Buffer.from("# intranet-script-core 0.1.0-rc.18", "utf8");
@@ -233,9 +243,24 @@ test("the rc.20 candidate declares one product identity and preserves published 
     /release digest `e8b476a92cab9d0d41823c1265fa960e4cd7885cc053a107218ea9e1c8246a7c` and archive SHA-256 `faa567ce83eee90914028433d20fd372ef02200bd1dc2afcb8dfb96326d47485`/u,
   );
   assert.match(currentNotes, /rc\.13 has no GitHub tag, Release, or published assets and must not be downloaded or installed\./u);
+  assert.match(currentNotes, /rc\.20.*immutable unpublished failed version/iu);
+  for (const identity of [
+    "cb6948a1a525af853e9bf34057046e967668f72e.*3ec523bcb1924f75f5f7f5a7685ce48f37c79d3c.*8be46a17c51c58a59b37c6ee11ac1d04f4bfa8c4",
+    "dfd750e1927bdf2a7ed3da88bf4bb8c8a88a6028.*44f52e9b915a1b02059ecd39bae0914c8743c107.*3ce58112bb1192ab4fd5029b3e7fad1f0cbc5a3d",
+    "c90a902e3071db4058f5c2c0794ca895af96a564.*6c7b87571b4695a65165c6e5b5e1d139edb25d34.*252ee54a5c3d74851aea455f26bc975d73b9fbeb",
+    "2cdf0206d29122b1eccf6b54d1f30d7b378b92b8.*7ff80fd69df90d129e86b8042ba431d74ccb3a00.*cc2ff0db51e2337644dc19ddbfa0c3769dd0fdce",
+  ]) {
+    assert.match(currentNotes, new RegExp(identity, "iu"));
+  }
+  assert.match(currentNotes, /LOCAL_FAILED_POST_BUILD_OFFLINE_TRANSITION_COMPATIBILITY/u);
+  assert.match(currentNotes, /rc\.20 has no GitHub tag, Release, or published assets/u);
+  assert.match(
+    currentNotes,
+    /rc\.21 is the single direct child of the canonical failed rc\.20 commit `2cdf0206d29122b1eccf6b54d1f30d7b378b92b8`/u,
+  );
 });
 
-test("the source and distributable metadata declare one rc.20 product identity", async () => {
+test("the source and distributable metadata declare one rc.21 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -281,7 +306,8 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.20");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.21");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.18$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.17$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.16$/mu);
@@ -393,7 +419,7 @@ test("the public guides require a deployment-owned OpenCode selection and preser
   ]);
   const rc18Offset = releaseNotes.indexOf("# intranet-script-core 0.1.0-rc.18");
   assert.notEqual(rc18Offset, -1);
-  const rc20Notes = releaseNotes.slice(0, rc18Offset);
+  const currentNotes = releaseNotes.slice(0, rc18Offset);
 
   for (const guide of [rootReadme, releaseReadme, configurationGuide, userGuide]) {
     assert.match(guide, /`OPENCODE_MODEL=<provider\/model>`/u);
@@ -420,7 +446,7 @@ test("the public guides require a deployment-owned OpenCode selection and preser
     userGuide,
     operationsGuide,
     recoveryGuide,
-    rc20Notes,
+    currentNotes,
   ]) {
     assert.doesNotMatch(currentSurface, /opencode-go|gpt-5\.6-luna|`max`/iu);
     assert.doesNotMatch(currentSurface, /\bOpenCode\s+v?\d+\.\d+(?:\.\d+)?\b/iu);

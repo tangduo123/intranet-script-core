@@ -57,7 +57,7 @@ isolated stage 只保留 OpenCode 自己读取认证存储所需的宿主目录�
 
 simple runtime 默认不继承宿主代理；旧的 `intranet-runtime-config.v3` 也继续按“不继承”
 解释。发布包内的公共示例故意保持 v3，使冻结的 rc18 生命周期在离线回滚矩阵中仍能完整
-验证 rc20；fresh `setup` 会生成 `inheritProxyEnvironment=false` 的 v4 配置。只有模型出口
+验证 rc21；fresh `setup` 会生成 `inheritProxyEnvironment=false` 的 v4 配置。只有模型出口
 确实需要代理时，安装方才应在服务停止状态下创建一个私有配置文件：
 
 ```json
