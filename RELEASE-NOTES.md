@@ -1,3 +1,72 @@
+# intranet-script-core 0.1.0-rc.22
+
+`0.1.0-rc.22` is the immutable fix-forward successor to the published failed
+rc.21 release. The rc.21 product payload, tag, Release, and all three custom
+assets were correct and byte-identical to the local reproducible build. Its
+canonical post-publication verifier nevertheless returned FAIL because the
+verifier deterministically issued 68 unauthenticated GitHub Core API requests
+while GitHub permits only 60 requests per hour for one anonymous egress IP.
+Requests 61 through 68 therefore received HTTP 403 while rechecking frozen
+historical receipt and checksum assets.
+
+What changed in rc.22:
+
+- The publication verifier reuses the canonical release collection instead of
+  repeating release-by-tag and known-absent Release requests. Its anonymous
+  happy-path request budget is regression-tested below GitHub's 60-request
+  public limit.
+- An optional deployment-provided GitHub API token may authenticate only the
+  first hop to canonical `api.github.com`. It is held in memory, never written
+  to reports or errors, and is never forwarded to the release-asset CDN.
+- Rate-limit failures remain safe public verification failures and expose only
+  stable diagnostic metadata, never credentials, proxy configuration, or
+  signed asset URLs.
+- The controlled proxy inheritance, proxy/SUT isolation, preflight error
+  classification, stale-PID recovery, model status, target restoration, and
+  rc.18 lifecycle compatibility delivered by rc.21 are unchanged.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.22.zip`
+- `intranet-script-core-0.1.0-rc.22.zip.sha256`
+- `intranet-script-core-0.1.0-rc.22.build-receipt.json`
+
+This candidate is validated without calling a real model or an external SUT.
+Those connections remain deliberate user actions after local installation.
+
+## rc.21 published failed release
+
+rc.21 is an immutable published failed version with final audit status
+`POST_PUBLICATION_VERIFIER_API_RATE_LIMIT`. Its source identity is commit
+`25228c1375cb818a5c27a76306c5a0826bf4928d`, tree
+`21dc4c58a568e2220a823e9a0f3597216e07d72e`, sole parent
+`2cdf0206d29122b1eccf6b54d1f30d7b378b92b8`, and annotated tag object
+`3644ac34e934d6e7d34053e59d9bba5bb876aeb0`.
+
+GitHub Release `367259721` was published as a prerelease at
+`2026-08-08T18:18:01Z`. Its release body SHA-256 is
+`dd943159b4719c0166aff7508cf2109034dbb7d0de5a5c927c86f16487ef7cfc`,
+and its release digest is
+`570baada1f4a222ab08cddb2fdd1046868e9a451d6876794be87301ad86f2b87`.
+The immutable assets are:
+
+- build receipt asset `506596006`: 1,151 bytes, SHA-256
+  `671906f2ec65eedb032704d26da9cb07fc15b8b7f2893b1cce0d949cb9a174a7`;
+- ZIP asset `506596007`: 397,048,785 bytes, SHA-256
+  `999401cda5217b7d894b0717a0fbb7b5a4b3cb2f497a31583423d7405512cc13`;
+- checksum asset `506596008`: 103 bytes, SHA-256
+  `ff2f24f4cdbd9bb36ade47e6fc48c0227669091dc55385f4578a17bca52153af`.
+
+The failed canonical report independently rebound rc.21's commit, tree,
+annotated tag, Release body, receipt contract, source identity, release digest,
+and all three remote assets byte for byte. Separate read-only probes also
+verified every historical small asset that received 403 through both the public
+download path and authenticated API path. The failure was solely the verifier's
+68-request anonymous API design, not an rc.21 asset, CDN, or product-runtime
+failure. rc.21 must not be deleted, retagged, re-uploaded, or presented as a
+passing release. rc.22 is the single direct child of the published rc.21 commit
+`25228c1375cb818a5c27a76306c5a0826bf4928d`.
+
 # intranet-script-core 0.1.0-rc.21
 
 `0.1.0-rc.21` is the immutable fix-forward successor to the unpublished rc.20

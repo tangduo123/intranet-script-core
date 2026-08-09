@@ -9,8 +9,8 @@ import { pathToFileURL } from "node:url";
 import { verifyReleaseArtifacts } from "./intranet-release-cli.mjs";
 
 const EXPECTED_DESCRIPTION = "Turn a test case into a Playwright script with OpenCode.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.21";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.21";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.22";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.22";
 const EXPECTED_RELEASE_TARGET = "main";
 const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
 const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
@@ -113,6 +113,13 @@ const FAILED_RC20 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.20",
   candidateMirrorTagObject: "cc2ff0db51e2337644dc19ddbfa0c3769dd0fdce",
   tree: "7ff80fd69df90d129e86b8042ba431d74ccb3a00",
+});
+const FROZEN_RC21 = Object.freeze({
+  commit: "25228c1375cb818a5c27a76306c5a0826bf4928d",
+  parent: FAILED_RC20.commit,
+  tag: "intranet-script-core-0.1.0-rc.21",
+  tagObject: "3644ac34e934d6e7d34053e59d9bba5bb876aeb0",
+  tree: "21dc4c58a568e2220a823e9a0f3597216e07d72e",
 });
 const FAILED_RC20_R3_EVIDENCE = Object.freeze({
   commit: "c90a902e3071db4058f5c2c0794ca895af96a564",
@@ -409,6 +416,41 @@ const FROZEN_RC18_PUBLICATION = Object.freeze({
     }),
   ]),
 });
+const FROZEN_RC21_PUBLICATION = Object.freeze({
+  id: 367259721,
+  bodySha256: "dd943159b4719c0166aff7508cf2109034dbb7d0de5a5c927c86f16487ef7cfc",
+  createdAt: "2026-08-08T16:12:51Z",
+  name: "intranet-script-core 0.1.0-rc.21",
+  publishedAt: "2026-08-08T18:18:01Z",
+  releaseDigest: "570baada1f4a222ab08cddb2fdd1046868e9a451d6876794be87301ad86f2b87",
+  targetCommitish: "main",
+  assets: Object.freeze([
+    Object.freeze({
+      id: 506596006,
+      name: "intranet-script-core-0.1.0-rc.21.build-receipt.json",
+      size: 1151,
+      sha256: "671906f2ec65eedb032704d26da9cb07fc15b8b7f2893b1cce0d949cb9a174a7",
+      createdAt: "2026-08-08T17:27:10Z",
+      updatedAt: "2026-08-08T17:27:10Z",
+    }),
+    Object.freeze({
+      id: 506596007,
+      name: "intranet-script-core-0.1.0-rc.21.zip",
+      size: 397048785,
+      sha256: "999401cda5217b7d894b0717a0fbb7b5a4b3cb2f497a31583423d7405512cc13",
+      createdAt: "2026-08-08T17:27:10Z",
+      updatedAt: "2026-08-08T18:18:00Z",
+    }),
+    Object.freeze({
+      id: 506596008,
+      name: "intranet-script-core-0.1.0-rc.21.zip.sha256",
+      size: 103,
+      sha256: "ff2f24f4cdbd9bb36ade47e6fc48c0227669091dc55385f4578a17bca52153af",
+      createdAt: "2026-08-08T17:27:10Z",
+      updatedAt: "2026-08-08T17:27:10Z",
+    }),
+  ]),
+});
 const REQUIRED_ARGUMENTS = [
   "--repository",
   "--expected-commit",
@@ -443,10 +485,45 @@ function normalizeLf(value) {
   return value.replace(/\r\n?/gu, "\n");
 }
 
+function resolveGitHubToken(environment) {
+  for (const name of ["GH_TOKEN", "GITHUB_TOKEN"]) {
+    const value = environment?.[name];
+    if (typeof value !== "string" || value.length === 0) continue;
+    if (!/^[\x21-\x7e]+$/u.test(value)) {
+      throw new Error("GitHub token environment value rejected");
+    }
+    return value;
+  }
+  return "";
+}
+
+function githubApiHeaders(accept, token) {
+  return {
+    accept,
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+    "user-agent": "intranet-script-core-publication-verifier",
+    "x-github-api-version": "2022-11-28",
+  };
+}
+
 class PolicyRejection extends Error {
   constructor(violations) {
     super("publication verification argument policy rejected");
     this.violations = violations;
+  }
+}
+
+class GitHubRateLimitError extends Error {
+  constructor(status) {
+    super("GitHub API rate limit exceeded");
+    this.status = status;
+  }
+}
+
+function throwIfGitHubApiRateLimited(response) {
+  const remaining = response?.headers?.get?.("x-ratelimit-remaining") ?? null;
+  if (response?.status === 429 || (response?.status === 403 && remaining === "0")) {
+    throw new GitHubRateLimitError(response.status);
   }
 }
 
@@ -571,42 +648,40 @@ async function fetchCanonicalApi(fetchImpl, url, init) {
   return response;
 }
 
-async function fetchJson(fetchImpl, url) {
-  const response = await fetchCanonicalApi(fetchImpl, url, {
-    headers: {
-      accept: "application/vnd.github+json",
-      "user-agent": "intranet-script-core-publication-verifier",
-      "x-github-api-version": "2022-11-28",
-    },
-  });
+async function fetchJson(fetchImpl, url, token) {
+  let response;
+  try {
+    response = await fetchCanonicalApi(fetchImpl, url, {
+      headers: githubApiHeaders("application/vnd.github+json", token),
+    });
+  } catch (error) {
+    if (token) throw new Error("GitHub API request failed");
+    throw error;
+  }
+  throwIfGitHubApiRateLimited(response);
   if (!response.ok) throw new Error(`GET ${url.pathname} returned HTTP ${response.status}`);
-  return response.json();
+  try {
+    return await response.json();
+  } catch (error) {
+    if (token) throw new Error("GitHub API response invalid");
+    throw error;
+  }
 }
 
-async function fetchOptionalJson(fetchImpl, url) {
-  const response = await fetchCanonicalApi(fetchImpl, url, {
-    headers: {
-      accept: "application/vnd.github+json",
-      "user-agent": "intranet-script-core-publication-verifier",
-      "x-github-api-version": "2022-11-28",
-    },
-  });
-  if (response.status === 404) return { exists: false, value: null };
-  if (!response.ok) throw new Error(`GET ${url.pathname} returned HTTP ${response.status}`);
-  return { exists: true, value: await response.json() };
-}
-
-async function fetchAsset(fetchImpl, url) {
+async function fetchAsset(fetchImpl, url, token) {
   const canonicalUrl = assertCanonicalApiUrl(url);
   if (typeof fetchImpl !== "function") throw new Error("GitHub API transport unavailable");
-  let response = await fetchImpl(canonicalUrl, {
-    headers: {
-      accept: "application/octet-stream",
-      "user-agent": "intranet-script-core-publication-verifier",
-      "x-github-api-version": "2022-11-28",
-    },
-    redirect: "manual",
-  });
+  let response;
+  try {
+    response = await fetchImpl(canonicalUrl, {
+      headers: githubApiHeaders("application/octet-stream", token),
+      redirect: "manual",
+    });
+  } catch (error) {
+    if (token) throw new Error("GitHub release asset request failed");
+    throw error;
+  }
+  throwIfGitHubApiRateLimited(response);
   if (response.status === 302) {
     let redirectUrl;
     try {
@@ -640,7 +715,11 @@ async function fetchAsset(fetchImpl, url) {
     throw new Error("GitHub release asset redirect rejected");
   }
   if (!response.ok) throw new Error(`asset download returned HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  try {
+    return Buffer.from(await response.arrayBuffer());
+  } catch {
+    throw new Error("GitHub release asset response failed");
+  }
 }
 
 async function verifyFrozenPublication({
@@ -764,6 +843,7 @@ async function verifyFrozenPublication({
         });
       }
     } catch (error) {
+      if (error instanceof GitHubRateLimitError) throw error;
       violations.push({
         code: `${codePrefix}_ASSET_DOWNLOAD_FAILED`,
         name: expectedAsset.name,
@@ -828,8 +908,9 @@ async function verifyFrozenPublication({
   };
 }
 
-async function verify(argv, fetchImpl) {
+async function verify(argv, fetchImpl, environment = {}) {
   const options = parseOptions(argv);
+  const token = resolveGitHubToken(environment);
   const repositoryName = options.get("--repository") ?? "";
   const expectedCommit = (options.get("--expected-commit") ?? "").toLowerCase();
   const expectedTag = options.get("--expected-tag") ?? "";
@@ -837,13 +918,12 @@ async function verify(argv, fetchImpl) {
   const assetsRoot = path.resolve(options.get("--assets-directory") ?? "");
   const localRoot = path.resolve(options.get("--local-root") ?? "");
   const repositoryPath = `/repos/${repositoryName}`;
-  const getJson = (url) => fetchJson(fetchImpl, url);
-  const getOptionalJson = (url) => fetchOptionalJson(fetchImpl, url);
+  const getJson = (url) => fetchJson(fetchImpl, url, token);
   const downloadAsset = (asset) => {
     if (!Number.isSafeInteger(asset?.id) || asset.id <= 0) {
       throw new Error("GitHub release asset identity rejected");
     }
-    return fetchAsset(fetchImpl, apiUrl(`${repositoryPath}/releases/assets/${asset.id}`));
+    return fetchAsset(fetchImpl, apiUrl(`${repositoryPath}/releases/assets/${asset.id}`), token);
   };
 
   const [
@@ -851,6 +931,7 @@ async function verify(argv, fetchImpl) {
     mainRef,
     headRefs,
     commitObject,
+    frozenRc21CommitObject,
     failedRc20CommitObject,
     frozenRc18CommitObject,
     frozenRc17CommitObject,
@@ -869,29 +950,13 @@ async function verify(argv, fetchImpl) {
     frozenRc4CommitObject,
     tagRefs,
     releases,
-    release,
-    frozenRc18Release,
-    frozenRc17Release,
-    frozenRc16Release,
-    frozenRc15Release,
-    frozenRc14Release,
-    frozenRc8Release,
-    frozenRc7Release,
-    frozenRc4Release,
-    failedRc5Release,
-    failedRc6Release,
-    failedRc9Release,
-    failedRc10Release,
-    failedRc11Release,
-    failedRc12Release,
-    failedRc13Release,
-    failedRc20Release,
     notes,
   ] = await Promise.all([
     getJson(apiUrl(repositoryPath)),
     getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC21.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC20.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC18.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC17.commit}`)),
@@ -910,28 +975,38 @@ async function verify(argv, fetchImpl) {
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC4.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/tags/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/releases`, "per_page=100")),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(expectedTag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC18.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC17.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC16.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC15.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC14.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC8.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC7.tag)}`)),
-    getJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC4.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC5.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FROZEN_RC6.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC9.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC10.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC11.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC12.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC13.tag)}`)),
-    getOptionalJson(apiUrl(`${repositoryPath}/releases/tags/${encodeURIComponent(FAILED_RC20.tag)}`)),
     fs.readFile(releaseNotesPath, "utf8"),
   ]);
+  const releaseByTag = new Map(
+    (Array.isArray(releases) ? releases : []).map((candidate) => [String(candidate?.tag_name ?? ""), candidate]),
+  );
+  const publishedRelease = (tag) => releaseByTag.get(tag) ?? {};
+  const releasePresence = (tag) => ({
+    exists: releaseByTag.has(tag),
+    value: releaseByTag.get(tag) ?? null,
+  });
+  const release = publishedRelease(expectedTag);
+  const frozenRc21Release = publishedRelease(FROZEN_RC21.tag);
+  const frozenRc18Release = publishedRelease(FROZEN_RC18.tag);
+  const frozenRc17Release = publishedRelease(FROZEN_RC17.tag);
+  const frozenRc16Release = publishedRelease(FROZEN_RC16.tag);
+  const frozenRc15Release = publishedRelease(FROZEN_RC15.tag);
+  const frozenRc14Release = publishedRelease(FROZEN_RC14.tag);
+  const frozenRc8Release = publishedRelease(FROZEN_RC8.tag);
+  const frozenRc7Release = publishedRelease(FROZEN_RC7.tag);
+  const frozenRc4Release = publishedRelease(FROZEN_RC4.tag);
+  const failedRc5Release = releasePresence(FROZEN_RC5.tag);
+  const failedRc6Release = releasePresence(FROZEN_RC6.tag);
+  const failedRc9Release = releasePresence(FAILED_RC9.tag);
+  const failedRc10Release = releasePresence(FAILED_RC10.tag);
+  const failedRc11Release = releasePresence(FAILED_RC11.tag);
+  const failedRc12Release = releasePresence(FAILED_RC12.tag);
+  const failedRc13Release = releasePresence(FAILED_RC13.tag);
+  const failedRc20Release = releasePresence(FAILED_RC20.tag);
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
   const remoteTree = await getJson(apiUrl(`${repositoryPath}/git/trees/${commitTreeSha}`, "recursive=1"));
   const expectedTagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${expectedTag}`);
+  const frozenRc21TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC21.tag}`);
   const frozenRc18TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC18.tag}`);
   const frozenRc17TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC17.tag}`);
   const frozenRc16TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC16.tag}`);
@@ -950,6 +1025,12 @@ async function verify(argv, fetchImpl) {
   const failedRc20TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC20.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
+    : null;
+  const frozenRc21TagObject = (
+    frozenRc21TagRef?.object?.type === "tag"
+    && frozenRc21TagRef.object.sha === FROZEN_RC21.tagObject
+  )
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${FROZEN_RC21.tagObject}`))
     : null;
   const frozenRc18TagObject = (
     frozenRc18TagRef?.object?.type === "tag"
@@ -1066,11 +1147,30 @@ async function verify(argv, fetchImpl) {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FAILED_RC20.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC21.commit) {
     violations.push({
-      code: "REMOTE_RC21_PARENT_MISMATCH",
-      expected: [FAILED_RC20.commit],
+      code: "REMOTE_RC22_PARENT_MISMATCH",
+      expected: [FROZEN_RC21.commit],
       actual: currentParents,
+    });
+  }
+  const frozenRc21Parents = Array.isArray(frozenRc21CommitObject.parents)
+    ? frozenRc21CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(frozenRc21CommitObject.sha ?? "").toLowerCase() !== FROZEN_RC21.commit
+    || String(frozenRc21CommitObject.tree?.sha ?? "").toLowerCase() !== FROZEN_RC21.tree
+    || frozenRc21Parents.length !== 1
+    || frozenRc21Parents[0] !== FROZEN_RC21.parent
+  ) {
+    violations.push({
+      code: "FROZEN_RC21_COMMIT_MISMATCH",
+      expected: { commit: FROZEN_RC21.commit, tree: FROZEN_RC21.tree, parents: [FROZEN_RC21.parent] },
+      actual: {
+        commit: String(frozenRc21CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(frozenRc21CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: frozenRc21Parents,
+      },
     });
   }
   const failedRc20Parents = Array.isArray(failedRc20CommitObject.parents)
@@ -1392,6 +1492,7 @@ async function verify(argv, fetchImpl) {
     FROZEN_RC16.tag,
     FROZEN_RC17.tag,
     FROZEN_RC18.tag,
+    FROZEN_RC21.tag,
     expectedTag,
   ]
     .sort((left, right) => left.localeCompare(right, "en"));
@@ -1727,6 +1828,34 @@ async function verify(argv, fetchImpl) {
       actualCommit: String(frozenRc18TagObject?.object?.sha ?? "").toLowerCase() || null,
     });
   }
+  if (!frozenRc21TagRef) {
+    violations.push({ code: "FROZEN_RC21_TAG_MISSING", tag: FROZEN_RC21.tag });
+  } else if (frozenRc21TagRef.object?.type !== "tag") {
+    violations.push({
+      code: "FROZEN_RC21_TAG_NOT_ANNOTATED",
+      tag: FROZEN_RC21.tag,
+      actualType: frozenRc21TagRef.object?.type ?? null,
+    });
+  } else if (frozenRc21TagRef.object.sha !== FROZEN_RC21.tagObject) {
+    violations.push({
+      code: "FROZEN_RC21_TAG_OBJECT_MISMATCH",
+      tag: FROZEN_RC21.tag,
+      expected: FROZEN_RC21.tagObject,
+      actual: frozenRc21TagRef.object.sha ?? null,
+    });
+  } else if (
+    frozenRc21TagObject?.sha !== FROZEN_RC21.tagObject
+    || frozenRc21TagObject?.tag !== FROZEN_RC21.tag
+    || frozenRc21TagObject?.object?.type !== "commit"
+    || String(frozenRc21TagObject?.object?.sha ?? "").toLowerCase() !== FROZEN_RC21.commit
+  ) {
+    violations.push({
+      code: "FROZEN_RC21_TAG_TARGET_MISMATCH",
+      tag: FROZEN_RC21.tag,
+      expectedCommit: FROZEN_RC21.commit,
+      actualCommit: String(frozenRc21TagObject?.object?.sha ?? "").toLowerCase() || null,
+    });
+  }
   if (remoteTree.truncated !== false) {
     violations.push({ code: "REMOTE_TREE_TRUNCATED", actual: remoteTree.truncated });
   }
@@ -1850,7 +1979,7 @@ async function verify(argv, fetchImpl) {
         downloadedAssetBodies.get(`${expectedTag}.build-receipt.json`).toString("utf8"),
       );
       const expectedSourceBinding = {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.21" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.22" },
         commit: expectedCommit,
         tag: { name: expectedTag, objectId: localTagObject, targetCommit: expectedCommit },
       };
@@ -2060,6 +2189,15 @@ async function verify(argv, fetchImpl) {
     version: "0.1.0-rc.18",
     violations,
   });
+  const frozenRc21Publication = await verifyFrozenPublication({
+    codePrefix: "FROZEN_RC21",
+    downloadAsset,
+    publication: FROZEN_RC21_PUBLICATION,
+    release: frozenRc21Release,
+    source: FROZEN_RC21,
+    version: "0.1.0-rc.21",
+    violations,
+  });
 
   return {
     schemaVersion: 1,
@@ -2077,7 +2215,7 @@ async function verify(argv, fetchImpl) {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FAILED_RC20.commit,
+      expectedParent: FROZEN_RC21.commit,
       remoteParents: currentParents,
     },
     heads: {
@@ -2296,6 +2434,18 @@ async function verify(argv, fetchImpl) {
       releaseId: failedRc20Release.value?.id ?? null,
       localEvidence: { r3: FAILED_RC20_R3_EVIDENCE },
     },
+    frozenRc21: {
+      commit: FROZEN_RC21.commit,
+      remoteCommit: String(frozenRc21CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FROZEN_RC21.tree,
+      remoteTree: String(frozenRc21CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: frozenRc21Parents,
+      tag: FROZEN_RC21.tag,
+      tagObject: frozenRc21TagRef?.object?.sha ?? null,
+      annotated: frozenRc21TagRef?.object?.type === "tag",
+      tagCommit: String(frozenRc21TagObject?.object?.sha ?? "").toLowerCase() || null,
+      ...frozenRc21Publication,
+    },
     release: {
       id: release.id,
       name: release.name ?? null,
@@ -2342,9 +2492,9 @@ async function verify(argv, fetchImpl) {
   };
 }
 
-async function captureGitHubPublicationEvaluation(argv, fetchImpl) {
+async function captureGitHubPublicationEvaluation(argv, fetchImpl, environment = {}) {
   try {
-    return await verify(argv, fetchImpl);
+    return await verify(argv, fetchImpl, environment);
   } catch (error) {
     return {
       schemaVersion: 1,
@@ -2354,13 +2504,15 @@ async function captureGitHubPublicationEvaluation(argv, fetchImpl) {
       ok: false,
       violations: error instanceof PolicyRejection
         ? error.violations
-        : [{ code: "VERIFICATION_ERROR", message: error instanceof Error ? error.message : String(error) }],
+        : error instanceof GitHubRateLimitError
+          ? [{ code: "GITHUB_API_RATE_LIMITED", status: error.status }]
+          : [{ code: "VERIFICATION_ERROR", message: error instanceof Error ? error.message : String(error) }],
     };
   }
 }
 
-export async function evaluateGitHubPublicationWithInjectedFetch(argv, { fetchImpl } = {}) {
-  const report = await captureGitHubPublicationEvaluation(argv, fetchImpl);
+export async function evaluateGitHubPublicationWithInjectedFetch(argv, { environment = {}, fetchImpl } = {}) {
+  const report = await captureGitHubPublicationEvaluation(argv, fetchImpl, environment);
   return {
     ...report,
     verifier: "intranet-github-publication-test-evaluation",
@@ -2370,7 +2522,7 @@ export async function evaluateGitHubPublicationWithInjectedFetch(argv, { fetchIm
 }
 
 async function runProductionGitHubPublicationVerification(argv) {
-  const report = await captureGitHubPublicationEvaluation(argv, globalThis.fetch);
+  const report = await captureGitHubPublicationEvaluation(argv, globalThis.fetch, process.env);
   return {
     ...report,
     verifier: "intranet-github-publication",
