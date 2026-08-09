@@ -9,8 +9,8 @@ import { pathToFileURL } from "node:url";
 import { verifyReleaseArtifacts } from "./intranet-release-cli.mjs";
 
 const EXPECTED_DESCRIPTION = "Turn a test case into a Playwright script with OpenCode.";
-const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.23";
-const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.23";
+const EXPECTED_TAG = "intranet-script-core-0.1.0-rc.24";
+const EXPECTED_RELEASE_NAME = "intranet-script-core 0.1.0-rc.24";
 const EXPECTED_RELEASE_TARGET = "main";
 const CANONICAL_GITHUB_API_ORIGIN = "https://api.github.com";
 const EXPECTED_REPOSITORY = "tangduo123/intranet-script-core";
@@ -127,6 +127,13 @@ const FROZEN_RC22 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.22",
   tagObject: "5f28ce8efe09a4958e7c4d54f33d1e82084004e5",
   tree: "8d0687c0683c11ba288410d1a12d4b6b3d4ff474",
+});
+const FROZEN_RC23 = Object.freeze({
+  commit: "4d8a5c52cf86347ced4bb402a6b81056f7939abb",
+  parent: FROZEN_RC22.commit,
+  tag: "intranet-script-core-0.1.0-rc.23",
+  tagObject: "2a79d5c79ba065ac605e36ee32bed688e8947f25",
+  tree: "920a1a1122f5bb3997b4571f79b34933bad00fa4",
 });
 const FAILED_RC20_R3_EVIDENCE = Object.freeze({
   commit: "c90a902e3071db4058f5c2c0794ca895af96a564",
@@ -490,6 +497,41 @@ const FROZEN_RC22_PUBLICATION = Object.freeze({
       sha256: "becb46d3b826b436f4075fd8475469faf47922142ffa2fe6e42b2c6804c70ba7",
       createdAt: "2026-08-09T04:29:29Z",
       updatedAt: "2026-08-09T04:29:29Z",
+    }),
+  ]),
+});
+const FROZEN_RC23_PUBLICATION = Object.freeze({
+  id: 367443848,
+  bodySha256: "f7f46867496d9bb716afba2890e20346eb2a72ae87caa648d2acb4bd846d561b",
+  createdAt: "2026-08-09T07:48:27Z",
+  name: "intranet-script-core 0.1.0-rc.23",
+  publishedAt: "2026-08-09T10:15:24Z",
+  releaseDigest: "6c8b09380c971ce372532b64fc0fa19c40504b1c68270e15bf5de8eebcf34f17",
+  targetCommitish: "main",
+  assets: Object.freeze([
+    Object.freeze({
+      id: 507382131,
+      name: "intranet-script-core-0.1.0-rc.23.build-receipt.json",
+      size: 1151,
+      sha256: "da41d594721d3469f0ed6bd9b23ceb60e36bb6b76b62f5a6b111532ca71cbdcd",
+      createdAt: "2026-08-09T10:11:19Z",
+      updatedAt: "2026-08-09T10:11:20Z",
+    }),
+    Object.freeze({
+      id: 507382130,
+      name: "intranet-script-core-0.1.0-rc.23.zip",
+      size: 397048785,
+      sha256: "22cc350827338e99caa0239e71a52c4c3e7381cd1e5f4312a973f5eff483cd07",
+      createdAt: "2026-08-09T10:11:19Z",
+      updatedAt: "2026-08-09T10:15:23Z",
+    }),
+    Object.freeze({
+      id: 507382132,
+      name: "intranet-script-core-0.1.0-rc.23.zip.sha256",
+      size: 103,
+      sha256: "372df445b597342e68f98248ebd27c21c7a11394d2177b887d324f791f21a4c2",
+      createdAt: "2026-08-09T10:11:20Z",
+      updatedAt: "2026-08-09T10:11:20Z",
     }),
   ]),
 });
@@ -1293,6 +1335,7 @@ async function verify(argv, fetchImpl, environment = {}) {
     mainRef,
     headRefs,
     commitObject,
+    frozenRc23CommitObject,
     frozenRc22CommitObject,
     frozenRc21CommitObject,
     failedRc20CommitObject,
@@ -1319,6 +1362,7 @@ async function verify(argv, fetchImpl, environment = {}) {
     getJson(apiUrl(`${repositoryPath}/git/ref/heads/main`)),
     getJson(apiUrl(`${repositoryPath}/git/matching-refs/heads/`, "per_page=100")),
     getJson(apiUrl(`${repositoryPath}/git/commits/${expectedCommit}`)),
+    getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC23.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC22.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FROZEN_RC21.commit}`)),
     getJson(apiUrl(`${repositoryPath}/git/commits/${FAILED_RC20.commit}`)),
@@ -1350,6 +1394,7 @@ async function verify(argv, fetchImpl, environment = {}) {
     value: releaseByTag.get(tag) ?? null,
   });
   const release = publishedRelease(expectedTag);
+  const frozenRc23Release = publishedRelease(FROZEN_RC23.tag);
   const frozenRc22Release = publishedRelease(FROZEN_RC22.tag);
   const frozenRc21Release = publishedRelease(FROZEN_RC21.tag);
   const frozenRc18Release = publishedRelease(FROZEN_RC18.tag);
@@ -1371,6 +1416,7 @@ async function verify(argv, fetchImpl, environment = {}) {
   const commitTreeSha = String(commitObject.tree?.sha ?? "").toLowerCase();
   const remoteTree = await getJson(apiUrl(`${repositoryPath}/git/trees/${commitTreeSha}`, "recursive=1"));
   const expectedTagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${expectedTag}`);
+  const frozenRc23TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC23.tag}`);
   const frozenRc22TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC22.tag}`);
   const frozenRc21TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC21.tag}`);
   const frozenRc18TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FROZEN_RC18.tag}`);
@@ -1391,6 +1437,12 @@ async function verify(argv, fetchImpl, environment = {}) {
   const failedRc20TagRef = tagRefs.find(({ ref }) => ref === `refs/tags/${FAILED_RC20.tag}`);
   const tagObject = expectedTagRef?.object?.type === "tag"
     ? await getJson(apiUrl(`${repositoryPath}/git/tags/${expectedTagRef.object.sha}`))
+    : null;
+  const frozenRc23TagObject = (
+    frozenRc23TagRef?.object?.type === "tag"
+    && frozenRc23TagRef.object.sha === FROZEN_RC23.tagObject
+  )
+    ? await getJson(apiUrl(`${repositoryPath}/git/tags/${FROZEN_RC23.tagObject}`))
     : null;
   const frozenRc22TagObject = (
     frozenRc22TagRef?.object?.type === "tag"
@@ -1519,11 +1571,30 @@ async function verify(argv, fetchImpl, environment = {}) {
   const currentParents = Array.isArray(commitObject.parents)
     ? commitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
     : [];
-  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC22.commit) {
+  if (currentParents.length !== 1 || currentParents[0] !== FROZEN_RC23.commit) {
     violations.push({
-      code: "REMOTE_RC23_PARENT_MISMATCH",
-      expected: [FROZEN_RC22.commit],
+      code: "REMOTE_RC24_PARENT_MISMATCH",
+      expected: [FROZEN_RC23.commit],
       actual: currentParents,
+    });
+  }
+  const frozenRc23Parents = Array.isArray(frozenRc23CommitObject.parents)
+    ? frozenRc23CommitObject.parents.map(({ sha }) => String(sha ?? "").toLowerCase())
+    : [];
+  if (
+    String(frozenRc23CommitObject.sha ?? "").toLowerCase() !== FROZEN_RC23.commit
+    || String(frozenRc23CommitObject.tree?.sha ?? "").toLowerCase() !== FROZEN_RC23.tree
+    || frozenRc23Parents.length !== 1
+    || frozenRc23Parents[0] !== FROZEN_RC23.parent
+  ) {
+    violations.push({
+      code: "FROZEN_RC23_COMMIT_MISMATCH",
+      expected: { commit: FROZEN_RC23.commit, tree: FROZEN_RC23.tree, parents: [FROZEN_RC23.parent] },
+      actual: {
+        commit: String(frozenRc23CommitObject.sha ?? "").toLowerCase() || null,
+        tree: String(frozenRc23CommitObject.tree?.sha ?? "").toLowerCase() || null,
+        parents: frozenRc23Parents,
+      },
     });
   }
   const frozenRc22Parents = Array.isArray(frozenRc22CommitObject.parents)
@@ -1885,6 +1956,7 @@ async function verify(argv, fetchImpl, environment = {}) {
     FROZEN_RC18.tag,
     FROZEN_RC21.tag,
     FROZEN_RC22.tag,
+    FROZEN_RC23.tag,
     expectedTag,
   ]
     .sort((left, right) => left.localeCompare(right, "en"));
@@ -2276,6 +2348,34 @@ async function verify(argv, fetchImpl, environment = {}) {
       actualCommit: String(frozenRc22TagObject?.object?.sha ?? "").toLowerCase() || null,
     });
   }
+  if (!frozenRc23TagRef) {
+    violations.push({ code: "FROZEN_RC23_TAG_MISSING", tag: FROZEN_RC23.tag });
+  } else if (frozenRc23TagRef.object?.type !== "tag") {
+    violations.push({
+      code: "FROZEN_RC23_TAG_NOT_ANNOTATED",
+      tag: FROZEN_RC23.tag,
+      actualType: frozenRc23TagRef.object?.type ?? null,
+    });
+  } else if (frozenRc23TagRef.object.sha !== FROZEN_RC23.tagObject) {
+    violations.push({
+      code: "FROZEN_RC23_TAG_OBJECT_MISMATCH",
+      tag: FROZEN_RC23.tag,
+      expected: FROZEN_RC23.tagObject,
+      actual: frozenRc23TagRef.object.sha ?? null,
+    });
+  } else if (
+    frozenRc23TagObject?.sha !== FROZEN_RC23.tagObject
+    || frozenRc23TagObject?.tag !== FROZEN_RC23.tag
+    || frozenRc23TagObject?.object?.type !== "commit"
+    || String(frozenRc23TagObject?.object?.sha ?? "").toLowerCase() !== FROZEN_RC23.commit
+  ) {
+    violations.push({
+      code: "FROZEN_RC23_TAG_TARGET_MISMATCH",
+      tag: FROZEN_RC23.tag,
+      expectedCommit: FROZEN_RC23.commit,
+      actualCommit: String(frozenRc23TagObject?.object?.sha ?? "").toLowerCase() || null,
+    });
+  }
   if (remoteTree.truncated !== false) {
     violations.push({ code: "REMOTE_TREE_TRUNCATED", actual: remoteTree.truncated });
   }
@@ -2399,7 +2499,7 @@ async function verify(argv, fetchImpl, environment = {}) {
           await fs.readFile(path.join(verificationRoot, `${expectedTag}.build-receipt.json`), "utf8"),
         );
         const expectedSourceBinding = {
-          product: { id: "intranet-script-core", version: "0.1.0-rc.23" },
+          product: { id: "intranet-script-core", version: "0.1.0-rc.24" },
           commit: expectedCommit,
           tag: { name: expectedTag, objectId: localTagObject, targetCommit: expectedCommit },
         };
@@ -2578,6 +2678,7 @@ async function verify(argv, fetchImpl, environment = {}) {
   const frozenRc8Publication = await verifyFrozenPublication({
     codePrefix: "FROZEN_RC8",
     downloadAsset,
+    downloadSmallAssets: false,
     publication: FROZEN_RC8_PUBLICATION,
     release: frozenRc8Release,
     source: FROZEN_RC8,
@@ -2587,6 +2688,7 @@ async function verify(argv, fetchImpl, environment = {}) {
   const frozenRc14Publication = await verifyFrozenPublication({
     codePrefix: "FROZEN_RC14",
     downloadAsset,
+    downloadSmallAssets: false,
     publication: FROZEN_RC14_PUBLICATION,
     release: frozenRc14Release,
     source: FROZEN_RC14,
@@ -2647,6 +2749,15 @@ async function verify(argv, fetchImpl, environment = {}) {
     version: "0.1.0-rc.22",
     violations,
   });
+  const frozenRc23Publication = await verifyFrozenPublication({
+    codePrefix: "FROZEN_RC23",
+    downloadAsset,
+    publication: FROZEN_RC23_PUBLICATION,
+    release: frozenRc23Release,
+    source: FROZEN_RC23,
+    version: "0.1.0-rc.23",
+    violations,
+  });
 
   return {
     schemaVersion: 1,
@@ -2664,7 +2775,7 @@ async function verify(argv, fetchImpl, environment = {}) {
       expectedCommit,
       remoteCommit: mainRef.object.sha.toLowerCase(),
       localCommit,
-      expectedParent: FROZEN_RC22.commit,
+      expectedParent: FROZEN_RC23.commit,
       remoteParents: currentParents,
     },
     heads: {
@@ -2906,6 +3017,18 @@ async function verify(argv, fetchImpl, environment = {}) {
       annotated: frozenRc22TagRef?.object?.type === "tag",
       tagCommit: String(frozenRc22TagObject?.object?.sha ?? "").toLowerCase() || null,
       ...frozenRc22Publication,
+    },
+    frozenRc23: {
+      commit: FROZEN_RC23.commit,
+      remoteCommit: String(frozenRc23CommitObject.sha ?? "").toLowerCase() || null,
+      tree: FROZEN_RC23.tree,
+      remoteTree: String(frozenRc23CommitObject.tree?.sha ?? "").toLowerCase() || null,
+      parents: frozenRc23Parents,
+      tag: FROZEN_RC23.tag,
+      tagObject: frozenRc23TagRef?.object?.sha ?? null,
+      annotated: frozenRc23TagRef?.object?.type === "tag",
+      tagCommit: String(frozenRc23TagObject?.object?.sha ?? "").toLowerCase() || null,
+      ...frozenRc23Publication,
     },
     release: {
       id: release.id,

@@ -72,20 +72,105 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.23";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.24";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-09T05:24:02Z";
+const EXPECTED_SBOM_CREATED = "2026-08-09T10:27:00Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.23 release notes preserve rc.22 and document the publication-verifier fix-forward", async () => {
+test("the rc.24 release notes preserve rc.23 and document the output-invalid fix-forward", async () => {
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.23",
+    "# intranet-script-core 0.1.0-rc.24",
   );
 
+  const rc23Heading = Buffer.from("# intranet-script-core 0.1.0-rc.23", "utf8");
+  const rc23Offset = releaseNotes.indexOf(rc23Heading);
+  assert.notEqual(rc23Offset, -1);
+  const frozenRc23Suffix = releaseNotes.subarray(rc23Offset);
+  assert.equal(frozenRc23Suffix.byteLength, 44006);
+  assert.equal(
+    createHash("sha256").update(frozenRc23Suffix).digest("hex"),
+    "f7f46867496d9bb716afba2890e20346eb2a72ae87caa648d2acb4bd846d561b",
+  );
+
+  const rc24Notes = releaseNotes.subarray(0, rc23Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc24Notes, /POST_PUBLICATION_VERIFIER_OUTPUT_INVALID/u);
+  assert.match(
+    rc24Notes,
+    /sole formal invocation.*outer process exited with code `1`.*`outputParsed=false`.*12 captured output items/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /did not obtain an acceptable, parseable `canonical-production` report/iu,
+  );
+  assert.match(rc24Notes, /was not rerun/iu);
+  assert.doesNotMatch(rc24Notes, /canonical-production.*returned `FAIL`/isu);
+  assert.doesNotMatch(rc24Notes, /publicationVerdict|violations?/iu);
+  assert.match(rc24Notes, /high-confidence diagnosis.*independently reproduced/iu);
+  assert.match(
+    rc24Notes,
+    /Windows PowerShell 5\.1.*`node -e`.*inline JavaScript quoting/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /repository-contained, test-covered `\.mjs` launcher.*avoids PowerShell inline JavaScript/isu,
+  );
+  assert.match(rc24Notes, /keeps child stdout and stderr separate/iu);
+  assert.match(rc24Notes, /child Node process.*`--use-env-proxy`/iu);
+  assert.match(
+    rc24Notes,
+    /token.*memory.*not printed, persisted, or forwarded to the release-asset CDN/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /anonymous.*normal path.*55 GitHub Core API requests.*one.*`?Range`? resume.*56.*strict maximum.*60/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /rc\.8 and rc\.14.*build receipt.*checksum sidecar.*metadata-only.*not downloaded or content-parsed/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /exact.*`id`.*`name`.*`size`.*`digest`.*`state`.*timestamps.*fails closed/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /rc\.15 through rc\.18 and rc\.21 through rc\.23.*full-download path.*downloaded and byte-checked.*receipt.*parsed.*source identity/isu,
+  );
+  assert.match(rc24Notes, /does not claim canonical publication success/iu);
+  assert.match(
+    rc24Notes,
+    /commit `4d8a5c52cf86347ced4bb402a6b81056f7939abb`.*tree `920a1a1122f5bb3997b4571f79b34933bad00fa4`.*sole parent `7609627ee01c675e66c479915a8aae4ff7a66dad`.*annotated tag object `2a79d5c79ba065ac605e36ee32bed688e8947f25`/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /GitHub Release `367443848`.*created at `2026-08-09T07:48:27Z`.*published at `2026-08-09T10:15:24Z`.*44,006 bytes.*`f7f46867496d9bb716afba2890e20346eb2a72ae87caa648d2acb4bd846d561b`.*release digest.*`6c8b09380c971ce372532b64fc0fa19c40504b1c68270e15bf5de8eebcf34f17`/isu,
+  );
+  assert.match(
+    rc24Notes,
+    /GitHub Release `367443848`.*name `intranet-script-core 0\.1\.0-rc\.23`.*tag `intranet-script-core-0\.1\.0-rc\.23`.*target `main`.*`draft=false`.*`prerelease=true`/isu,
+  );
+  for (const assetPattern of [
+    /build receipt asset `507382131`: 1,151 bytes, SHA-256 `da41d594721d3469f0ed6bd9b23ceb60e36bb6b76b62f5a6b111532ca71cbdcd`/u,
+    /ZIP asset `507382130`: 397,048,785 bytes, SHA-256 `22cc350827338e99caa0239e71a52c4c3e7381cd1e5f4312a973f5eff483cd07`/u,
+    /checksum asset `507382132`: 103 bytes, SHA-256 `372df445b597342e68f98248ebd27c21c7a11394d2177b887d324f791f21a4c2`/u,
+  ]) {
+    assert.match(rc24Notes, assetPattern);
+  }
+  assert.match(
+    rc24Notes,
+    /rc\.24 is the single direct child of the published rc\.23 commit `4d8a5c52cf86347ced4bb402a6b81056f7939abb`/u,
+  );
+});
+
+test("the rc.23 release notes preserve rc.22 and document the publication-verifier fix-forward", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc23Heading = Buffer.from("# intranet-script-core 0.1.0-rc.23", "utf8");
+  const rc23Offset = releaseNotes.indexOf(rc23Heading);
+  assert.notEqual(rc23Offset, -1);
   const rc22Heading = Buffer.from("# intranet-script-core 0.1.0-rc.22", "utf8");
   const rc22Offset = releaseNotes.indexOf(rc22Heading);
   assert.notEqual(rc22Offset, -1);
@@ -96,7 +181,7 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
     "a73d8f1d0bacebd0da27b3c009aa32eed4e99c8e2861ce40111a7c3b7aac1e17",
   );
 
-  const rc23Notes = releaseNotes.subarray(0, rc22Offset).toString("utf8").replace(/\s+/gu, " ");
+  const rc23Notes = releaseNotes.subarray(rc23Offset, rc22Offset).toString("utf8").replace(/\s+/gu, " ");
   assert.match(rc23Notes, /POST_PUBLICATION_VERIFIER_ASSET_STREAM_READ_FAILURE/u);
   assert.match(
     rc23Notes,
@@ -146,8 +231,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.23 candidate declares one product identity and preserves failed rc.22 plus published release notes", async () => {
-  const expectedVersion = "0.1.0-rc.23";
+test("the rc.24 candidate declares one product identity and preserves failed rc.23 plus published release notes", async () => {
+  const expectedVersion = "0.1.0-rc.24";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -191,7 +276,7 @@ test("the rc.23 candidate declares one product identity and preserves failed rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.23",
+    "# intranet-script-core 0.1.0-rc.24",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -364,7 +449,7 @@ test("the rc.23 candidate declares one product identity and preserves failed rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.23 product identity", async () => {
+test("the source and distributable metadata declare one rc.24 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -410,7 +495,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.23");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.24");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);

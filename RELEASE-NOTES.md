@@ -1,3 +1,102 @@
+# intranet-script-core 0.1.0-rc.24
+
+`0.1.0-rc.24` is the immutable fix-forward successor to the published failed
+rc.23 release. The rc.23 source identity, tag, GitHub Release, release body,
+and all three custom assets remain correct and immutable. The release workflow
+did not obtain an acceptable post-publication report from its sole formal
+invocation, so rc.24 fixes the launcher boundary without changing product
+behavior.
+
+What changed in the rc.24 release workflow:
+
+- A repository-contained, test-covered `.mjs` launcher avoids PowerShell inline
+  JavaScript and gives the formal publication command one reviewable entry
+  point.
+- The launcher keeps child stdout and stderr separate so only the designated
+  stdout report is parsed as JSON and diagnostics cannot change its shape.
+- The child Node process is launched explicitly with `--use-env-proxy`; the
+  launcher does not read or serialize proxy values.
+- The GitHub API token remains in child-process memory and is not printed,
+  persisted, or forwarded to the release-asset CDN.
+- The anonymous normal path uses 55 GitHub Core API requests, one controlled
+  current-asset `Range` resume uses 56, and the strict maximum remains 60. To
+  preserve that budget as frozen history grows, rc.8 and rc.14 build receipt
+  and checksum sidecar evidence now uses the rolling metadata-only path: those
+  bodies are not downloaded or content-parsed. The verifier still exactly
+  validates each asset's `id`, `name`, `size`, `digest`, `state`, and creation
+  and update timestamps, and fails closed on any mismatch.
+- Rc.15 through rc.18 and rc.21 through rc.23 retain the full-download path for
+  their small historical evidence: both files are downloaded and byte-checked,
+  and each build receipt is parsed and rebound to its release and source
+  identity. The metadata-only change is limited to the older rolling evidence
+  named above.
+- This release-process change does not alter the product runtime, controlled
+  model-proxy inheritance, Playwright/SUT isolation, model preflight, lifecycle,
+  or target restoration behavior inherited from rc.23.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.24.zip`
+- `intranet-script-core-0.1.0-rc.24.zip.sha256`
+- `intranet-script-core-0.1.0-rc.24.build-receipt.json`
+
+This candidate is validated without calling a real model or an external SUT.
+It does not claim canonical publication success before one acceptable,
+parseable formal report is obtained. Those connections and the final formal
+publication check remain deliberate release actions.
+
+## rc.23 published failed release
+
+rc.23 is an immutable published failed version with final audit status
+`POST_PUBLICATION_VERIFIER_OUTPUT_INVALID`. Its sole formal invocation's outer
+process exited with code `1`, recorded `outputParsed=false`, and retained 12
+captured output items. The release workflow did not obtain an acceptable,
+parseable `canonical-production` report, so no internal result or finding is
+inferred. The formal invocation was not rerun.
+
+A high-confidence diagnosis, independently reproduced after publication, is
+that Windows PowerShell 5.1 passed a string containing JavaScript double quotes
+through `node -e`; this inline JavaScript quoting path produced the same outer
+exit code, 12-item output shape, `[eval]` syntax error, and JSON parse failure.
+This diagnosis explains the observed launcher output but does not retroactively
+create a formal report.
+
+The immutable rc.23 source identity is commit
+`4d8a5c52cf86347ced4bb402a6b81056f7939abb`, tree
+`920a1a1122f5bb3997b4571f79b34933bad00fa4`, sole parent
+`7609627ee01c675e66c479915a8aae4ff7a66dad`, and annotated tag object
+`2a79d5c79ba065ac605e36ee32bed688e8947f25`.
+
+GitHub Release `367443848` has name `intranet-script-core 0.1.0-rc.23`, tag
+`intranet-script-core-0.1.0-rc.23`, target `main`, `draft=false`, and
+`prerelease=true`. It was created at `2026-08-09T07:48:27Z` and published at
+`2026-08-09T10:15:24Z`. Its release body is 44,006 bytes with SHA-256
+`f7f46867496d9bb716afba2890e20346eb2a72ae87caa648d2acb4bd846d561b`,
+and its release digest is
+`6c8b09380c971ce372532b64fc0fa19c40504b1c68270e15bf5de8eebcf34f17`.
+The three assets all remain in GitHub state `uploaded`:
+
+- build receipt asset `507382131`: 1,151 bytes, SHA-256
+  `da41d594721d3469f0ed6bd9b23ceb60e36bb6b76b62f5a6b111532ca71cbdcd`,
+  created at `2026-08-09T10:11:19Z` and updated at
+  `2026-08-09T10:11:20Z`;
+- ZIP asset `507382130`: 397,048,785 bytes, SHA-256
+  `22cc350827338e99caa0239e71a52c4c3e7381cd1e5f4312a973f5eff483cd07`,
+  created at `2026-08-09T10:11:19Z` and updated at
+  `2026-08-09T10:15:23Z`;
+- checksum asset `507382132`: 103 bytes, SHA-256
+  `372df445b597342e68f98248ebd27c21c7a11394d2177b887d324f791f21a4c2`,
+  created and updated at `2026-08-09T10:11:20Z`.
+
+Authenticated GitHub API metadata matched the sealed local build exactly. A
+read-only check downloaded the receipt and checksum assets byte for byte; the
+large ZIP was not redownloaded, while its API digest, HEAD content length, and
+1 KiB range response all matched the sealed identity. This is not an asset,
+Release-metadata, tag, or branch-reference failure. rc.23 must not be deleted,
+retagged, re-uploaded, rerun, or presented as passing. rc.24 is the single
+direct child of the published rc.23 commit
+`4d8a5c52cf86347ced4bb402a6b81056f7939abb`.
+
 # intranet-script-core 0.1.0-rc.23
 
 `0.1.0-rc.23` is the immutable fix-forward successor to the published failed
