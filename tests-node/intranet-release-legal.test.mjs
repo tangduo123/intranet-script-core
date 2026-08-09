@@ -72,15 +72,82 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.22";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.23";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-08T18:55:00Z";
+const EXPECTED_SBOM_CREATED = "2026-08-09T05:24:02Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.22 candidate declares one product identity and preserves failed rc.21 plus published release notes", async () => {
-  const expectedVersion = "0.1.0-rc.22";
+test("the rc.23 release notes preserve rc.22 and document the publication-verifier fix-forward", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  assert.equal(
+    releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
+    "# intranet-script-core 0.1.0-rc.23",
+  );
+
+  const rc22Heading = Buffer.from("# intranet-script-core 0.1.0-rc.22", "utf8");
+  const rc22Offset = releaseNotes.indexOf(rc22Heading);
+  assert.notEqual(rc22Offset, -1);
+  const frozenRc22Suffix = releaseNotes.subarray(rc22Offset);
+  assert.equal(frozenRc22Suffix.byteLength, 40096);
+  assert.equal(
+    createHash("sha256").update(frozenRc22Suffix).digest("hex"),
+    "a73d8f1d0bacebd0da27b3c009aa32eed4e99c8e2861ce40111a7c3b7aac1e17",
+  );
+
+  const rc23Notes = releaseNotes.subarray(0, rc22Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc23Notes, /POST_PUBLICATION_VERIFIER_ASSET_STREAM_READ_FAILURE/u);
+  assert.match(
+    rc23Notes,
+    /canonical-production.*returned `FAIL`.*2,095\.5 seconds.*sole violation was `VERIFICATION_ERROR`.*message `GitHub release asset response failed`/isu,
+  );
+  assert.match(
+    rc23Notes,
+    /commit `7609627ee01c675e66c479915a8aae4ff7a66dad`.*tree `8d0687c0683c11ba288410d1a12d4b6b3d4ff474`.*sole parent `25228c1375cb818a5c27a76306c5a0826bf4928d`.*annotated tag object `5f28ce8efe09a4958e7c4d54f33d1e82084004e5`/isu,
+  );
+  assert.match(
+    rc23Notes,
+    /GitHub Release `367377458`.*created at `2026-08-09T02:55:46Z`.*published at `2026-08-09T04:30:58Z`.*40,096 bytes.*`a73d8f1d0bacebd0da27b3c009aa32eed4e99c8e2861ce40111a7c3b7aac1e17`.*release digest.*`4949d3b7bb715f70068421854c1e268d0700b1d13f1ae69f245bc3bc784f2070`/isu,
+  );
+  for (const assetPattern of [
+    /build receipt asset `507108703`: 1,151 bytes, SHA-256 `adf41a1f754d5e66e6145f0b85951414c7f9831ec0a215fb26dca12891816b51`/u,
+    /ZIP asset `507108704`: 397,048,785 bytes, SHA-256 `0055cc883f5ce391db16cb325bd107a7cd849671493eb9193fb2170468e8be10`/u,
+    /checksum asset `507108701`: 103 bytes, SHA-256 `becb46d3b826b436f4075fd8475469faf47922142ffa2fe6e42b2c6804c70ba7`/u,
+  ]) {
+    assert.match(rc23Notes, assetPattern);
+  }
+  assert.match(
+    rc23Notes,
+    /independent direct ZIP download.*57 seconds.*`0055cc883f5ce391db16cb325bd107a7cd849671493eb9193fb2170468e8be10`/isu,
+  );
+  assert.match(rc23Notes, /remote asset was not corrupted/iu);
+  assert.match(rc23Notes, /`Response\.arrayBuffer\(\)`.*high peak memory/isu);
+  assert.match(rc23Notes, /stream.*to disk.*incremental SHA-256/isu);
+  assert.match(rc23Notes, /controlled HTTP `Range` resume/iu);
+  assert.match(
+    rc23Notes,
+    /formal publication.*publisher explicitly launches.*canonical verifier with Node `--use-env-proxy`/isu,
+  );
+  assert.match(
+    rc23Notes,
+    /verifier code does not read, persist, or output proxy environment variables or proxy credentials/iu,
+  );
+  assert.match(
+    rc23Notes,
+    /proxy transport does not change the token boundary.*`Authorization`.*only.*canonical `api\.github\.com`.*never.*release-asset CDN/isu,
+  );
+  assert.match(rc23Notes, /does not affect.*product model.*SUT proxy/isu);
+  assert.doesNotMatch(rc23Notes, /proxy environment is admitted/iu);
+  assert.match(rc23Notes, /does not change the product runtime/iu);
+  assert.match(
+    rc23Notes,
+    /rc\.23 is the single direct child of the published rc\.22 commit `7609627ee01c675e66c479915a8aae4ff7a66dad`/u,
+  );
+});
+
+test("the rc.23 candidate declares one product identity and preserves failed rc.22 plus published release notes", async () => {
+  const expectedVersion = "0.1.0-rc.23";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -124,7 +191,7 @@ test("the rc.22 candidate declares one product identity and preserves failed rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.22",
+    "# intranet-script-core 0.1.0-rc.23",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -290,9 +357,14 @@ test("the rc.22 candidate declares one product identity and preserves failed rc.
     currentNotes,
     /rc\.22 is the single direct child of the published rc\.21 commit `25228c1375cb818a5c27a76306c5a0826bf4928d`/u,
   );
+  assert.match(currentNotes, /POST_PUBLICATION_VERIFIER_ASSET_STREAM_READ_FAILURE/u);
+  assert.match(
+    currentNotes,
+    /rc\.23 is the single direct child of the published rc\.22 commit `7609627ee01c675e66c479915a8aae4ff7a66dad`/u,
+  );
 });
 
-test("the source and distributable metadata declare one rc.22 product identity", async () => {
+test("the source and distributable metadata declare one rc.23 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -338,7 +410,8 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.22");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.23");
+  assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.18$/mu);

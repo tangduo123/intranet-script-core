@@ -1,3 +1,80 @@
+# intranet-script-core 0.1.0-rc.23
+
+`0.1.0-rc.23` is the immutable fix-forward successor to the published failed
+rc.22 release. The rc.22 product payload, tag, GitHub Release, and all three
+custom assets remain correct and immutable. Its canonical post-publication
+verification failed while the verifier was consuming the large ZIP response,
+so rc.23 changes the publication verifier without changing product behavior.
+
+What changed in rc.23:
+
+- Release assets are streamed to disk into a temporary file while an incremental
+  SHA-256 is computed, instead of buffering an entire ZIP in process memory.
+- A controlled HTTP `Range` resume path restarts an interrupted asset transfer
+  only after validating the immutable asset identity and already-downloaded
+  byte boundary.
+- For formal publication, the publisher explicitly launches the canonical
+  verifier with Node `--use-env-proxy`. The verifier code does not read,
+  persist, or output proxy environment variables or proxy credentials.
+- Proxy transport does not change the token boundary: `Authorization` is sent
+  only to canonical `api.github.com` and never to the release-asset CDN. This
+  publication transport does not affect the product model proxy or SUT proxy
+  boundaries.
+- This verifier-only remediation does not change the product runtime. The
+  controlled proxy inheritance, proxy/SUT isolation, preflight classification,
+  stale-PID recovery, model status, target restoration, and offline lifecycle
+  compatibility delivered by rc.21 and rc.22 are unchanged.
+
+Download exactly these three custom assets from this prerelease:
+
+- `intranet-script-core-0.1.0-rc.23.zip`
+- `intranet-script-core-0.1.0-rc.23.zip.sha256`
+- `intranet-script-core-0.1.0-rc.23.build-receipt.json`
+
+This candidate is validated without calling a real model or an external SUT.
+Those connections remain deliberate user actions after local installation.
+
+## rc.22 published failed release
+
+rc.22 is an immutable published failed version with final audit status
+`POST_PUBLICATION_VERIFIER_ASSET_STREAM_READ_FAILURE`. The canonical-production
+verifier returned `FAIL` after approximately 2,095.5 seconds. Its sole violation
+was `VERIFICATION_ERROR`, with message
+`GitHub release asset response failed`.
+
+Its source identity is commit
+`7609627ee01c675e66c479915a8aae4ff7a66dad`, tree
+`8d0687c0683c11ba288410d1a12d4b6b3d4ff474`, sole parent
+`25228c1375cb818a5c27a76306c5a0826bf4928d`, and annotated tag object
+`5f28ce8efe09a4958e7c4d54f33d1e82084004e5`.
+
+GitHub Release `367377458` was created at `2026-08-09T02:55:46Z` and published
+at `2026-08-09T04:30:58Z`. Its release body is 40,096 bytes with SHA-256
+`a73d8f1d0bacebd0da27b3c009aa32eed4e99c8e2861ce40111a7c3b7aac1e17`,
+and its release digest is
+`4949d3b7bb715f70068421854c1e268d0700b1d13f1ae69f245bc3bc784f2070`.
+The immutable assets are:
+
+- build receipt asset `507108703`: 1,151 bytes, SHA-256
+  `adf41a1f754d5e66e6145f0b85951414c7f9831ec0a215fb26dca12891816b51`;
+- ZIP asset `507108704`: 397,048,785 bytes, SHA-256
+  `0055cc883f5ce391db16cb325bd107a7cd849671493eb9193fb2170468e8be10`;
+- checksum asset `507108701`: 103 bytes, SHA-256
+  `becb46d3b826b436f4075fd8475469faf47922142ffa2fe6e42b2c6804c70ba7`.
+
+An independent direct ZIP download completed in 57 seconds and produced
+SHA-256
+`0055cc883f5ce391db16cb325bd107a7cd849671493eb9193fb2170468e8be10`,
+exactly matching the sealed local build. The remote asset was not corrupted.
+
+The rc.22 verifier read each asset through `Response.arrayBuffer()`, which held
+the 397 MB ZIP in memory and created high peak memory while hashing. The
+canonical failure is therefore a publication-verifier stream-consumption
+failure, not a GitHub asset, CDN, product-runtime, model, or SUT failure. rc.22
+must not be deleted, retagged, re-uploaded, or presented as passing. rc.23 is
+the single direct child of the published rc.22 commit
+`7609627ee01c675e66c479915a8aae4ff7a66dad`.
+
 # intranet-script-core 0.1.0-rc.22
 
 `0.1.0-rc.22` is the immutable fix-forward successor to the published failed
