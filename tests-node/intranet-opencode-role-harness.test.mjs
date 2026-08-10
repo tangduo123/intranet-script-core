@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -248,17 +248,63 @@ test("root events, unknown events, lifecycle disorder, and forbidden paths stop 
   ];
   for (const [behavior, code] of cases) {
     await t.test(behavior, async (t) => {
-      const fixture = await readyFixtureHarness(t, behavior);
+      let rawProcessError;
+      const fixture = await readyFixtureHarness(t, behavior, {
+        observeError(error) {
+          rawProcessError = safeProcessErrorCodes(error);
+        },
+      });
       await assert.rejects(fixture.harness.run(fixtureRequest(fixture.doctorReceipt)), (error) => {
         assert.equal(error.code, code);
         assert.deepEqual(error.details, { role: "planner" });
         assert.equal(JSON.stringify(error).includes("protected"), false);
         return true;
       });
+      assert.deepEqual(rawProcessError, {
+        code: "PROCESS_OUTPUT_REJECTED",
+        triggerCode: null,
+        causeCode: code,
+      });
       assert.deepEqual(fixture.calls.map(({ args }) => args.at(-3)), ["planner"]);
       assert.deepEqual(await fs.readdir(fixture.stagingRoot), []);
     });
   }
+});
+
+test("a forbidden-path fixture remains managed after publishing its complete rejection protocol", {
+  timeout: 10_000,
+}, async (t) => {
+  const child = spawn(process.execPath, [
+    fakeCli,
+    "official-role",
+    "path-ads",
+    "planner",
+    "GEN-FIXTURE-LIVENESS-0001",
+    "0".repeat(64),
+  ], {
+    cwd: root,
+    env: {
+      AIAUTOTEST_INPUT_DIGEST: "0".repeat(64),
+      AIAUTOTEST_REQUEST_ID: "GEN-FIXTURE-LIVENESS-0001",
+      AIAUTOTEST_ROLE: "planner",
+      CI: "1",
+      FORCE_COLOR: "0",
+      NO_COLOR: "1",
+    },
+    shell: false,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => forceStopProcessTree(child.pid));
+  child.stderr.resume();
+
+  await waitForStdoutLines(child, 2);
+  const closedBeforeManagedShutdown = await closesWithin(child, 500);
+  assert.equal(
+    closedBeforeManagedShutdown,
+    false,
+    "the fixture exited before the managed policy boundary could own shutdown",
+  );
 });
 
 test("JSONL framing is byte-bounded, fatal UTF-8, newline-terminated, and decoder-injectable", { timeout: 20_000 }, async (t) => {
@@ -480,6 +526,68 @@ function canonicalJson(value) {
 function isInside(rootPath, childPath) {
   const relative = path.relative(path.resolve(rootPath), path.resolve(childPath));
   return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function waitForStdoutLines(child, expectedLines, timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let lineCount = 0;
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdout.removeListener("data", onData);
+      child.removeListener("close", onClose);
+      child.removeListener("error", onError);
+      callback(value);
+    };
+    const onData = (chunk) => {
+      for (const byte of chunk) {
+        if (byte === 0x0a) lineCount += 1;
+      }
+      if (lineCount >= expectedLines) finish(resolve);
+    };
+    const onClose = () => finish(reject, new Error("fixture closed before publishing its complete protocol"));
+    const onError = () => finish(reject, new Error("fixture could not publish its complete protocol"));
+    const timer = setTimeout(
+      () => finish(reject, new Error("fixture protocol publication exceeded its bounded deadline")),
+      timeoutMs,
+    );
+    child.stdout.on("data", onData);
+    child.once("close", onClose);
+    child.once("error", onError);
+  });
+}
+
+function closesWithin(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (closed) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.removeListener("close", onClose);
+      child.removeListener("error", onClose);
+      resolve(closed);
+    };
+    const onClose = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once("close", onClose);
+    child.once("error", onClose);
+  });
+}
+
+function safeProcessErrorCodes(error) {
+  return {
+    code: safeErrorCode(error?.code),
+    triggerCode: safeErrorCode(error?.triggerCode),
+    causeCode: safeErrorCode(error?.cause?.code),
+  };
+}
+
+function safeErrorCode(value) {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{1,79}$/.test(value) ? value : null;
 }
 
 function processIsRunning(pid) {

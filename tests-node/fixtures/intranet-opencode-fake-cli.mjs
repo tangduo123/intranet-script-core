@@ -157,6 +157,8 @@ async function runOfficialRole([behavior = "happy", role, requestId, inputDigest
   };
   if (role === "planner" && badPlannerEvents[behavior]) {
     await writeJsonlInSplitChunks(badPlannerEvents[behavior]);
+    setTimeout(() => process.exit(0), 5000);
+    setInterval(() => {}, 100);
     return;
   }
 

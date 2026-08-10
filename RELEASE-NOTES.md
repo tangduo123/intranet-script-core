@@ -1,3 +1,73 @@
+# intranet-script-core 0.1.0-rc.25
+
+`0.1.0-rc.25` is the fix-forward successor to the immutable unpublished failed
+rc.24 version. Rc.24 stopped at the authoritative full repository gate before
+candidate preparation, tagging, building, pushing, or publication. Rc.25
+stabilizes only the affected release-governance and test-fixture boundaries;
+it does not change product behavior.
+
+What changed in rc.25:
+
+- The repository-guard assertion now follows the computed committed lifecycle
+  phase instead of a hard-coded phase, so the same fixture correctly observes
+  `pre-candidate` before a release commit and `candidate-draft` after it.
+- The test-only fixture adds a bounded linger after publishing its complete
+  rejection protocol so the managed policy boundary owns process shutdown
+  before environment cleanup. This does not change product logic or production
+  process timing.
+- The repository-contained formal `.mjs` launcher, its separate stdout and
+  stderr handling, child Node `--use-env-proxy` invocation, and in-memory token
+  boundary are unchanged.
+- The controlled model proxy, Playwright/SUT isolation, preflight errors,
+  lifecycle recovery, model status, and target restoration inherited from
+  rc.24 are unchanged. The publication verifier rolls its current identity to
+  rc.25 and freezes rc.24; its streaming, resume, token, and bounded API-budget
+  contracts remain unchanged.
+
+Download exactly these three custom assets from this prerelease after it is
+published:
+
+- `intranet-script-core-0.1.0-rc.25.zip`
+- `intranet-script-core-0.1.0-rc.25.zip.sha256`
+- `intranet-script-core-0.1.0-rc.25.build-receipt.json`
+
+Validation does not call a real model or an external SUT. No download or
+publication claim applies until the full release process completes.
+
+## rc.24 immutable unpublished failed version
+
+Rc.24 has final audit status `PRE_PUBLICATION_FULL_GATE_FAILED`. Its
+authoritative full gate exited with code `1` after 3,869,703.6883 ms: 1,163
+tests were reported, 1,160 passed, and 3 failed. That gate result remains
+failed and was not reclassified by later diagnostic reruns.
+
+One failure came from a repository-guard test that hard-coded
+`pre-candidate`, although the committed rc.24 repository correctly computed
+`candidate-draft`. The `path-ads` nested subtest and its parent aggregation
+accounted for the other two reported failures: the observed actual error was
+`ROLE_PROCESS_FAILED`, while the policy assertion expected
+`ROLE_PATH_FORBIDDEN`.
+
+Subsequent diagnosis ran 50 targeted repetitions, with 50 of 50 passing, and
+then ran all nine forbidden-event/path subcases with 0 failures. The relevant
+product code in `scripts/lib/intranet-opencode-role-harness.mjs` and
+`scripts/lib/intranet-managed-process.mjs` is byte-identical to rc.23. The
+evidence therefore classifies the intermittent result as an
+environment-specific process-cleanup race in the test fixture lifetime, not a
+product-policy regression. Rc.25 nevertheless stabilizes the fixture rather
+than relying on a successful rerun.
+
+The immutable rc.24 source identity is commit
+`3ced4b16e6bd4c160b15491679ae0c934612b8b8`, tree
+`fa265f7a36ad88bc0626d46bae73b09b7160bf72`, and sole parent
+`4d8a5c52cf86347ced4bb402a6b81056f7939abb`.
+
+Rc.24 has no sealed candidate, annotated tag, build assets, push, or GitHub
+Release. Origin `main` remains at the published rc.23 commit
+`4d8a5c52cf86347ced4bb402a6b81056f7939abb`. Rc.24 must not be downloaded,
+installed, or presented as published. Rc.25 is the single direct child of the
+failed rc.24 commit `3ced4b16e6bd4c160b15491679ae0c934612b8b8`.
+
 # intranet-script-core 0.1.0-rc.24
 
 `0.1.0-rc.24` is the immutable fix-forward successor to the published failed

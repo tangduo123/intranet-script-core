@@ -72,20 +72,84 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.24";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.25";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-09T10:27:00Z";
+const EXPECTED_SBOM_CREATED = "2026-08-09T13:00:00Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.24 release notes preserve rc.23 and document the output-invalid fix-forward", async () => {
+test("the rc.25 release notes preserve rc.24 and document the pre-publication full-gate fix-forward", async () => {
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.24",
+    "# intranet-script-core 0.1.0-rc.25",
   );
 
+  const rc24Heading = Buffer.from("# intranet-script-core 0.1.0-rc.24", "utf8");
+  const rc24Offset = releaseNotes.indexOf(rc24Heading);
+  assert.notEqual(rc24Offset, -1);
+  const frozenRc24Suffix = releaseNotes.subarray(rc24Offset);
+  assert.equal(frozenRc24Suffix.byteLength, 49382);
+  assert.equal(
+    createHash("sha256").update(frozenRc24Suffix).digest("hex"),
+    "e309465d001cffc3a3c50cbcb73d9d3d1365024b1d0f0da831ee972eab770bb5",
+  );
+
+  const rc25Notes = releaseNotes.subarray(0, rc24Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc25Notes, /PRE_PUBLICATION_FULL_GATE_FAILED/u);
+  assert.match(
+    rc25Notes,
+    /authoritative full gate.*(?:exit|exited with) code `1`.*3,869,703\.6883 ms/isu,
+  );
+  assert.match(rc25Notes, /1,163 tests.*1,160 passed.*3 failed/isu);
+  assert.match(
+    rc25Notes,
+    /repository-guard test.*hard-coded `pre-candidate`.*committed rc\.24.*`candidate-draft`/isu,
+  );
+  assert.match(
+    rc25Notes,
+    /`path-ads`.*nested subtest.*parent aggregation.*other two/isu,
+  );
+  assert.match(rc25Notes, /actual error.*`ROLE_PROCESS_FAILED`.*expected `ROLE_PATH_FORBIDDEN`/isu);
+  assert.match(
+    rc25Notes,
+    /50 targeted repetitions.*50 of 50.*all nine.*0 failures/isu,
+  );
+  assert.match(rc25Notes, /relevant product code.*byte-identical to rc\.23/iu);
+  assert.match(rc25Notes, /environment-specific process-cleanup race/iu);
+  assert.match(
+    rc25Notes,
+    /test-only fixture.*bounded linger.*complete rejection protocol.*managed policy boundary.*does not change product logic/isu,
+  );
+  assert.match(
+    rc25Notes,
+    /repository-guard assertion.*computed committed lifecycle phase.*instead of a hard-coded phase/isu,
+  );
+  assert.match(
+    rc25Notes,
+    /repository-contained.*`\.mjs` launcher.*stdout and stderr.*`--use-env-proxy`.*token.*unchanged/isu,
+  );
+  assert.match(
+    rc25Notes,
+    /commit `3ced4b16e6bd4c160b15491679ae0c934612b8b8`.*tree `fa265f7a36ad88bc0626d46bae73b09b7160bf72`.*sole parent `4d8a5c52cf86347ced4bb402a6b81056f7939abb`/isu,
+  );
+  assert.match(
+    rc25Notes,
+    /rc\.24 has no sealed candidate, annotated tag, build assets, push, or GitHub Release.*origin `main` remains.*`4d8a5c52cf86347ced4bb402a6b81056f7939abb`/isu,
+  );
+  assert.match(rc25Notes, /rc\.24 must not be downloaded, installed, or presented as published/iu);
+  assert.match(
+    rc25Notes,
+    /rc\.25 is the single direct child of the failed rc\.24 commit `3ced4b16e6bd4c160b15491679ae0c934612b8b8`/iu,
+  );
+});
+
+test("the rc.24 release notes preserve rc.23 and document the output-invalid fix-forward", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc24Heading = Buffer.from("# intranet-script-core 0.1.0-rc.24", "utf8");
+  const rc24Offset = releaseNotes.indexOf(rc24Heading);
+  assert.notEqual(rc24Offset, -1);
   const rc23Heading = Buffer.from("# intranet-script-core 0.1.0-rc.23", "utf8");
   const rc23Offset = releaseNotes.indexOf(rc23Heading);
   assert.notEqual(rc23Offset, -1);
@@ -96,7 +160,7 @@ test("the rc.24 release notes preserve rc.23 and document the output-invalid fix
     "f7f46867496d9bb716afba2890e20346eb2a72ae87caa648d2acb4bd846d561b",
   );
 
-  const rc24Notes = releaseNotes.subarray(0, rc23Offset).toString("utf8").replace(/\s+/gu, " ");
+  const rc24Notes = releaseNotes.subarray(rc24Offset, rc23Offset).toString("utf8").replace(/\s+/gu, " ");
   assert.match(rc24Notes, /POST_PUBLICATION_VERIFIER_OUTPUT_INVALID/u);
   assert.match(
     rc24Notes,
@@ -231,8 +295,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.24 candidate declares one product identity and preserves failed rc.23 plus published release notes", async () => {
-  const expectedVersion = "0.1.0-rc.24";
+test("the rc.25 candidate declares one product identity and preserves failed rc.24 plus published release notes", async () => {
+  const expectedVersion = "0.1.0-rc.25";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -276,7 +340,7 @@ test("the rc.24 candidate declares one product identity and preserves failed rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.24",
+    "# intranet-script-core 0.1.0-rc.25",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -449,7 +513,7 @@ test("the rc.24 candidate declares one product identity and preserves failed rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.24 product identity", async () => {
+test("the source and distributable metadata declare one rc.25 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -495,7 +559,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.24");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.25");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);
