@@ -81,10 +81,7 @@ test("the default runtime explicitly selects the configured OpenCode model and v
         || options.args[options.args.indexOf("--model") + 1] === "fixture-provider/fixture-model"
         && options.args[options.args.indexOf("--variant") + 1] === "max"
       ) return result;
-      const events = parseEvents(result.stdout);
-      const text = events.find((event) => event.type === "text");
-      text.part.text = JSON.stringify({ status: "ok", echoed: JSON.parse(text.part.text) });
-      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      return outputResult("not-json\n");
     },
   });
 
@@ -120,15 +117,18 @@ test("the default runtime explicitly selects the configured OpenCode model and v
     "config.pure-isolation",
     "config.permission-agent-options",
     "events.generation-jsonl",
-    "generation.completion-v1",
+    "generation.command-subtask-v1",
     "transcript.export-envelope",
   ];
   assert.deepEqual(diagnosis.compatibility.verifiedCapabilities, expectedCapabilities);
   assert.deepEqual(diagnosis.doctorReceipt.openCodeVerifiedCapabilities, expectedCapabilities);
   const debugConfigCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
-  const preflightCall = prepared.harness.calls.find(({ kind }) => kind === "preflight");
+  const preflightCalls = prepared.harness.calls.filter(({ kind }) => kind === "preflight");
+  const [preflightCall, resumedPreflightCall] = preflightCalls;
   assert.ok(debugConfigCall);
   assert.ok(preflightCall);
+  assert.ok(resumedPreflightCall);
+  assert.equal(preflightCalls.length, 2);
   assert.deepEqual(debugConfigCall.options.args, ["--pure", "debug", "config"]);
   assert.equal(debugConfigCall.options.env.OPENCODE_AUTH_CONTENT, undefined);
   assert.ok(
@@ -139,6 +139,27 @@ test("the default runtime explicitly selects the configured OpenCode model and v
     "fixture-provider/fixture-model",
   );
   assert.equal(preflightCall.options.args[preflightCall.options.args.indexOf("--variant") + 1], "max");
+  assert.equal(
+    preflightCall.options.args[preflightCall.options.args.indexOf("--command") + 1],
+    "intranet-opencode-capability-probe",
+  );
+  assert.match(preflightCall.options.stdin, /FRESH_CAPABILITY_NONCE:/);
+  assert.equal(preflightCall.options.args.includes("--session"), false);
+  assert.equal(preflightCall.options.args.includes("--title"), true);
+  assert.equal(resumedPreflightCall.options.args.includes("--title"), false);
+  assert.equal(
+    resumedPreflightCall.options.args[resumedPreflightCall.options.args.indexOf("--session") + 1],
+    "ses_fixture_preflight",
+  );
+  assert.equal(
+    resumedPreflightCall.options.args[resumedPreflightCall.options.args.indexOf("--command") + 1],
+    "intranet-opencode-capability-probe",
+  );
+  assert.notEqual(
+    preflightCall.options.stdin.match(/FRESH_CAPABILITY_NONCE:([^\s]+)/)?.[1],
+    resumedPreflightCall.options.stdin.match(/FRESH_CAPABILITY_NONCE:([^\s]+)/)?.[1],
+  );
+  assert.doesNotMatch(preflightCall.options.stdin, /completionProtocol|outputProtocol/);
   assert.equal(preflightCall.options.env.OPENCODE_MODEL, "fixture-provider/fixture-model");
   assert.equal(preflightCall.options.env.OPENCODE_AUTH_CONTENT, undefined);
   assert.equal(preflightCall.options.env.HOME, hostHome);
@@ -674,7 +695,7 @@ test("simple preflight rejects a CLI that ignores the explicitly selected model"
     simpleRuntime: true,
     runPreflight: false,
     mutate({ kind, result, sessionId }) {
-      if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+      if (kind !== "export" || sessionId !== "ses_fixture_probe") return result;
       const exported = JSON.parse(result.stdout);
       for (const message of exported.messages) {
         if (message.info?.role !== "assistant") continue;
@@ -698,7 +719,7 @@ test("simple preflight accepts additive metadata in the OpenCode export envelope
     simpleRuntime: true,
     runPreflight: false,
     mutate({ kind, result, sessionId }) {
-      if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+      if (kind !== "export" || sessionId !== "ses_fixture_probe") return result;
       const exported = JSON.parse(result.stdout);
       exported.metadata = { upstream: "additive" };
       exported.messages[0].metadata = { upstream: "additive" };
@@ -799,7 +820,7 @@ test("simple explicit preflight fails closed when an effective-config capability
   }
 });
 
-test("simple preflight retries one transient completion-contract miss in a fresh session", async (t) => {
+test("simple preflight retries one transient command-subtask contract miss in a fresh session", async (t) => {
   let preflightCalls = 0;
   const prepared = await prepareRuntime(t, {
     simpleRuntime: true,
@@ -807,10 +828,8 @@ test("simple preflight retries one transient completion-contract miss in a fresh
     mutate({ kind, result }) {
       if (kind !== "preflight" || preflightCalls++ > 0) return result;
       const events = parseEvents(result.stdout);
-      const text = events.find((event) => event.type === "text");
-      const payload = JSON.parse(text.part.text);
-      delete payload.outputProtocol;
-      text.part.text = JSON.stringify(payload);
+      const task = events.find((event) => event.type === "tool_use");
+      task.part.state.input.command = "incompatible-command";
       return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
     },
   });
@@ -819,7 +838,212 @@ test("simple preflight retries one transient completion-contract miss in a fresh
   const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
 
   assert.equal(diagnosis.ready, true, JSON.stringify(diagnosis));
+  assert.equal(preflightCalls, 3);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("simple preflight rejects a command capability that cannot resume the same root session", async (t) => {
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+    mutate({ kind, result }) {
+      if (kind !== "preflight" || ++preflightCalls !== 2) return result;
+      return {
+        ...result,
+        exitCode: 1,
+        stderr: "fixture resume command failed",
+      };
+    },
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+
   assert.equal(preflightCalls, 2);
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED"]);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor does not delete a foreign resumed root absent from the isolated stage inventory", async (t) => {
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "preflight" || ++preflightCalls !== 2) return result;
+      const events = parseEvents(result.stdout);
+      for (const event of events) event.sessionID = "ses_fixture_other_root";
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+  ]);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["cli.session-delete", "generation.command-subtask-v1"],
+  );
+  assert.equal(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === "ses_fixture_other_root"
+  )), false);
+  assert.deepEqual([...prepared.harness.sessions], ["ses_fixture_other_root"]);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor deletes a resumed root only after the isolated stage inventory binds it", async (t) => {
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result }) {
+      if (kind === "preflight" && ++preflightCalls === 2) {
+        const events = parseEvents(result.stdout);
+        for (const event of events) event.sessionID = "ses_fixture_other_root";
+        return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      }
+      if (kind !== "session-list" || preflightCalls !== 2) return result;
+      const sessions = JSON.parse(result.stdout);
+      sessions.push({
+        id: "ses_fixture_other_root",
+        title: "unexpected-resume-root",
+        updated: 3,
+        created: 2,
+        projectId: "fixture-project",
+        directory: options.cwd,
+      });
+      return outputResult(`${JSON.stringify(sessions)}\n`);
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+  ]);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["generation.command-subtask-v1"],
+  );
+  assert.ok(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === "ses_fixture_other_root"
+  )));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor never directly deletes an unverified child from a malformed resumed event", async (t) => {
+  let preflightCalls = 0;
+  const foreignChildSessionId = "ses_fixture_foreign_child";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "preflight" || ++preflightCalls !== 2) return result;
+      const events = parseEvents(result.stdout);
+      const task = events.find((event) => event.type === "tool_use");
+      task.part.state.input.command = "incompatible-command";
+      task.part.state.metadata.sessionId = foreignChildSessionId;
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+  ]);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["generation.command-subtask-v1"],
+  );
+  assert.equal(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === foreignChildSessionId
+  )), false);
+  assert.ok(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === "ses_fixture_preflight"
+  )));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor never deletes an observed child when cleanup session inventory fails", async (t) => {
+  let preflightCalls = 0;
+  const foreignChildSessionId = "ses_fixture_foreign_child";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind === "preflight" && ++preflightCalls === 2) {
+        const events = parseEvents(result.stdout);
+        const task = events.find((event) => event.type === "tool_use");
+        task.part.state.input.command = "incompatible-command";
+        task.part.state.metadata.sessionId = foreignChildSessionId;
+        return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      }
+      return kind === "session-list" && preflightCalls === 2
+        ? outputResult("not-json\n")
+        : result;
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+  ]);
+  assert.deepEqual(
+    prepared.runtime.diagnosis.compatibility.missingCapabilities.map(({ id }) => id),
+    ["cli.session-delete", "generation.command-subtask-v1"],
+  );
+  assert.equal(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === foreignChildSessionId
+  )), false);
+  assert.equal(prepared.harness.calls.some(({ kind, sessionId }) => (
+    kind === "delete" && sessionId === "ses_fixture_preflight"
+  )), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor rejects a resumed command that reuses the first child session", async (t) => {
+  let firstChildSessionId = null;
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "preflight") return result;
+      preflightCalls += 1;
+      const events = parseEvents(result.stdout);
+      const task = events.find((event) => event.type === "tool_use");
+      if (preflightCalls === 1) firstChildSessionId = task.part.state.metadata.sessionId;
+      else task.part.state.metadata.sessionId = firstChildSessionId;
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_CAPABILITY_UNSUPPORTED",
+  ]);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("doctor rejects model drift in the resumed command task carrier", async (t) => {
+  let preflightCalls = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "preflight" || ++preflightCalls !== 2) return result;
+      const events = parseEvents(result.stdout);
+      const task = events.find((event) => event.type === "tool_use");
+      task.part.state.metadata.model = { providerID: "opencode", modelID: "big-pickle" };
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    },
+  });
+
+  assert.equal(preflightCalls, 2);
+  assert.equal(prepared.runtime.diagnosis.ready, false);
+  assert.deepEqual(prepared.runtime.diagnosis.blockers, [
+    "GENERATION_OPENCODE_MODEL_DISCOVERY_FAILED",
+  ]);
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
@@ -1183,6 +1407,8 @@ test("target reconfiguration cannot mix target stages or clear a lease during ge
   ));
   assert.deepEqual(targetBoundCalls.map(({ kind }) => kind), [
     "generation",
+    "generation",
+    "generation",
     "playwright-json-validation",
   ]);
   assert.deepEqual(
@@ -1341,7 +1567,10 @@ test("reviewed preflight accepts additive metadata in the OpenCode export envelo
 test("generation accepts additive metadata in OpenCode role export envelopes", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
-      if (kind !== "export" || sessionId === "ses_fixture_preflight") return result;
+      if (
+        kind !== "export"
+        || ["ses_fixture_preflight", "ses_fixture_probe", "ses_fixture_probe_resume"].includes(sessionId)
+      ) return result;
       const exported = JSON.parse(result.stdout);
       exported.metadata = { upstream: "additive" };
       exported.messages[0].metadata = { upstream: "additive" };
@@ -1397,7 +1626,7 @@ test("doctor exposes a sanitized capability contract and binds its evidence into
     toolAvailable: true,
     toolStatus: "available",
     executablePath: prepared.cliPath,
-    contractId: "intranet-opencode-capability-contract.v1",
+    contractId: "intranet-opencode-capability-contract.v2",
     contractDigest: compatibility.contractDigest,
     verifiedCapabilities: [
       "cli.direct-spawn",
@@ -1409,7 +1638,7 @@ test("doctor exposes a sanitized capability contract and binds its evidence into
       "config.pure-isolation",
       "config.permission-agent-options",
       "events.generation-jsonl",
-      "generation.completion-v1",
+      "generation.command-subtask-v1",
       "transcript.export-envelope",
     ],
     deferredCapabilities: [
@@ -1500,15 +1729,13 @@ test("capability contract failures use one stable blocker and sanitized missing 
       },
     },
     {
-      name: "generation completion protocol is absent",
-      missing: "generation.completion-v1",
+      name: "command subtask routing protocol is absent",
+      missing: "generation.command-subtask-v1",
       mutate({ kind, result }) {
         if (kind !== "preflight") return result;
         const events = parseEvents(result.stdout);
-        const text = events.find((event) => event.type === "text");
-        const payload = JSON.parse(text.part.text);
-        delete payload.outputProtocol;
-        text.part.text = JSON.stringify(payload);
+        const task = events.find((event) => event.type === "tool_use");
+        delete task.part.state.input.command;
         return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
       },
     },
@@ -1605,7 +1832,9 @@ test("doctor proves exact config, model, MCP, auth and tool identities in an iso
   assert.deepEqual(await readdir(stagingRoot), []);
 
   const invocations = harness.calls.map(({ options }) => options.args);
-  const preflightCall = harness.calls.find(({ kind }) => kind === "preflight");
+  const preflightCalls = harness.calls.filter(({ kind }) => kind === "preflight");
+  const [preflightCall, resumedPreflightCall] = preflightCalls;
+  assert.equal(preflightCalls.length, 2);
   assert.deepEqual(invocations, [
     ["--version"],
     [prepared.playwrightCliPath, "--version"],
@@ -1615,15 +1844,28 @@ test("doctor proves exact config, model, MCP, auth and tool identities in an iso
     ["--pure", "mcp", "list"],
     [
       "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json",
-      "--model", "fixture-provider/fixture-model", "--title", preflightCall.options.args[9],
+      "--model", "fixture-provider/fixture-model", "--command", "intranet-opencode-capability-probe",
+      "--title", preflightCall.options.args[11],
       "--dir", preflightCall.options.cwd,
     ],
+    [
+      "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json",
+      "--model", "fixture-provider/fixture-model", "--command", "intranet-opencode-capability-probe",
+      "--session", "ses_fixture_preflight",
+      "--dir", resumedPreflightCall.options.cwd,
+    ],
     ["--pure", "export", "ses_fixture_preflight"],
+    ["--pure", "export", "ses_fixture_probe"],
+    ["--pure", "export", "ses_fixture_probe_resume"],
     ["--pure", "session", "list", "--format", "json"],
+    ["--pure", "session", "delete", "ses_fixture_probe_resume"],
+    ["--pure", "session", "delete", "ses_fixture_probe"],
     ["--pure", "session", "delete", "ses_fixture_preflight"],
   ]);
   assert.equal(preflightCall.options.args.includes(preflightCall.options.stdin), false);
-  assert.match(preflightCall.options.stdin, /intranet-opencode-auth-preflight\.v1/);
+  assert.match(preflightCall.options.stdin, /FRESH_CAPABILITY_NONCE:/);
+  assert.match(resumedPreflightCall.options.stdin, /FRESH_CAPABILITY_NONCE:/);
+  assert.notEqual(preflightCall.options.stdin, resumedPreflightCall.options.stdin);
   assert.equal(preflightCall.options.maxStdinBytes, 16 * 1024);
   const receiptText = JSON.stringify(runtime.diagnosis.doctorReceipt);
   assert.doesNotMatch(receiptText, /fixture\.internal|TOP-SECRET|OPENCODE_CONFIG|[A-Z]:\\/i);
@@ -1981,11 +2223,19 @@ test("reviewed intranet profile binds explicit model and browser transport witho
     }),
     (error) => error?.code === "RUN_EXECUTION_PROFILE_DRIFT",
   );
-  assert.doesNotMatch(JSON.stringify(prepared.runtime), /fixture\.internal|8080|8443|9090/);
-  assert.doesNotMatch(
-    JSON.stringify(receipt),
-    /fixture\.internal|127\.0\.0\.1|8080|8443|9090|enterprise-ca\.pem|model-gateway/i,
-  );
+  const runtimeJson = JSON.stringify(prepared.runtime);
+  const receiptJson = JSON.stringify(receipt);
+  for (const rawValue of [
+    "https://fixture.internal",
+    "http://model-proxy.fixture.internal:8080",
+    "https://model-proxy.fixture.internal:8443",
+    "http://browser-proxy.fixture.internal:9090",
+    "https://model-gateway.fixture.internal/v1",
+    path.join(prepared.temporaryRoot, "enterprise-ca.pem"),
+  ]) {
+    assert.equal(runtimeJson.includes(rawValue), false, `runtime leaked ${rawValue}`);
+    assert.equal(receiptJson.includes(rawValue), false, `receipt leaked ${rawValue}`);
+  }
   prepared.harness.reset();
   await prepared.runtime.scriptDevelopment.develop(
     fixtureGenerationRequest(prepared.profile.generationProfile),
@@ -2168,34 +2418,41 @@ test("OpenCode generation accepts multiple balanced JSON steps around the offici
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("the parent returns path-only completion while runtime builds output from staged files", async (t) => {
-  let parentCompletion = null;
+test("parent summary text is non-authoritative while runtime builds output from governed staged files", async (t) => {
+  const observedSummaries = [];
   const prepared = await prepareRuntime(t, {
     profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
-    mutate({ kind, result }) {
+    mutate({ generationRole, kind, result }) {
       if (kind !== "generation") return result;
       const events = parseEvents(result.stdout);
-      parentCompletion = JSON.parse(events.find(({ type }) => type === "text").part.text);
-      return result;
+      const text = events.find(({ type }) => type === "text");
+      text.part.text = {
+        planner: "Planner finished in ordinary prose.",
+        generator: "```text\nGenerator finished with markdown.\n```",
+        healer: JSON.stringify({
+          schemaVersion: "untrusted-parent-summary.v1",
+          planFile: "plans/UNREVIEWED.plan.md",
+          specFile: "tests/generated/UNREVIEWED.spec.ts",
+          note: "additive metadata is not a file binding",
+        }),
+      }[generationRole];
+      text.part.upstreamAdditiveMetadata = { shape: "provider-independent" };
+      observedSummaries.push(text.part.text);
+      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
     },
   });
   prepared.harness.reset();
   const output = await prepared.runtime.scriptDevelopment.develop(
     fixtureGenerationRequest(prepared.profile.generationProfile),
   );
-  assert.deepEqual(parentCompletion, {
-    schemaVersion: "intranet-opencode-generation-completion.v1",
-    status: "completed",
-    planFile: "plans/AUT-000001.plan.md",
-    specFile: "tests/generated/AUT-000001.spec.ts",
-  });
+  assert.equal(observedSummaries.length, 3);
+  assert.match(observedSummaries[0], /ordinary prose/);
+  assert.match(observedSummaries[1], /```text/);
+  assert.match(observedSummaries[2], /UNREVIEWED/);
   assert.equal(output.plan.content, officialFixturePlanContent());
   assert.match(output.spec.content, /loadTestRecords\("DATA-000001"\)/);
   assert.equal(output.files[0].content, output.spec.content);
-  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
-  assert.match(runCall.options.stdin, /intranet-opencode-generation-completion\.v1/);
-  assert.match(runCall.options.stdin, /do not include file contents/i);
-  assert.doesNotMatch(JSON.stringify(parentCompletion), /Frozen plan|loadTestRecords|content/);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
 test("real Playwright 1.61 --list resolves the isolated seed, generated spec, loader, and dataset", async (t) => {
@@ -2726,46 +2983,61 @@ test("post-Healer validation rejects a staged-spec swap around the official JSON
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("the orchestrator delegates exact governed Planner, Generator, and Healer task prompts", async (t) => {
-  let observedTasks = [];
+test("the host serially dispatches the official Playwright roles through OpenCode subtask commands", async (t) => {
+  const observedStageState = [];
   const prepared = await prepareRuntime(t, {
     profile: ({ temporaryRoot }) => createFixtureProfileConfigurationV2({ temporaryRoot }),
-    mutate({ kind, result }) {
-      if (kind === "generation") {
-        observedTasks = parseEvents(result.stdout)
-          .filter(({ type }) => type === "tool_use")
-          .map(({ part }) => structuredClone(part.state.input));
-      }
-      return result;
+    async beforeInvoke({ generationRole, kind, options }) {
+      if (kind !== "generation") return;
+      const exists = async (logicalPath) => readFile(
+        path.join(options.cwd, ...logicalPath.split("/")),
+        "utf8",
+      ).then(() => true, () => false);
+      observedStageState.push({
+        role: generationRole,
+        planExists: await exists("plans/AUT-000001.plan.md"),
+        specExists: await exists("tests/generated/AUT-000001.spec.ts"),
+      });
     },
   });
   prepared.harness.reset();
   await prepared.runtime.scriptDevelopment.develop(
     fixtureGenerationRequest(prepared.profile.generationProfile),
   );
-  const runCall = prepared.harness.calls.find(({ kind }) => kind === "generation");
-  const contract = parsePrefixedFixtureJson(runCall.options.stdin, "COMMAND_CONTRACT_JSON:");
+  const runCalls = prepared.harness.calls.filter(({ kind }) => kind === "generation");
   assert.deepEqual(
-    contract.roleTasks.map(({ role }) => role),
-    ["playwright-test-planner", "playwright-test-generator", "playwright-test-healer"],
+    runCalls.map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
   );
   assert.deepEqual(
-    observedTasks,
-    contract.roleTasks.map(({ description, prompt, role }) => ({
-      description,
-      prompt,
-      subagent_type: role,
-    })),
+    runCalls.map(({ options }) => options.args[options.args.indexOf("--command") + 1]),
+    [
+      "intranet-playwright-plan",
+      "intranet-playwright-generate",
+      "intranet-playwright-heal",
+    ],
   );
-  assert.match(contract.roleTasks[0].prompt, /tests\/seed\.spec\.ts/);
-  assert.match(contract.roleTasks[0].prompt, /exactly one governed scenario/i);
-  assert.match(contract.roleTasks[1].prompt, /tests\/generated\/AUT-000001\.spec\.ts/);
-  assert.match(contract.roleTasks[1].prompt, /read.*plans\/AUT-000001\.plan\.md.*complete exact plan file contents/i);
-  assert.doesNotMatch(contract.roleTasks[1].prompt, /plan \"plans\/AUT-000001\.plan\.md\"/);
-  assert.match(contract.roleTasks[1].prompt, /loadTestRecords.*DATA-000001/);
-  assert.match(contract.roleTasks[1].prompt, /\.\.\/\.\.\/src\/data\/testData/);
-  assert.match(contract.roleTasks[2].prompt, /projects.*chromium/i);
-  assert.match(contract.roleTasks[2].prompt, /run.*debug.*run/i);
+  assert.equal(runCalls[0].options.args.includes("--session"), false);
+  assert.equal(runCalls[0].options.args.includes("--title"), true);
+  for (const call of runCalls.slice(1)) {
+    assert.equal(
+      call.options.args[call.options.args.indexOf("--session") + 1],
+      "ses_fixture_parent",
+    );
+    assert.equal(call.options.args.includes("--title"), false);
+  }
+  assert.deepEqual(observedStageState, [
+    { role: "planner", planExists: false, specExists: false },
+    { role: "generator", planExists: true, specExists: false },
+    { role: "healer", planExists: true, specExists: true },
+  ]);
+  assert.match(runCalls[0].options.stdin, /tests\/seed\.spec\.ts/);
+  assert.match(runCalls[1].options.stdin, /plans\/AUT-000001\.plan\.md/);
+  assert.match(runCalls[2].options.stdin, /tests\/generated\/AUT-000001\.spec\.ts/);
+  for (const call of runCalls) {
+    assert.doesNotMatch(call.options.stdin, /generation-completion|finalResponse/i);
+    assert.equal(call.options.args.some((value) => value.includes("AUT-000001")), false);
+  }
 });
 
 test("doctor receipt is deterministic inside a fixed TTL and blocks coherently at expiry", async (t) => {
@@ -2942,7 +3214,11 @@ test("generation sends business input only over bounded stdin and returns the ex
     "--pure", "run", "--agent", "intranet-script-core-orchestrator", "--format", "json", "--model",
     "fixture-provider/fixture-model",
   ]);
-  assert.equal(runCall.options.args.length, 12);
+  assert.equal(runCall.options.args.length, 14);
+  assert.equal(
+    runCall.options.args[runCall.options.args.indexOf("--command") + 1],
+    "intranet-playwright-plan",
+  );
   assert.equal(runCall.options.args.some((value) => value.includes("Neutral behavior")), false);
   assert.match(runCall.options.stdin, /Neutral behavior/);
   assert.equal(runCall.options.maxStdinBytes, 768 * 1024);
@@ -3008,9 +3284,9 @@ test("product-owned JSON validation is authoritative when the Healer last-run is
   ]) {
     await t.test(fixture.name, async (subtest) => {
       const prepared = await prepareRuntime(subtest, {
-        async mutate({ kind, options, result }) {
+        async mutate({ generationRole, kind, options, result }) {
           const lastRunPath = path.join(options.cwd, "test-results", ".last-run.json");
-          if (kind === "generation") {
+          if (kind === "generation" && generationRole === "healer") {
             if (fixture.value === null) await rm(lastRunPath);
             else await writeFile(lastRunPath, `${JSON.stringify(fixture.value)}\n`, "utf8");
           }
@@ -3057,8 +3333,8 @@ test("Planner accepts an official plan with more than one hundred steps", async 
   }));
   const planContent = officialFixturePlanContent(planInput);
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "planner") {
         await writeFile(path.join(options.cwd, "plans", "AUT-000001.plan.md"), planContent, "utf8");
         return result;
       }
@@ -3143,8 +3419,8 @@ test("Healer debug cycles alternate run and debug, confine edits, and end in tes
   const before = 'test("frozen neutral behavior " + rec.name';
   const after = 'test("healed neutral behavior " + rec.name';
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
         const stagedSpecPath = path.join(options.cwd, specPath);
         const source = await readFile(stagedSpecPath, "utf8");
         await writeFile(stagedSpecPath, source.replace(before, after), "utf8");
@@ -3182,8 +3458,8 @@ test("a proven Healer fixme receives a separate non-executing official JSON rece
   const before = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
   const after = `    test["fixme"]();\n${before}`;
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
         const stagedSpecPath = path.join(options.cwd, specPath);
         await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
         return result;
@@ -3234,8 +3510,8 @@ test("non-executing JSON validation requires every record to be an exact fixme s
   const after = `    test.fixme();\n${before}`;
   let activeReportMutation = (result) => result;
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
         const stagedSpecPath = path.join(options.cwd, specPath);
         await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
         return result;
@@ -3314,8 +3590,8 @@ test("a computed fixme already present at the Generator checkpoint fails the rol
     '    test["fixme"]();\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
   );
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
         const stagedSpecPath = path.join(options.cwd, specPath);
         await writeFile(stagedSpecPath, addComputedFixme(await readFile(stagedSpecPath, "utf8")), "utf8");
         return result;
@@ -3402,8 +3678,8 @@ test("Healer may debug multiple failures before editing and rerunning", async (t
   const before = 'test("frozen neutral behavior " + rec.name';
   const after = 'test("healed neutral behavior " + rec.name';
   const prepared = await prepareRuntime(t, {
-    async mutate({ kind, options, result, sessionId }) {
-      if (kind === "generation") {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
         const stagedSpecPath = path.join(options.cwd, specPath);
         await writeFile(stagedSpecPath, (await readFile(stagedSpecPath, "utf8")).replace(before, after), "utf8");
         return result;
@@ -3743,16 +4019,17 @@ test("doctor fails closed on effective-config, model, MCP and auth preflight dri
       },
     },
     {
-      name: "nonce mismatch",
+      name: "probe child omits the fresh nonce",
       blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
-      mutate({ kind, result }) {
-        if (kind !== "preflight") return result;
-        const events = parseEvents(result.stdout);
-        const text = events.find((event) => event.type === "text");
-        const payload = JSON.parse(text.part.text);
-        payload.nonce = "WRONG";
-        text.part.text = JSON.stringify(payload);
-        return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+      mutate({ kind, result, sessionId }) {
+        if (kind !== "export" || sessionId !== "ses_fixture_probe") return result;
+        const exported = JSON.parse(result.stdout);
+        for (const message of exported.messages) {
+          for (const part of message.parts) {
+            if (part.type === "text") part.text = "Probe ran, but the challenge is absent.";
+          }
+        }
+        return outputResult(`${JSON.stringify(exported)}\n`);
       },
     },
     {
@@ -4167,16 +4444,12 @@ test("corrupt or missing manifest, shipped assets and profile inputs produce sta
   assert.deepEqual(corruptProfile.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
 });
 
-test("parent completion path mismatch fails closed and removes every session and stage", async (t) => {
+test("missing governed Planner output fails before later roles and removes every session and stage", async (t) => {
   const prepared = await prepareRuntime(t, {
-    mutate({ kind, result }) {
-      if (kind !== "generation") return result;
-      const events = parseEvents(result.stdout);
-      const text = events.find((event) => event.type === "text");
-      const completion = JSON.parse(text.part.text);
-      completion.planFile = "plans/UNREVIEWED.plan.md";
-      text.part.text = JSON.stringify(completion);
-      return outputResult(`${events.map(JSON.stringify).join("\n")}\n`);
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      await rm(path.join(options.cwd, "plans", "AUT-000001.plan.md"));
+      return result;
     },
   });
   prepared.harness.reset();
@@ -4184,7 +4457,13 @@ test("parent completion path mismatch fails closed and removes every session and
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_OPENCODE_OUTPUT_BINDING_INVALID",
+    (error) => error?.code === "GENERATION_OPENCODE_STAGED_OUTPUT_INVALID",
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
   );
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
@@ -4305,7 +4584,10 @@ for (const failure of [
     name: "export",
     expectedCode: "GENERATION_OPENCODE_EXPORT_FAILED",
     mutate({ kind, result, sessionId }) {
-      if (kind !== "export" || sessionId === "ses_fixture_preflight") return result;
+      if (
+        kind !== "export"
+        || ["ses_fixture_preflight", "ses_fixture_probe", "ses_fixture_probe_resume"].includes(sessionId)
+      ) return result;
       const error = new Error("fixture export failed");
       error.code = "PROCESS_EXIT_NONZERO";
       throw error;
@@ -4342,7 +4624,7 @@ test("request abort signal propagates to the parent and child export subprocesse
   const prepared = await prepareRuntime(t, {
     mutate({ kind, options, result, sessionId }) {
       if (kind !== "export") return result;
-      if (sessionId === "ses_fixture_preflight") return result;
+      if (["ses_fixture_preflight", "ses_fixture_probe", "ses_fixture_probe_resume"].includes(sessionId)) return result;
       assert.equal(options.signal, controller.signal);
       if (sessionId !== "ses_fixture_generator") return result;
       const error = new Error("fixture export cancellation");
@@ -4394,7 +4676,11 @@ for (const discoveryFailure of [
       ),
       (error) => error?.code === "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
     );
-    assert.equal(prepared.harness.sessions.size, 0);
+    assert.deepEqual(
+      prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
+      ["ses_fixture_healer", "ses_fixture_generator", "ses_fixture_planner"],
+    );
+    assert.deepEqual([...prepared.harness.sessions], ["ses_fixture_parent"]);
     assert.deepEqual(await readdir(prepared.stagingRoot), []);
   });
 }
@@ -4414,7 +4700,11 @@ test("failure to confirm a session deletion overrides success and fails closed",
     ),
     (error) => error?.code === "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
   );
-  assert.equal(prepared.harness.sessions.has("ses_fixture_generator"), true);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
+    ["ses_fixture_healer", "ses_fixture_generator", "ses_fixture_planner", "ses_fixture_parent"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
@@ -4478,7 +4768,7 @@ test("cancellation before first stdout recovers the exact titled stage session a
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("session discovery ignores title-only and directory-only collisions", async (t) => {
+test("session discovery ignores roots outside the stage and deletes every root bound to the stage", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, options }) {
       if (kind !== "session-list") return result;
@@ -4500,7 +4790,7 @@ test("session discovery ignores title-only and directory-only collisions", async
     .filter(({ kind }) => kind === "delete")
     .map(({ sessionId }) => sessionId);
   assert.equal(deleted.includes("ses_fixture_wrong_directory"), false);
-  assert.equal(deleted.includes("ses_fixture_wrong_title"), false);
+  assert.equal(deleted.includes("ses_fixture_wrong_title"), true);
   assert.equal(deleted.includes("ses_fixture_parent"), true);
 });
 
@@ -4961,11 +5251,13 @@ async function createWindowsNpmOpenCodeFixture(temporaryRoot, {
 function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPath, mutate }) {
   const calls = [];
   const sessions = new Set();
+  const sessionParents = new Map();
   const rootSessions = new Map();
   let generationContract = null;
   let generationRequest = null;
   const runProcess = async (options) => {
     const kind = invocationKind(options, playwrightCliPath);
+    const generationRole = kind === "generation" ? generationRoleForInvocation(options) : null;
     const sessionId = kind === "delete"
       ? options.args[3]
       : kind === "export"
@@ -4978,28 +5270,39 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
         args: [...options.args],
         env: { ...options.env },
       },
+      generationRole,
       sessionId,
     };
     calls.push(call);
     if (kind === "preflight" || kind === "generation") {
       const titleIndex = options.args.indexOf("--title");
       const id = kind === "preflight" ? "ses_fixture_preflight" : "ses_fixture_parent";
-      rootSessions.set(id, {
-        id,
-        title: titleIndex === -1 ? "" : options.args[titleIndex + 1],
-        updated: 2,
-        created: 1,
-        projectId: "fixture-project",
-        directory: options.cwd,
-      });
+      if (!rootSessions.has(id) || titleIndex !== -1) {
+        rootSessions.set(id, {
+          id,
+          title: titleIndex === -1 ? "" : options.args[titleIndex + 1],
+          updated: 2,
+          created: 1,
+          projectId: "fixture-project",
+          directory: options.cwd,
+        });
+      }
       sessions.add(id);
       if (kind === "generation") {
-        generationContract = parsePrefixedFixtureJson(options.stdin, "COMMAND_CONTRACT_JSON:");
-        generationRequest = parsePrefixedFixtureJson(options.stdin, "FROZEN_GENERATION_REQUEST_JSON:");
+        if (generationRole) {
+          generationContract = mergeFixtureGenerationContract({
+            current: generationContract,
+            prompt: options.stdin,
+          });
+          generationRequest ||= fixtureRequestFromRolePrompt(options.stdin);
+        } else {
+          generationContract = parsePrefixedFixtureJson(options.stdin, "COMMAND_CONTRACT_JSON:");
+          generationRequest = parsePrefixedFixtureJson(options.stdin, "FROZEN_GENERATION_REQUEST_JSON:");
+        }
       }
     }
     if (typeof beforeInvoke === "function") {
-      await beforeInvoke({ kind, options, sessionId });
+      await beforeInvoke({ generationRole, kind, options, sessionId });
     }
     let result;
     if (kind === "node-version") {
@@ -5037,10 +5340,13 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
       });
     }
     if (kind === "preflight" || kind === "generation") {
-      collectSessions(result.stdout, sessions);
+      collectSessions(result.stdout, sessions, sessionParents);
     }
     if (typeof mutate === "function") {
-      result = await mutate({ kind, options, result, sessionId }) || result;
+      result = await mutate({ generationRole, kind, options, result, sessionId }) || result;
+    }
+    if (kind === "preflight" || kind === "generation") {
+      collectSessions(result.stdout, sessions, sessionParents);
     }
     if (kind === "playwright-json-validation" && options.env.PLAYWRIGHT_JSON_OUTPUT_FILE) {
       await mkdir(path.dirname(options.env.PLAYWRIGHT_JSON_OUTPUT_FILE), { recursive: true });
@@ -5054,7 +5360,15 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
       kind === "delete"
       && new RegExp(`Session ${escapeRegExp(sessionId)} deleted`, "i").test(result.stdout)
     ) {
-      sessions.delete(sessionId);
+      const removeSessionTree = (parentId) => {
+        for (const [childId, recordedParentId] of [...sessionParents.entries()]) {
+          if (recordedParentId !== parentId) continue;
+          removeSessionTree(childId);
+          sessionParents.delete(childId);
+        }
+        sessions.delete(parentId);
+      };
+      removeSessionTree(sessionId);
       rootSessions.delete(sessionId);
     }
     return result;
@@ -5066,6 +5380,7 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
     reset() {
       calls.length = 0;
       sessions.clear();
+      sessionParents.clear();
       rootSessions.clear();
       generationContract = null;
       generationRequest = null;
@@ -5087,6 +5402,38 @@ function parsePrefixedFixtureJson(stdin, prefix) {
   const line = String(stdin || "").split(/\r?\n/).find((value) => value.startsWith(prefix));
   if (!line) throw new Error(`missing ${prefix}`);
   return JSON.parse(line.slice(prefix.length));
+}
+
+function generationRoleForInvocation(options) {
+  const commandIndex = options.args.indexOf("--command");
+  const command = commandIndex === -1 ? "" : options.args[commandIndex + 1];
+  return {
+    "intranet-playwright-plan": "planner",
+    "intranet-playwright-generate": "generator",
+    "intranet-playwright-heal": "healer",
+  }[command] || null;
+}
+
+function mergeFixtureGenerationContract({ current, prompt }) {
+  const source = String(prompt || "");
+  const match = (pattern) => source.match(pattern)?.[1];
+  return {
+    ...(current || {}),
+    ...(match(/\bseedFile \"([^\"]+)\"/) ? { seedFile: match(/\bseedFile \"([^\"]+)\"/) } : {}),
+    ...(match(/\"(plans\/[^\"]+\.plan\.md)\"/) ? { planFile: match(/\"(plans\/[^\"]+\.plan\.md)\"/) } : {}),
+    ...(match(/\"(tests\/generated\/[^\"]+\.spec\.ts)\"/) ? { specFile: match(/\"(tests\/generated\/[^\"]+\.spec\.ts)\"/) } : {}),
+  };
+}
+
+function fixtureRequestFromRolePrompt(prompt) {
+  const marker = "GOVERNED_INPUT_JSON:";
+  const index = String(prompt || "").lastIndexOf(marker);
+  if (index === -1) return null;
+  try {
+    return { frozenInput: JSON.parse(String(prompt).slice(index + marker.length).trim()) };
+  } catch {
+    return null;
+  }
 }
 
 function executeFakeCli(options) {
@@ -5173,7 +5520,8 @@ function invocationKind(options, playwrightCliPath) {
   if (args[0] === "--pure" && args[1] === "session" && args[2] === "list") return "session-list";
   if (args[0] === "--pure" && args[1] === "session" && args[2] === "delete") return "delete";
   if (args[0] === "--pure" && args[1] === "run") {
-    return String(options.stdin || "").includes("intranet-opencode-auth-preflight.v1")
+    const commandIndex = args.indexOf("--command");
+    return args[commandIndex + 1] === "intranet-opencode-capability-probe"
       ? "preflight"
       : "generation";
   }
@@ -5189,11 +5537,15 @@ function isStrictlyInside(rootPath, candidatePath) {
     && !path.isAbsolute(relative);
 }
 
-function collectSessions(stdout, sessions) {
+function collectSessions(stdout, sessions, sessionParents) {
   for (const event of parseEvents(stdout)) {
     if (/^ses_/.test(String(event.sessionID || ""))) sessions.add(event.sessionID);
     const child = event.part?.state?.metadata?.sessionId;
-    if (/^ses_/.test(String(child || ""))) sessions.add(child);
+    const parent = event.part?.state?.metadata?.parentSessionId;
+    if (/^ses_/.test(String(child || ""))) {
+      sessions.add(child);
+      if (/^ses_/.test(String(parent || ""))) sessionParents.set(child, parent);
+    }
   }
 }
 

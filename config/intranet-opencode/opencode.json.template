@@ -18,7 +18,33 @@
   },
   "tools": {
     "*": false,
-    "task": true
+    "task": false
+  },
+  "command": {
+    "intranet-opencode-capability-probe": {
+      "description": "Verify the selected OpenCode model can execute a governed subtask",
+      "template": "$ARGUMENTS",
+      "agent": "intranet-opencode-capability-probe",
+      "subtask": true
+    },
+    "intranet-playwright-plan": {
+      "description": "Plan one governed Playwright scenario",
+      "template": "$ARGUMENTS",
+      "agent": "playwright-test-planner",
+      "subtask": true
+    },
+    "intranet-playwright-generate": {
+      "description": "Generate one governed Playwright spec",
+      "template": "$ARGUMENTS",
+      "agent": "playwright-test-generator",
+      "subtask": true
+    },
+    "intranet-playwright-heal": {
+      "description": "Validate and heal the governed Playwright spec",
+      "template": "$ARGUMENTS",
+      "agent": "playwright-test-healer",
+      "subtask": true
+    }
   },
   "agent": {
     "intranet-script-core-orchestrator": {
@@ -26,7 +52,7 @@
       "mode": "primary",
       "tools": {
         "*": false,
-        "task": true
+        "task": false
       },
       "permission": {
         "*": "deny",
@@ -43,7 +69,17 @@
         "lsp": "deny",
         "skill": "deny",
         "question": "deny",
-        "task": "allow"
+        "task": "deny"
+      }
+    },
+    "intranet-opencode-capability-probe": {
+      "description": "Return the requested capability challenge without using tools.",
+      "mode": "subagent",
+      "tools": {
+        "*": false
+      },
+      "permission": {
+        "*": "deny"
       }
     },
     "playwright-test-planner": {

@@ -30,6 +30,11 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 重新运行一次生成的 spec，并用 Playwright 官方 JSON reporter 收集最终验证结果；只有这次
 新鲜验证通过才会交付脚本；MCP 阶段是否产生 `.last-run` 都不替代最终结果。
 
+宿主通过 OpenCode 官方的 command/subtask 契约串行调用 Planner、Generator 和 Healer，
+三个角色复用同一个 root session。root summary 只供交互展示，不作为产品输出；隔离 stage、
+child session export 和最终的 Playwright 官方 JSON reporter 才是权威证据。产品不会改写
+Playwright 官方 prompts、tools 或 MCP 配置。
+
 测试数据可使用页面中的友好字段表单，也可切换到“高级 JSON”。高级模式接受完整的
 `{"records":[...]}`，也兼容把一个普通 JSON 对象作为默认记录；每条已启用记录生成一个测试。
 
@@ -46,7 +51,10 @@ CLI、provider 和模型支持所选 variant 时才设置。
 
 产品把上述选择作为明确参数透传，不内置 provider、模型或 variant，也不从当前机器的
 全局配置猜测选择。产品不使用 `opencode --version` 准入，也不笼统声称兼容每个旧版本；
-它验证实际生成需要的命令、参数和 JSON 输出能力，能力缺失时可建议用户升级 OpenCode。
+doctor 会真实探测生成所依赖的 command/subtask 路由以及命令、参数和 JSON 输出能力，能力
+缺失时可建议用户升级 OpenCode。产品生成的 command 和 agent 都不绑定 provider、模型或
+某个 OpenCode 版本；Luna、DeepSeek 等不同组合走同一条能力导向路径，最终是否可用仍取决于
+该用户的 OpenCode、provider 和模型是否满足实际能力要求，产品不承诺所有组合。
 isolated stage 保留 OpenCode 自己读取认证存储所需的宿主目录，但产品和自动化操作者绝不
 读取、复制、持久化、记录或打印 `auth.json` 或其他认证文件，也不会修改用户的 OpenCode
 配置。

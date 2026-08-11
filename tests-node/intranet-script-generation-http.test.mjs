@@ -5474,8 +5474,8 @@ function fixtureCombination() {
   return {
     openCodeVersion: "0.0.0-fixture",
     openCodeVersionPolicy: "diagnostic-provenance-only",
-    openCodeCapabilityContractId: "intranet-opencode-capability-contract.v1",
-    openCodeCapabilityContractDigest: "99fea62ab91ef81e8618255c831aa782d3752f851fbec527043c63c4f3771e6a",
+    openCodeCapabilityContractId: "intranet-opencode-capability-contract.v2",
+    openCodeCapabilityContractDigest: "b156677852d4388219b4aed09e1b6a0583e97a568a15007f842f34056ad8b487",
     nodeVersion: process.versions.node,
     playwrightVersion: "1.61.0",
     provider: "fixture-provider",

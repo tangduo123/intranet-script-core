@@ -1,3 +1,69 @@
+# intranet-script-core 0.1.0-rc.26
+
+`0.1.0-rc.26` is the fix-forward successor to the immutable published rc.25
+prerelease. It repairs the OpenCode orchestration boundary without replacing
+or modifying Playwright's agent architecture.
+
+What changed in rc.26:
+
+- The rc.25 failure was traced to product-private protocol constraints: the
+  parent model had to reproduce host-generated task `prompt` and `description`
+  bytes exactly and return an exact four-field completion object. The failure
+  was not caused by Playwright, OpenCode, Luna, DeepSeek, or any other specific
+  model.
+- The host now uses OpenCode's command/subtask contract to dispatch the official
+  Playwright Planner, Generator, and Healer serially. All three roles reuse the
+  same root session, while their command and agent definitions leave the
+  provider and model unset so the user's explicit selection is inherited.
+- Parent summary prose is non-authoritative. The governed isolated stage, the
+  verified child-session exports and tool lifecycle, and the fresh Playwright
+  official JSON reporter result are the authoritative product evidence.
+- Doctor now exercises the real command/subtask routing capability instead of
+  accepting a model-generated exact-JSON echo as proof of generation support.
+- Admission remains capability-based rather than version-based. There is no
+  Luna-only, DeepSeek-only, local-path, local-environment, or OpenCode-version
+  branch; unsupported combinations fail closed at the observed capability
+  boundary rather than through a model name allowlist.
+- The reviewed Playwright Planner, Generator, and Healer prompts, tools, and MCP
+  configuration remain unchanged. Rc.26 uses those official assets and does not
+  recreate Playwright behavior inside the product.
+
+Rc.25 remains immutable at commit
+`04912110a77752bdcaf5a72e0f8da641e1a7481a`, tree
+`6fda1e4c018ea9c0e06fce558043e31561569a05`, sole parent
+`3ced4b16e6bd4c160b15491679ae0c934612b8b8`, and annotated tag object
+`edced85a7ad467bb7d514e5a39f021da2fd6f489`. GitHub Release `368040650`
+was created at `2026-08-10T13:44:39Z`, published at
+`2026-08-10T18:23:50Z`, targets `main`, has a 52,963-byte body with SHA-256
+`ddd8f349555e69b47e6517ead2198d1a6b5cb6172a23e856287f0ceb127c32ff`,
+and is bound to release digest
+`ea1eaea395d9ed52f077acb0516c3687751df3bc975d0de89caed36321f47ea1`.
+Its frozen assets are build receipt `508954195` (1,151 bytes, SHA-256
+`e2e2e40cbbba579cca6a48eddc5ac26379bd1d199a39d335511712bf0b7480ba`),
+ZIP `509065521` (397,048,785 bytes, SHA-256
+`cb9786e47394206d0ae2ee4e15c3b384e836a4eaae9f9dab6fd48cf6e99f6dcf`),
+and checksum `508954207` (103 bytes, SHA-256
+`90b6e7a9834f8c4965b2858835acbff3fd80aa55fbb5157563cc28c0c106a3ef`).
+Rc.26 is the single direct child of that frozen rc.25 commit.
+
+The anonymous post-publication path remains bounded at 55 GitHub Core API
+requests normally, 56 for one verified range resume, and 60 in the strict
+retry worst case. Rc.15 and rc.16 small assets are now metadata-only; rc.25's
+receipt and checksum are downloaded and byte-checked, while its 397 MB ZIP is
+verified from immutable GitHub metadata.
+
+Download exactly these three custom assets from this prerelease after it is
+published:
+
+- `intranet-script-core-0.1.0-rc.26.zip`
+- `intranet-script-core-0.1.0-rc.26.zip.sha256`
+- `intranet-script-core-0.1.0-rc.26.build-receipt.json`
+
+Repository validation uses controlled fixtures and does not call a real model
+or an external SUT. It is not a cross-machine validation claim and does not
+promise that every provider, model, or OpenCode build satisfies the required
+capabilities.
+
 # intranet-script-core 0.1.0-rc.25
 
 `0.1.0-rc.25` is the fix-forward successor to the immutable unpublished failed

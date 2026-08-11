@@ -1277,7 +1277,10 @@ function createOfflineRuntimeProcessHarness({ fakeCliPath, playwrightCliPath }) 
   let generationRequest = null;
   const runProcess = async (options) => {
     const kind = offlineInvocationKind(options, playwrightCliPath);
-    calls.push({ kind, options });
+    const generationRole = kind === "generation"
+      ? offlineGenerationRoleForInvocation(options)
+      : null;
+    calls.push({ generationRole, kind, options });
     const sessionId = kind === "delete"
       ? options.args[3]
       : kind === "export"
@@ -1286,17 +1289,22 @@ function createOfflineRuntimeProcessHarness({ fakeCliPath, playwrightCliPath }) 
     if (kind === "preflight" || kind === "generation") {
       const titleIndex = options.args.indexOf("--title");
       const id = kind === "preflight" ? "ses_fixture_preflight" : "ses_fixture_parent";
-      rootSessions.set(id, {
-        id,
-        title: titleIndex === -1 ? "" : options.args[titleIndex + 1],
-        updated: 2,
-        created: 1,
-        projectId: "fixture-project",
-        directory: options.cwd,
-      });
+      if (!rootSessions.has(id) || titleIndex !== -1) {
+        rootSessions.set(id, {
+          id,
+          title: titleIndex === -1 ? "" : options.args[titleIndex + 1],
+          updated: 2,
+          created: 1,
+          projectId: "fixture-project",
+          directory: options.cwd,
+        });
+      }
       if (kind === "generation") {
-        generationContract = parseOfflinePrefixedJson(options.stdin, "COMMAND_CONTRACT_JSON:");
-        generationRequest = parseOfflinePrefixedJson(options.stdin, "FROZEN_GENERATION_REQUEST_JSON:");
+        generationContract = mergeOfflineGenerationContract({
+          current: generationContract,
+          prompt: options.stdin,
+        });
+        generationRequest ||= offlineRequestFromRolePrompt(options.stdin);
       }
     }
     let result;
@@ -1386,11 +1394,44 @@ function offlineInvocationKind(options, playwrightCliPath) {
   if (args[0] === "--pure" && args[1] === "session" && args[2] === "list") return "session-list";
   if (args[0] === "--pure" && args[1] === "session" && args[2] === "delete") return "delete";
   if (args[0] === "--pure" && args[1] === "run") {
-    return String(options.stdin || "").includes("intranet-opencode-auth-preflight.v1")
+    const commandIndex = args.indexOf("--command");
+    return args[commandIndex + 1] === "intranet-opencode-capability-probe"
       ? "preflight"
       : "generation";
   }
   return "opencode";
+}
+
+function offlineGenerationRoleForInvocation(options) {
+  const commandIndex = options.args.indexOf("--command");
+  const command = commandIndex === -1 ? "" : options.args[commandIndex + 1];
+  return {
+    "intranet-playwright-plan": "planner",
+    "intranet-playwright-generate": "generator",
+    "intranet-playwright-heal": "healer",
+  }[command] || null;
+}
+
+function mergeOfflineGenerationContract({ current, prompt }) {
+  const source = String(prompt || "");
+  const match = (pattern) => source.match(pattern)?.[1];
+  return {
+    ...(current || {}),
+    ...(match(/\bseedFile "([^"]+)"/) ? { seedFile: match(/\bseedFile "([^"]+)"/) } : {}),
+    ...(match(/"(plans\/[^"]+\.plan\.md)"/) ? { planFile: match(/"(plans\/[^"]+\.plan\.md)"/) } : {}),
+    ...(match(/"(tests\/generated\/[^"]+\.spec\.ts)"/) ? { specFile: match(/"(tests\/generated\/[^"]+\.spec\.ts)"/) } : {}),
+  };
+}
+
+function offlineRequestFromRolePrompt(prompt) {
+  const marker = "GOVERNED_INPUT_JSON:";
+  const index = String(prompt || "").lastIndexOf(marker);
+  if (index === -1) return null;
+  try {
+    return { frozenInput: JSON.parse(String(prompt).slice(index + marker.length).trim()) };
+  } catch {
+    return null;
+  }
 }
 
 async function offlinePlaywrightJsonReport({ generationContract, generationRequest, options }) {
@@ -1479,12 +1520,6 @@ function executeOfflineFakeCli({ fakeCliPath, options }) {
     if (options.stdin === undefined) child.stdin.end();
     else child.stdin.end(options.stdin, "utf8");
   });
-}
-
-function parseOfflinePrefixedJson(stdin, prefix) {
-  const line = String(stdin || "").split(/\r?\n/).find((value) => value.startsWith(prefix));
-  if (!line) throw new Error(`missing ${prefix}`);
-  return JSON.parse(line.slice(prefix.length));
 }
 
 function offlineOutput(stdout) {

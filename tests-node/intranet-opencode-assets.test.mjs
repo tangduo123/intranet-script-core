@@ -66,7 +66,7 @@ const ROLE_CONTRACTS = [
   },
 ];
 
-test("the OpenCode product template is target-independent and denies every root tool except task", async () => {
+test("the OpenCode product template is target-independent and routes governed commands without model binding", async () => {
   const source = await fs.readFile(templatePath, "utf8");
   const config = JSON.parse(source);
 
@@ -79,7 +79,7 @@ test("the OpenCode product template is target-independent and denies every root 
   assert.equal("instructions" in config, false);
   assert.equal("provider" in config, false);
   assert.equal("enabled_providers" in config, false);
-  assert.deepEqual(config.tools, { "*": false, task: true });
+  assert.deepEqual(config.tools, { "*": false, task: false });
   assert.deepEqual(config.mcp["playwright-test"].command, [
     "{env:AIAUTOTEST_NODE_PATH}",
     "{env:AIAUTOTEST_MCP_LAUNCHER_PATH}",
@@ -97,9 +97,26 @@ test("the OpenCode product template is target-independent and denies every root 
     ["local"],
   );
 
+  const expectedCommands = {
+    "intranet-opencode-capability-probe": "intranet-opencode-capability-probe",
+    "intranet-playwright-plan": "playwright-test-planner",
+    "intranet-playwright-generate": "playwright-test-generator",
+    "intranet-playwright-heal": "playwright-test-healer",
+  };
+  assert.deepEqual(Object.keys(config.command), Object.keys(expectedCommands));
+  for (const [name, expectedAgent] of Object.entries(expectedCommands)) {
+    const command = config.command[name];
+    assert.equal(command.template, "$ARGUMENTS", name);
+    assert.equal(command.agent, expectedAgent, name);
+    assert.equal(command.subtask, true, name);
+    assert.equal(Object.hasOwn(command, "model"), false, `${name} must inherit the selected model`);
+    assert.equal(Object.hasOwn(command, "variant"), false, `${name} must inherit the selected variant`);
+  }
+
   const agentNames = Object.keys(config.agent);
   assert.deepEqual(agentNames, [
     "intranet-script-core-orchestrator",
+    "intranet-opencode-capability-probe",
     "playwright-test-planner",
     "playwright-test-generator",
     "playwright-test-healer",
@@ -107,18 +124,29 @@ test("the OpenCode product template is target-independent and denies every root 
   const orchestrator = config.agent["intranet-script-core-orchestrator"];
   assert.equal(orchestrator.mode, "primary");
   assert.match(orchestrator.description, /Planner, Generator, and Healer/i);
-  assert.deepEqual(orchestrator.tools, { "*": false, task: true });
+  assert.deepEqual(orchestrator.tools, { "*": false, task: false });
   assert.equal(orchestrator.permission["*"], "deny");
-  assert.equal(orchestrator.permission.task, "allow");
+  assert.equal(orchestrator.permission.task, "deny");
+  assert.equal(Object.hasOwn(orchestrator, "model"), false);
+  assert.equal(Object.hasOwn(orchestrator, "variant"), false);
   for (const denied of ORCHESTRATOR_DENIES) {
     assert.equal(orchestrator.permission[denied], "deny", `${denied} must be denied`);
   }
+
+  const capabilityProbe = config.agent["intranet-opencode-capability-probe"];
+  assert.equal(capabilityProbe.mode, "subagent");
+  assert.deepEqual(capabilityProbe.tools, { "*": false });
+  assert.deepEqual(capabilityProbe.permission, { "*": "deny" });
+  assert.equal(Object.hasOwn(capabilityProbe, "model"), false);
+  assert.equal(Object.hasOwn(capabilityProbe, "variant"), false);
 
   for (const expected of ROLE_CONTRACTS) {
     const officialTools = await readOfficialOpenCodeTools(expected.officialSpec);
     const role = config.agent[expected.name];
     assert.equal(role.mode, "subagent", expected.name);
     assert.equal(role.prompt, expected.prompt, expected.name);
+    assert.equal(Object.hasOwn(role, "model"), false, `${expected.name} must inherit the selected model`);
+    assert.equal(Object.hasOwn(role, "variant"), false, `${expected.name} must inherit the selected variant`);
     assert.equal(role.permission["*"], "deny", expected.name);
     for (const denied of ["bash", "webfetch", "websearch", "skill", "question", "external_directory", "task"]) {
       assert.equal(role.permission[denied], "deny", `${expected.name} must deny ${denied}`);

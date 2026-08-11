@@ -73,9 +73,9 @@ const GENERATION_CAPABILITY_DETAILS = Object.freeze({
     label: "Generation events follow the reviewed JSONL protocol",
     recoveryAction: "Select an OpenCode CLI with the required Generation JSONL protocol, then re-run compatibility verification.",
   }),
-  "generation.completion-v1": Object.freeze({
-    label: "Generation completion follows the reviewed protocol",
-    recoveryAction: "Select an OpenCode CLI with the required Generation completion protocol, then re-run compatibility verification.",
+  "generation.command-subtask-v1": Object.freeze({
+    label: "A governed OpenCode command can run through a model-backed subtask",
+    recoveryAction: "Select an OpenCode CLI with command, subtask, session export, and selected-model support, then re-run compatibility verification.",
   }),
   "transcript.export-envelope": Object.freeze({
     label: "Exported transcripts use the reviewed envelope",
