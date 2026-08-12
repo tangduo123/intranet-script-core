@@ -39,12 +39,13 @@ async function main() {
     if (typeof process.env[key] === "string" && process.env[key]) childEnvironment[key] = process.env[key];
   }
   copyOptionalEnvironment(childEnvironment, "NODE_PATH");
+  copyOptionalEnvironment(childEnvironment, "PLAYWRIGHT_BROWSERS_PATH");
   copyOptionalEnvironment(childEnvironment, "AIAUTOTEST_TARGET_BASE_URL");
   copyOptionalEnvironment(childEnvironment, "AIAUTOTEST_BROWSER_PROXY");
   childEnvironment.PLAYWRIGHT_MCP_OUTPUT_DIR = outputDirectory;
   childEnvironment.PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE = String(MAX_OUTPUT_BYTES);
 
-  const child = spawn(trustedCommand, [trustedCli, serverCommand], {
+  const child = spawn(trustedCommand, [trustedCli, serverCommand, "--headless"], {
     cwd: stageDirectory,
     env: childEnvironment,
     stdio: "inherit",

@@ -1,3 +1,55 @@
+# intranet-script-core 0.1.0-rc.27
+
+`0.1.0-rc.27` is the fix-forward successor to the immutable published rc.26
+prerelease. It repairs two bounded Playwright runtime boundaries without
+changing the reviewed Planner, Generator, and Healer architecture.
+
+What changed in rc.27:
+
+- The governed MCP launcher now safely passes the lifecycle-fixed
+  `PLAYWRIGHT_BROWSERS_PATH` through its explicit environment allowlist and
+  invokes the pinned Playwright 1.61 MCP server command
+  `run-test-mcp-server` with the fixed `--headless` option. Provider
+  credentials, authentication state, home-directory variables, and unrelated
+  ambient environment remain excluded.
+- Stage verification now recognizes only direct
+  `test-results/.playwright-artifacts-<index>` directories whose `<index>` is a
+  strict decimal worker index; at most 64 are admitted per inventory. Every
+  candidate must be empty, must not be a link, and must have a real path equal
+  to its resolved expected path.
+- Cleanup is non-recursive, removes only the verified empty directory, and is
+  followed by a fresh re-inventory before the stage manifest is accepted. The
+  existing fail-closed boundary remains: result directories containing
+  `error-context.md`, nonempty worker artifact directories, and pseudo-named
+  artifact directories are still rejected rather than deleted.
+
+Rc.26 remains immutable at commit
+`d00c5af0ae833975abe5c7f79951a95b4c2abcdd`, tree
+`e52660f5b7b92fc7a4667fbb2b63a47c04964ae3`, sole parent
+`04912110a77752bdcaf5a72e0f8da641e1a7481a`, and annotated tag object
+`adb03a05a0c41532245ba04c16e26ae8ffa0c2c1`. GitHub Release `368882000`
+was created at `2026-08-11T20:46:53Z`, published at
+`2026-08-11T22:11:22Z`, targets `main`, and has a normalized LF body of
+56,563 bytes with SHA-256
+`97b225372e5343dd17c3ee89675a60b4642a062b36d742dacfe64c761969b659`.
+It is bound to release digest
+`9ff1ac5b78a37a16954f9e1bccfa2e39368bedfd90791a9b64140981657b13ee`.
+Its frozen assets are build receipt `510700492` (1,151 bytes, SHA-256
+`8051473799af8417ecbb4c043c7ea60fc9902931664ab3ee269289a9f165b0c4`),
+ZIP `510700493` (397,059,118 bytes, SHA-256
+`4783c5fed495b1b39142ac5b5076c3f35e102b882f74dec47a83508598792f18`),
+and checksum `510700494` (103 bytes, SHA-256
+`a4c707654721235725b63528149527c872048359a5ef4cc4e91707ffb6b65f60`).
+
+If rc.27 is later published, its three custom asset names will be:
+
+- `intranet-script-core-0.1.0-rc.27.zip`
+- `intranet-script-core-0.1.0-rc.27.zip.sha256`
+- `intranet-script-core-0.1.0-rc.27.build-receipt.json`
+
+Repository regression validation uses controlled fixtures and does not call a
+real model or an external SUT. No rc.27 publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.26
 
 `0.1.0-rc.26` is the fix-forward successor to the immutable published rc.25

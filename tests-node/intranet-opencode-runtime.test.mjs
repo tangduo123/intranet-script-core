@@ -2543,6 +2543,7 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
       NODE_PATH: path.join(root, "node_modules"),
       OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret-must-not-pass"}}',
       OPENAI_API_KEY: "provider-key-must-not-pass",
+      PLAYWRIGHT_BROWSERS_PATH: path.join(stage, "bundled-playwright-browsers"),
       PROFILE_EXECUTION_SECRET: "target-secret-must-not-pass",
       XDG_CONFIG_HOME: "ambient-xdg-must-not-pass",
     },
@@ -2550,11 +2551,15 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
   });
   const observed = JSON.parse(result.stdout);
   assert.deepEqual(observed, {
-    AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
-    AIAUTOTEST_TARGET_BASE_URL: "https://fixture.internal",
-    NODE_PATH: path.join(root, "node_modules"),
-    PLAYWRIGHT_MCP_OUTPUT_DIR: outputDirectory,
-    PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE: "8388608",
+    arguments: ["run-test-mcp-server", "--headless"],
+    environment: {
+      AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
+      AIAUTOTEST_TARGET_BASE_URL: "https://fixture.internal",
+      NODE_PATH: path.join(root, "node_modules"),
+      PLAYWRIGHT_BROWSERS_PATH: path.join(stage, "bundled-playwright-browsers"),
+      PLAYWRIGHT_MCP_OUTPUT_DIR: outputDirectory,
+      PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE: "8388608",
+    },
   });
   assert.doesNotMatch(
     result.stdout,
@@ -4528,6 +4533,204 @@ test("stage manifest permits only the explicitly enumerated Playwright last-run 
     fixtureGenerationRequest(prepared.profile.generationProfile),
   );
   assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("stage manifest removes Playwright worker artifact directories before the next role", async (t) => {
+  let artifactsAbsentBeforeGenerator = false;
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke: async ({ generationRole, kind, options }) => {
+      if (kind !== "generation" || generationRole !== "generator") return;
+      artifactsAbsentBeforeGenerator = !fs.existsSync(
+        path.join(options.cwd, "test-results", ".playwright-artifacts-0"),
+      );
+    },
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      await mkdir(path.join(options.cwd, "test-results", ".playwright-artifacts-0"));
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(artifactsAbsentBeforeGenerator, true);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+});
+
+test("stage manifest tolerates Playwright winning the empty artifact cleanup race", async (t) => {
+  const originalRmdir = fs.promises.rmdir;
+  let raceInjected = false;
+  t.after(() => {
+    fs.promises.rmdir = originalRmdir;
+    syncBuiltinESMExports();
+  });
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      const artifacts = path.join(options.cwd, "test-results", ".playwright-artifacts-0");
+      await mkdir(artifacts);
+      fs.promises.rmdir = async (candidate, ...args) => {
+        if (!raceInjected && path.resolve(candidate) === path.resolve(artifacts)) {
+          raceInjected = true;
+          await originalRmdir.call(fs.promises, candidate, ...args);
+          const error = new Error("Playwright removed the artifact directory first");
+          error.code = "ENOENT";
+          throw error;
+        }
+        return originalRmdir.call(fs.promises, candidate, ...args);
+      };
+      syncBuiltinESMExports();
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(raceInjected, true);
+});
+
+for (const unexpectedDirectory of [
+  "test-results/seed-Test-group-seed-chromium",
+  "test-results/.playwright-artifacts-not-a-worker",
+  "test-results/.playwright-artifacts-01",
+  "test-results/.playwright-artifacts-1000000",
+  "test-results/unreviewed-directory",
+]) {
+  test(`stage manifest rejects the unapproved result path ${unexpectedDirectory}`, async (t) => {
+    const prepared = await prepareRuntime(t, {
+      mutate: async ({ generationRole, kind, options, result }) => {
+        if (kind !== "generation" || generationRole !== "planner") return result;
+        const directory = path.join(options.cwd, ...unexpectedDirectory.split("/"));
+        await mkdir(directory);
+        if (unexpectedDirectory.includes("seed-Test-group")) {
+          await writeFile(path.join(directory, "error-context.md"), "browser launch failed", "utf8");
+        }
+        return result;
+      },
+    });
+    prepared.harness.reset();
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+    );
+    assert.deepEqual(
+      prepared.harness.calls
+        .filter(({ kind }) => kind === "generation")
+        .map(({ generationRole }) => generationRole),
+      ["planner"],
+    );
+  });
+}
+
+test("stage manifest rejects a file named like a Playwright worker artifact directory", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      await writeFile(
+        path.join(options.cwd, "test-results", ".playwright-artifacts-0"),
+        "not a directory",
+        "utf8",
+      );
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("stage manifest rejects nonempty Playwright worker artifact directories", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      const artifacts = path.join(options.cwd, "test-results", ".playwright-artifacts-0");
+      await mkdir(artifacts);
+      await writeFile(path.join(artifacts, "unreviewed.trace"), "unreviewed", "utf8");
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("stage manifest accepts exactly 64 Playwright worker artifact directories", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      await Promise.all(Array.from({ length: 64 }, (_, index) => (
+        mkdir(path.join(options.cwd, "test-results", `.playwright-artifacts-${index}`))
+      )));
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+});
+
+test("stage manifest rejects more than 64 Playwright worker artifact directories", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate: async ({ generationRole, kind, options, result }) => {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      await Promise.all(Array.from({ length: 65 }, (_, index) => (
+        mkdir(path.join(options.cwd, "test-results", `.playwright-artifacts-${index}`))
+      )));
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID",
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
 });
 
 test("stage manifest rejects links recursively", async (t) => {

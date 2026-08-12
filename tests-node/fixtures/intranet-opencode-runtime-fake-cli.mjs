@@ -33,7 +33,7 @@ const fixtureCommands = Object.freeze({
   }),
 });
 
-if (args.length === 1 && args[0] === "run-test-mcp-server") {
+if (args[0] === "run-test-mcp-server") {
   const visibleKeys = [
     "AIAUTOTEST_BROWSER_PROXY",
     "AIAUTOTEST_TARGET_BASE_URL",
@@ -42,14 +42,18 @@ if (args.length === 1 && args[0] === "run-test-mcp-server") {
     "NO_PROXY",
     "ALL_PROXY",
     "NODE_PATH",
+    "PLAYWRIGHT_BROWSERS_PATH",
     "PLAYWRIGHT_MCP_OUTPUT_DIR",
     "PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE",
   ];
-  process.stdout.write(`${JSON.stringify(Object.fromEntries(
-    visibleKeys
-      .filter((key) => process.env[key] !== undefined)
-      .map((key) => [key, process.env[key]]),
-  ))}\n`);
+  process.stdout.write(`${JSON.stringify({
+    arguments: args,
+    environment: Object.fromEntries(
+      visibleKeys
+        .filter((key) => process.env[key] !== undefined)
+        .map((key) => [key, process.env[key]]),
+    ),
+  })}\n`);
   process.exit(0);
 }
 

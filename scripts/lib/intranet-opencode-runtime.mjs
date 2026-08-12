@@ -8,6 +8,7 @@ import {
   readdir,
   realpath,
   rm,
+  rmdir,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -118,6 +119,9 @@ const STAGE_RUNTIME_DIRECTORY = ".aiautotest-runtime";
 const STAGE_EXECUTION_DIRECTORY = ".aiautotest-execution";
 const STAGE_EXECUTION_MANIFEST = "identity.json";
 const MCP_OUTPUT_DIRECTORY = ".playwright-mcp";
+const PLAYWRIGHT_ARTIFACT_DIRECTORY_PATTERN =
+  /^test-results\/\.playwright-artifacts-(?:0|[1-9]\d{0,5})$/u;
+const PLAYWRIGHT_ARTIFACT_DIRECTORY_LIMIT = 64;
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
@@ -3525,6 +3529,9 @@ async function verifyStageManifest(stage, { requireMutable = true } = {}) {
   let inventory;
   try {
     inventory = await inventoryStage(stage.directory);
+    if (await removeEmptyPlaywrightArtifactDirectories(stage.directory, inventory)) {
+      inventory = await inventoryStage(stage.directory);
+    }
   } catch (error) {
     if (error?.code === "GENERATION_OPENCODE_STAGE_MANIFEST_INVALID") throw error;
     throw stageManifestError();
@@ -3578,6 +3585,38 @@ async function verifyStageManifest(stage, { requireMutable = true } = {}) {
       validateLastRunState(bytes);
     }
   }
+}
+
+async function removeEmptyPlaywrightArtifactDirectories(directory, inventory) {
+  const artifactDirectories = inventory.filter(({ logicalPath, type }) => (
+    type === "directory" && PLAYWRIGHT_ARTIFACT_DIRECTORY_PATTERN.test(logicalPath)
+  ));
+  if (artifactDirectories.length > PLAYWRIGHT_ARTIFACT_DIRECTORY_LIMIT) {
+    throw stageManifestError();
+  }
+  for (const { logicalPath } of artifactDirectories) {
+    if (inventory.some(({ logicalPath: candidate }) => candidate.startsWith(`${logicalPath}/`))) {
+      throw stageManifestError();
+    }
+    const artifactDirectory = path.resolve(directory, ...logicalPath.split("/"));
+    assertInside(directory, artifactDirectory);
+    let info;
+    let actual;
+    try {
+      info = await lstat(artifactDirectory);
+      actual = await realpath(artifactDirectory);
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!info.isDirectory() || info.isSymbolicLink() || !pathEquals(actual, artifactDirectory)) {
+      throw stageManifestError();
+    }
+    await rmdir(artifactDirectory).catch((error) => {
+      if (error?.code !== "ENOENT") throw error;
+    });
+  }
+  return artifactDirectories.length;
 }
 
 async function inventoryStage(directory, relativeDirectory = "") {
