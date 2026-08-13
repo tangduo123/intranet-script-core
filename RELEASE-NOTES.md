@@ -1,3 +1,77 @@
+# intranet-script-core 0.1.0-rc.29
+
+`0.1.0-rc.29` is the fix-forward successor to the immutable unpublished failed
+rc.28 candidate. Rc.28's product behavior was correct, but its artifact canary
+used a false-negative oracle for the private staged Playwright MCP launcher.
+
+What changed in rc.29:
+
+- The release smoke canary now proves the installed source launcher against
+  both the payload manifest and supported-combination digest, then proves that
+  the executable launcher inside the request-private stage is an exact copy.
+- The staged command must stay inside the generation directory under the
+  canary's private `TEMP` root, match the installed release Node, Playwright
+  CLI, modules, and browser paths, and bind to a valid stage-owner record whose
+  owner PID is still healthy. The copied stage launcher remains headless-bound.
+- This changes only the canary oracle. The product correctly copies the
+  installed source launcher into each request-private stage and executes that
+  private copy; it must not execute the installed source file directly.
+- The rc.25 preflight/task, rc.26 bundled-browser/MCP, rc.27 artifact, and rc.28
+  public four-state OpenCode export regressions remain in the release gate.
+
+## rc.28 immutable unpublished failed candidate
+
+Rc.28 has final audit status `LOCAL_FAILED_POST_BUILD_RELEASE_SMOKE_FALSE_NEGATIVE`.
+Its two clean builds were byte-identical, but the real artifact canary returned
+`INTRANET_RELEASE_SMOKE=FAIL` with code `RELEASE_SMOKE_GENERATION_FAILED`.
+Dispatcher install, setup, verify, start, and stop passed, as did target,
+preflight, task, and dataset setup. The Planner stopped before its first real
+MCP tool event when safe HTTP Generation returned 502
+`GENERATION_PROCESS_EXIT_NONZERO`. The trace ended with one `mcp-failed`
+Planner record and failure digest
+`0a5948bb485c08d0ffa9e86d53e882ae9a55dae4b4833c6996f7a13611f4d1bf`,
+which binds the fixed diagnostic “MCP tooling escaped the installed release
+root”. No smoke receipt was produced.
+
+The canary was wrong: it required direct execution of the installed source
+launcher, although the governed product correctly copies that launcher into
+the request-private stage and executes the staged copy. Rc.29 binds the
+installed source launcher to the payload and supported-combination digest,
+then binds the stage exact copy, private `TEMP` root, and owner PID health.
+
+Rc.28's immutable source identity is commit
+`90efccc28a5ade03fcda9691e625c81df29ca0c2`, tree
+`078de194b8d9864da91a1b271a947cf3e0532b85`, sole parent
+`ed0594b6a8b08abb75a2d9b851f87842d720365d`, and candidate-mirror annotated
+tag object `4b78795122c32e5620bdce30ce2f7bbc3edec611`. The tag object remains
+remote-free audit evidence and must not be recreated, moved, promoted, or
+published.
+
+The byte-identical rc.28 builds are evidence only: release digest
+`3f95dc63da72ba5bb4ae1ada66c41c034913a74a315c7e3f5fc4f3c8a965e886`;
+ZIP 397,072,262 bytes with SHA-256
+`a7c33c08fdb87966fa47163633e97bdefdc6fb2c3fee808939c48fab8392fafc`;
+build receipt SHA-256
+`c193e34cff32633b21caf0fc8fc6f8e9cd4f56a03d863028a960911518ed84cb`;
+and checksum sidecar SHA-256
+`1824aa12459815e63bb958c64990b498f487740810e7aac83945755f03204c53`.
+They must not be downloaded, installed, promoted, or published.
+
+Rc.28 has no authoritative rc.28 tag, no push, no GitHub Release, and no
+published assets. Origin `main` remains at the published rc.27 commit
+`ed0594b6a8b08abb75a2d9b851f87842d720365d`. Rc.29 is the single direct child
+of the failed rc.28 commit `90efccc28a5ade03fcda9691e625c81df29ca0c2`.
+
+If rc.29 is later published, its three custom asset names will be:
+
+- `intranet-script-core-0.1.0-rc.29.zip`
+- `intranet-script-core-0.1.0-rc.29.zip.sha256`
+- `intranet-script-core-0.1.0-rc.29.build-receipt.json`
+
+No rc.29 publication claim is made here. Publication requires the repository's
+full candidate, clean-tag build, corrected artifact canary, lifecycle,
+verification, and explicit GitHub release process to complete successfully.
+
 # intranet-script-core 0.1.0-rc.28
 
 `0.1.0-rc.28` is the fix-forward successor to the immutable published rc.27

@@ -14,7 +14,10 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { validateMcpTestRunResult } from "../../scripts/intranet-release-smoke-cli.mjs";
+import {
+  validateMcpTestRunResult,
+  verifyReleaseSmokeStagedMcpBinding,
+} from "../../scripts/intranet-release-smoke-cli.mjs";
 
 const fixtureRoot = path.dirname(fileURLToPath(import.meta.url));
 const delegatedFixture = path.join(fixtureRoot, "intranet-opencode-runtime-fake-cli.mjs");
@@ -28,6 +31,13 @@ const roleSessions = Object.freeze({
 await main();
 
 async function main() {
+  if (matches("--release-smoke-staging-root-digest")) {
+    const stagingRoot = String(process.env.AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT || "");
+    if (!path.isAbsolute(stagingRoot)) throw new Error("release smoke staging root is unavailable");
+    process.stdout.write(`${sha256(path.resolve(stagingRoot))}\n`);
+    return;
+  }
+
   if (matches("--pure", "session", "list", "--format", "json")) {
     const state = await readState();
     process.stdout.write(`${JSON.stringify(Object.values(state.roots))}\n`);
@@ -255,18 +265,19 @@ async function runRealMcp({ phase, stage, prompt }) {
     throw new Error("unknown release smoke MCP phase");
   }
   const targetUrl = requireLoopbackTarget(process.env.AIAUTOTEST_TARGET_BASE_URL);
-  const command = await resolveMcpCommand();
-  const installed = resolveInstalledMcpBinding();
-  const nodeModulesRoot = installed.nodeModulesRoot;
+  const binding = await verifyReleaseSmokeStagedMcpBinding({
+    environment: process.env,
+    processPath: process.execPath,
+    stageDirectory: stage,
+  });
+  const command = binding.command;
+  const nodeModulesRoot = binding.nodeModulesRoot;
   const resolver = createRequire(path.join(path.dirname(nodeModulesRoot), "release-smoke-resolver.cjs"));
   const utilsBundlePath = resolver.resolve("playwright-core/lib/utilsBundle");
   if (!isStrictlyInside(nodeModulesRoot, utilsBundlePath)) {
     throw new Error("MCP client escaped the installed dependency root");
   }
   const { Client, StdioClientTransport } = resolver(utilsBundlePath);
-  const launcherSource = await readFile(process.env.AIAUTOTEST_MCP_LAUNCHER_PATH, "utf8");
-  const headless = /\[trustedCli,\s*serverCommand,\s*"--headless"\]/u.test(launcherSource);
-  if (!headless) throw new Error("installed MCP launcher is not headless-bound");
   const transport = new StdioClientTransport({
     command: command[0],
     args: command.slice(1),
@@ -305,17 +316,28 @@ async function runRealMcp({ phase, stage, prompt }) {
     await trace({
       event: "mcp-connected",
       phase,
-      headless,
-      launcherSha256: sha256(launcherSource),
+      headless: binding.headless,
+      launcherBytes: binding.launcherBytes,
+      launcherSha256: binding.launcherSha256,
+      installedLauncherBytes: binding.installedLauncherBytes,
+      installedLauncherSha256: binding.installedLauncherSha256,
+      supportedLauncherSha256: binding.supportedLauncherSha256,
       playwrightCliSha256: sha256(await readFile(process.env.AIAUTOTEST_PLAYWRIGHT_CLI_PATH)),
       toolCatalogDigest: sha256(toolNames.join("\n")),
       browserPathConfigured: path.isAbsolute(String(process.env.PLAYWRIGHT_BROWSERS_PATH || "")),
-      nodePathMatchesProcess: pathsEqual(process.env.AIAUTOTEST_NODE_PATH, process.execPath),
-      installedReleaseRoot: installed.releaseRoot,
-      nodePath: installed.nodePath,
-      launcherPath: installed.launcherPath,
-      playwrightCliPath: installed.playwrightCliPath,
-      browserPath: installed.browserPath,
+      nodePathMatchesProcess: binding.nodePathMatchesProcess,
+      ownerDigest: binding.ownerDigest,
+      ownerPid: binding.ownerPid,
+      ownerValid: binding.ownerValid,
+      installedReleaseRoot: binding.installedReleaseRoot,
+      installedLauncherPath: binding.installedLauncherPath,
+      stageDirectory: binding.stageDirectory,
+      configPath: binding.configPath,
+      mcpOutputPath: binding.mcpOutputPath,
+      nodePath: binding.nodePath,
+      launcherPath: binding.launcherPath,
+      playwrightCliPath: binding.playwrightCliPath,
+      browserPath: binding.browserPath,
       targetBaseUrl: targetUrl,
     });
     const record = await readJsonIfPresent(path.join(
@@ -418,58 +440,6 @@ function fixtureChildEnvironment() {
     }
   }
   return environment;
-}
-
-async function resolveMcpCommand() {
-  const config = JSON.parse(await readFile(process.env.OPENCODE_CONFIG, "utf8"));
-  const configured = config?.mcp?.["playwright-test"]?.command;
-  if (!Array.isArray(configured) || configured.length !== 5) {
-    throw new Error("installed MCP command is invalid");
-  }
-  const command = configured.map((value) => {
-    const match = String(value).match(/^\{env:([A-Z][A-Z0-9_]*)\}$/u);
-    return match ? String(process.env[match[1]] || "") : String(value);
-  });
-  const expected = [
-    String(process.env.AIAUTOTEST_NODE_PATH || ""),
-    String(process.env.AIAUTOTEST_MCP_LAUNCHER_PATH || ""),
-    String(process.env.AIAUTOTEST_NODE_PATH || ""),
-    String(process.env.AIAUTOTEST_PLAYWRIGHT_CLI_PATH || ""),
-    "run-test-mcp-server",
-  ];
-  if (command.some((value, index) => value !== expected[index])
-    || !command.slice(0, 4).every(path.isAbsolute)) {
-    throw new Error("installed MCP command binding drifted");
-  }
-  return command;
-}
-
-function resolveInstalledMcpBinding() {
-  const nodePath = path.resolve(String(process.env.AIAUTOTEST_NODE_PATH || ""));
-  const releaseRoot = path.dirname(path.dirname(path.dirname(nodePath)));
-  const expected = Object.freeze({
-    nodePath: path.join(releaseRoot, "runtime", "node", "node.exe"),
-    launcherPath: path.join(
-      releaseRoot,
-      "config",
-      "intranet-opencode",
-      "bin",
-      "playwright-mcp-launcher.mjs",
-    ),
-    playwrightCliPath: path.join(releaseRoot, "node_modules", "@playwright", "test", "cli.js"),
-    nodeModulesRoot: path.join(releaseRoot, "node_modules"),
-    browserPath: path.join(releaseRoot, "runtime", "playwright-browsers"),
-  });
-  if (!path.isAbsolute(String(process.env.AIAUTOTEST_NODE_PATH || ""))
-    || !pathsEqual(nodePath, expected.nodePath)
-    || !pathsEqual(process.execPath, expected.nodePath)
-    || !pathsEqual(process.env.AIAUTOTEST_MCP_LAUNCHER_PATH, expected.launcherPath)
-    || !pathsEqual(process.env.AIAUTOTEST_PLAYWRIGHT_CLI_PATH, expected.playwrightCliPath)
-    || !pathsEqual(process.env.NODE_PATH, expected.nodeModulesRoot)
-    || !pathsEqual(process.env.PLAYWRIGHT_BROWSERS_PATH, expected.browserPath)) {
-    throw new Error("MCP tooling escaped the installed release root");
-  }
-  return Object.freeze({ releaseRoot, ...expected });
 }
 
 async function callMcpTool(client, phase, tool, input, { validate } = {}) {

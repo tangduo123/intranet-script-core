@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,8 @@ import {
   runPublicGenerationCanary,
   runReleaseSmokeStartedScope,
   validateMcpTestRunResult,
+  verifyReleaseSmokeStagedMcpBinding,
+  verifyReleaseSmokeTraceStageBindings,
 } from "../scripts/intranet-release-smoke-cli.mjs";
 import { startNeutralLoopbackSut } from "./fixtures/intranet-neutral-loopback-sut.mjs";
 
@@ -295,6 +297,413 @@ test("release smoke binds the public candidate and exact healer locations to MCP
   );
 });
 
+test("release smoke verifies one private staged launcher against the installed release identity", async (t) => {
+  const fixture = await createStagedMcpBindingFixture(t);
+  const binding = await verifyReleaseSmokeStagedMcpBinding({
+    environment: fixture.environment,
+    processPath: fixture.installedNodePath,
+    stageDirectory: fixture.stage,
+  });
+
+  assert.equal(binding.launcherPath, fixture.stagedLauncherPath);
+  assert.equal(binding.installedLauncherPath, fixture.installedLauncherPath);
+  assert.equal(binding.configPath, fixture.configPath);
+  assert.equal(binding.mcpOutputPath, fixture.outputRoot);
+  assert.equal(binding.launcherBytes, fixture.launcherBytes.length);
+  assert.equal(binding.installedLauncherBytes, fixture.launcherBytes.length);
+  assert.equal(binding.launcherSha256, fixture.launcherDigest);
+  assert.equal(binding.installedLauncherSha256, fixture.launcherDigest);
+  assert.equal(binding.supportedLauncherSha256, fixture.launcherDigest);
+  assert.equal(binding.ownerValid, true);
+  assert.equal(binding.ownerPid, process.pid);
+  assert.match(binding.ownerDigest, /^[a-f0-9]{64}$/u);
+  assert.deepEqual(binding.command, [
+    fixture.installedNodePath,
+    fixture.stagedLauncherPath,
+    fixture.installedNodePath,
+    fixture.playwrightCliPath,
+    "run-test-mcp-server",
+  ]);
+  const serialized = JSON.stringify(binding);
+  assert.equal(serialized.includes(fixture.owner.ownerToken), false);
+  assert.equal(serialized.includes("ownerToken"), false);
+});
+
+test("release smoke accepts production slash-normalized Windows MCP paths", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const fixture = await createStagedMcpBindingFixture(t);
+  const slash = (value) => value.replaceAll("\\", "/");
+  await writeFile(fixture.configPath, `${JSON.stringify({
+    mcp: {
+      "playwright-test": {
+        command: [
+          slash(fixture.installedNodePath),
+          slash(fixture.stagedLauncherPath),
+          slash(fixture.installedNodePath),
+          slash(fixture.playwrightCliPath),
+          "run-test-mcp-server",
+        ],
+      },
+    },
+  })}\n`, "utf8");
+  const result = await verifyReleaseSmokeStagedMcpBinding({
+    environment: {
+      ...fixture.environment,
+      AIAUTOTEST_MCP_LAUNCHER_PATH: slash(fixture.stagedLauncherPath),
+      AIAUTOTEST_MCP_OUTPUT_DIR: slash(fixture.outputRoot),
+      AIAUTOTEST_NODE_PATH: slash(fixture.installedNodePath),
+      AIAUTOTEST_PLAYWRIGHT_CLI_PATH: slash(fixture.playwrightCliPath),
+      NODE_PATH: slash(fixture.nodeModulesRoot),
+      OPENCODE_CONFIG: slash(fixture.configPath),
+      PLAYWRIGHT_BROWSERS_PATH: slash(fixture.browserPath),
+      TEMP: slash(path.join(fixture.stage, ".aiautotest-runtime", "temp")),
+    },
+    processPath: fixture.installedNodePath,
+    stageDirectory: fixture.stage,
+  });
+  assert.deepEqual(result.command, [
+    fixture.installedNodePath,
+    fixture.stagedLauncherPath,
+    fixture.installedNodePath,
+    fixture.playwrightCliPath,
+    "run-test-mcp-server",
+  ]);
+});
+
+test("release smoke rejects launcher paths that impersonate or escape the active generation stage", async (t) => {
+  const fixture = await createStagedMcpBindingFixture(t);
+  const checkoutLauncherPath = path.join(
+    root,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  const otherStage = path.join(path.dirname(fixture.stage), "generation-other123");
+  const otherLauncherPath = path.join(
+    otherStage,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  await mkdir(path.dirname(otherLauncherPath), { recursive: true });
+  await copyFile(fixture.installedLauncherPath, otherLauncherPath);
+
+  for (const launcherPath of [
+    fixture.installedLauncherPath,
+    checkoutLauncherPath,
+    otherLauncherPath,
+  ]) {
+    await assert.rejects(
+      verifyReleaseSmokeStagedMcpBinding({
+        environment: {
+          ...fixture.environment,
+          AIAUTOTEST_MCP_LAUNCHER_PATH: launcherPath,
+        },
+        processPath: fixture.installedNodePath,
+        stageDirectory: fixture.stage,
+      }),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  }
+});
+
+test("release smoke rejects a generation-shaped stage outside its private staging root", async (t) => {
+  const fixture = await createStagedMcpBindingFixture(t);
+  const escapedStage = path.join(
+    path.dirname(fixture.installedReleaseRoot),
+    "checkout",
+    "generation-checkout123",
+  );
+  await cp(fixture.stage, escapedStage, { recursive: true });
+  const escapedLauncherPath = path.join(
+    escapedStage,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  const escapedOutputRoot = path.join(escapedStage, ".playwright-mcp-output");
+  const escapedConfigPath = path.join(escapedStage, "opencode.json");
+  await writeFile(escapedConfigPath, `${JSON.stringify({
+    mcp: {
+      "playwright-test": {
+        command: [
+          fixture.installedNodePath,
+          escapedLauncherPath,
+          fixture.installedNodePath,
+          fixture.playwrightCliPath,
+          "run-test-mcp-server",
+        ],
+      },
+    },
+  })}\n`, "utf8");
+  await assert.rejects(
+    verifyReleaseSmokeStagedMcpBinding({
+      environment: {
+        ...fixture.environment,
+        AIAUTOTEST_MCP_LAUNCHER_PATH: escapedLauncherPath,
+        AIAUTOTEST_MCP_OUTPUT_DIR: escapedOutputRoot,
+        OPENCODE_CONFIG: escapedConfigPath,
+      },
+      processPath: fixture.installedNodePath,
+      stageDirectory: escapedStage,
+    }),
+    (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+  );
+});
+
+test("release smoke rejects reparse-point staging roots and generation stages", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  await t.test("staging root junction", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    const actualStagingRoot = path.dirname(fixture.stage);
+    const junctionRoot = path.join(path.dirname(actualStagingRoot), "staging-root-junction");
+    await symlink(actualStagingRoot, junctionRoot, "junction");
+    const junctionStage = path.join(junctionRoot, path.basename(fixture.stage));
+    const junctionLauncherPath = path.join(
+      junctionStage,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "playwright-mcp-launcher.mjs",
+    );
+    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp-output");
+    const junctionConfigPath = path.join(junctionStage, "opencode.json");
+    await writeFile(junctionConfigPath, `${JSON.stringify({
+      mcp: {
+        "playwright-test": {
+          command: [
+            fixture.installedNodePath,
+            junctionLauncherPath,
+            fixture.installedNodePath,
+            fixture.playwrightCliPath,
+            "run-test-mcp-server",
+          ],
+        },
+      },
+    })}\n`, "utf8");
+    await assert.rejects(
+      verifyReleaseSmokeStagedMcpBinding({
+        environment: {
+          ...fixture.environment,
+          AIAUTOTEST_MCP_LAUNCHER_PATH: junctionLauncherPath,
+          AIAUTOTEST_MCP_OUTPUT_DIR: junctionOutputRoot,
+          AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT: junctionRoot,
+          OPENCODE_CONFIG: junctionConfigPath,
+        },
+        processPath: fixture.installedNodePath,
+        stageDirectory: junctionStage,
+      }),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("generation stage junction", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    const stagingRoot = path.dirname(fixture.stage);
+    const junctionStage = path.join(stagingRoot, "generation-junction123");
+    await symlink(fixture.stage, junctionStage, "junction");
+    const junctionLauncherPath = path.join(
+      junctionStage,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "playwright-mcp-launcher.mjs",
+    );
+    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp-output");
+    const junctionConfigPath = path.join(junctionStage, "opencode.json");
+    await writeFile(junctionConfigPath, `${JSON.stringify({
+      mcp: {
+        "playwright-test": {
+          command: [
+            fixture.installedNodePath,
+            junctionLauncherPath,
+            fixture.installedNodePath,
+            fixture.playwrightCliPath,
+            "run-test-mcp-server",
+          ],
+        },
+      },
+    })}\n`, "utf8");
+    await assert.rejects(
+      verifyReleaseSmokeStagedMcpBinding({
+        environment: {
+          ...fixture.environment,
+          AIAUTOTEST_MCP_LAUNCHER_PATH: junctionLauncherPath,
+          AIAUTOTEST_MCP_OUTPUT_DIR: junctionOutputRoot,
+          OPENCODE_CONFIG: junctionConfigPath,
+        },
+        processPath: fixture.installedNodePath,
+        stageDirectory: junctionStage,
+      }),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+});
+
+test("release smoke trace rejects checkout and other-root generation paths", async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-release-smoke-trace-stage-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(temporaryRoot, "private", "temp", "aiautotest-opencode-runtime");
+  const installedReleaseRoot = path.join(temporaryRoot, "installed-release");
+  const stageA = path.join(stagingRoot, "generation-scenarioA1");
+  const stageB = path.join(stagingRoot, "generation-scenarioB2");
+  const ownerPid = process.pid;
+  const connection = (stageDirectory, ownerDigest) => ({
+    configPath: path.join(stageDirectory, "opencode.json"),
+    launcherPath: path.join(
+      stageDirectory,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "playwright-mcp-launcher.mjs",
+    ),
+    installedLauncherSha256: "1".repeat(64),
+    launcherSha256: "1".repeat(64),
+    mcpOutputPath: path.join(stageDirectory, ".playwright-mcp-output"),
+    ownerDigest,
+    ownerPid,
+    ownerValid: true,
+    stageDirectory,
+    supportedLauncherSha256: "1".repeat(64),
+  });
+  const valid = [
+    connection(stageA, "2".repeat(64)),
+    connection(stageA, "2".repeat(64)),
+    connection(stageA, "2".repeat(64)),
+    connection(stageB, "3".repeat(64)),
+    connection(stageB, "3".repeat(64)),
+    connection(stageB, "3".repeat(64)),
+  ];
+  assert.equal(verifyReleaseSmokeTraceStageBindings({
+    connections: valid,
+    expectedOwnerPid: ownerPid,
+    expectedStagingRoot: stagingRoot,
+    installedReleaseRoot,
+  }).length, 2);
+
+  for (const escapedStage of [
+    path.join(root, "generation-checkout123"),
+    path.join(temporaryRoot, "other-root", "generation-external123"),
+  ]) {
+    await assert.rejects(
+      async () => verifyReleaseSmokeTraceStageBindings({
+        connections: [connection(escapedStage, "2".repeat(64)), ...valid.slice(1)],
+        expectedOwnerPid: ownerPid,
+        expectedStagingRoot: stagingRoot,
+        installedReleaseRoot,
+      }),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_INCOMPLETE",
+    );
+  }
+
+  for (const tampered of [
+    { ...valid[1], ownerDigest: "4".repeat(64) },
+    { ...valid[1], launcherSha256: "5".repeat(64) },
+    { ...valid[1], installedLauncherSha256: "6".repeat(64) },
+    { ...valid[1], supportedLauncherSha256: "7".repeat(64) },
+  ]) {
+    assert.throws(
+      () => verifyReleaseSmokeTraceStageBindings({
+        connections: [valid[0], tampered, ...valid.slice(2)],
+        expectedOwnerPid: ownerPid,
+        expectedStagingRoot: stagingRoot,
+        installedReleaseRoot,
+      }),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_INCOMPLETE",
+    );
+  }
+  assert.throws(
+    () => verifyReleaseSmokeTraceStageBindings({
+      connections: [
+        ...valid.slice(0, 3),
+        ...valid.slice(3).map((value) => ({ ...value, ownerDigest: valid[0].ownerDigest })),
+      ],
+      expectedOwnerPid: ownerPid,
+      expectedStagingRoot: stagingRoot,
+      installedReleaseRoot,
+    }),
+    (error) => error?.code === "RELEASE_SMOKE_MCP_INCOMPLETE",
+  );
+});
+
+test("release smoke rejects staged launcher tampering and linked installed sources", async (t) => {
+  await t.test("one staged byte", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await writeFile(
+      fixture.stagedLauncherPath,
+      Buffer.concat([fixture.launcherBytes.subarray(0, -1), Buffer.from([fixture.launcherBytes.at(-1) ^ 1])]),
+    );
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("hard-linked installed source", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await link(fixture.installedLauncherPath, `${fixture.installedLauncherPath}.alias`);
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+});
+
+test("release smoke rejects malformed, stale, or unhealthy generation stage owners", async (t) => {
+  const invalidOwners = [
+    (owner) => ({ ...owner, extra: true }),
+    (owner) => ({ ...owner, kind: "doctor" }),
+    (owner) => ({ ...owner, pid: 999_999_991 }),
+    (owner) => ({ ...owner, createdAt: "2026-08-14 12:00:00" }),
+    (owner) => ({ ...owner, ownerToken: "a".repeat(63) }),
+  ];
+  for (const mutate of invalidOwners) {
+    await t.test(String(invalidOwners.indexOf(mutate) + 1), async (t) => {
+      const fixture = await createStagedMcpBindingFixture(t);
+      await writeFile(fixture.ownerPath, `${JSON.stringify(mutate(fixture.owner))}\n`, "utf8");
+      await assert.rejects(
+        verifyStagedMcpFixture(fixture),
+        (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      );
+    });
+  }
+});
+
+test("release smoke rejects payload-manifest and supported-combination launcher drift", async (t) => {
+  await t.test("payload manifest digest", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await writeFile(fixture.manifestPath, `${JSON.stringify({
+      schemaVersion: "intranet-release-payload-manifest.v1",
+      files: [{
+        path: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+        size: fixture.launcherBytes.length,
+        sha256: "0".repeat(64),
+      }],
+    })}\n`, "utf8");
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("supported combination digest", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await writeFile(fixture.supportedPath, `${JSON.stringify({
+      schemaVersion: "intranet-opencode-supported-combinations.v1",
+      combinations: [{ mcpLauncherDigest: "0".repeat(64) }],
+    })}\n`, "utf8");
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+});
+
 test("release smoke fake is an OpenCode-compatible process boundary", () => {
   const result = spawnSync(process.execPath, [smokeOpenCode, "--version"], {
     cwd: root,
@@ -314,16 +723,29 @@ test("release smoke compiles a native opencode.exe that preserves the CLI protoc
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
   const outputPath = path.join(temporaryRoot, "opencode.exe");
   const stateRoot = path.join(temporaryRoot, "state");
+  const stagingRoot = path.join(temporaryRoot, "private-environment", "temp", "aiautotest-opencode-runtime");
   const environment = await createReleaseSmokeRuntimeEnvironment({
     fixtureBin: temporaryRoot,
     privateRoot: path.join(temporaryRoot, "private-environment"),
   });
+
+  await assert.rejects(
+    compileReleaseSmokeOpenCode({
+      driverPath: smokeOpenCode,
+      environment,
+      outputPath: path.join(temporaryRoot, "missing-staging-root.exe"),
+      sourcePath: smokeOpenCodeShimSource,
+      stateRoot,
+    }),
+    (error) => error?.code === "RELEASE_SMOKE_PATH_INVALID",
+  );
 
   await compileReleaseSmokeOpenCode({
     driverPath: smokeOpenCode,
     environment,
     outputPath,
     sourcePath: smokeOpenCodeShimSource,
+    stagingRoot,
     stateRoot,
   });
   const result = spawnSync(outputPath, ["--version"], {
@@ -336,6 +758,23 @@ test("release smoke compiles a native opencode.exe that preserves the CLI protoc
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert.equal(result.stdout, "opencode 1.18.9\n");
+
+  const forgedStagingRoot = path.join(temporaryRoot, "forged-staging-root");
+  const stagingProbe = spawnSync(outputPath, ["--release-smoke-staging-root-digest"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...environment,
+      AIAUTOTEST_NODE_PATH: process.execPath,
+      AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT: forgedStagingRoot,
+    },
+    windowsHide: true,
+  });
+  assert.equal(stagingProbe.status, 0, stagingProbe.stderr);
+  assert.equal(
+    stagingProbe.stdout,
+    `${createHash("sha256").update(stagingRoot).digest("hex")}\n`,
+  );
 });
 
 test("release smoke fake lists its parent session and settles pending and running exports", async (t) => {
@@ -531,13 +970,27 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     await sut.close();
     await removeEventually(temporaryRoot);
   });
-  const stage = path.join(temporaryRoot, "stage");
+  const privateRoot = path.join(temporaryRoot, "private-environment");
+  const stage = path.join(
+    privateRoot,
+    "temp",
+    "aiautotest-opencode-runtime",
+    "generation-fixture123",
+  );
   const stateRoot = path.join(temporaryRoot, "state");
   const outputRoot = path.join(stage, ".playwright-mcp-output");
+  const stageRuntimeTemp = path.join(stage, ".aiautotest-runtime", "temp");
   const installedReleaseRoot = path.join(temporaryRoot, "installed-release");
   const installedNodePath = path.join(installedReleaseRoot, "runtime", "node", "node.exe");
-  const launcherPath = path.join(
+  const installedLauncherPath = path.join(
     installedReleaseRoot,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  const launcherPath = path.join(
+    stage,
     "config",
     "intranet-opencode",
     "bin",
@@ -553,11 +1006,18 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     mkdir(outputRoot, { recursive: true }),
     mkdir(path.join(stage, "src", "data"), { recursive: true }),
     mkdir(path.join(stage, "test-data"), { recursive: true }),
+    mkdir(stageRuntimeTemp, { recursive: true }),
     mkdir(path.dirname(installedNodePath), { recursive: true }),
+    mkdir(path.join(installedReleaseRoot, "release"), { recursive: true }),
+    mkdir(path.dirname(installedLauncherPath), { recursive: true }),
     mkdir(path.dirname(launcherPath), { recursive: true }),
   ]);
   await Promise.all([
     copyFile(process.execPath, installedNodePath),
+    copyFile(
+      path.join(root, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
+      installedLauncherPath,
+    ),
     copyFile(
       path.join(root, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
       launcherPath,
@@ -565,7 +1025,36 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     cp(path.join(root, "node_modules"), installedNodeModules, { recursive: true }),
     symlink(localBrowserRoot, installedBrowserRoot, "junction"),
   ]);
+  const installedLauncher = await readFile(installedLauncherPath);
+  const launcherDigest = createHash("sha256").update(installedLauncher).digest("hex");
   await Promise.all([
+    writeFile(path.join(stage, ".aiautotest-stage-owner.json"), `${JSON.stringify({
+      schemaVersion: "intranet-opencode-stage-owner.v1",
+      kind: "generation",
+      pid: process.pid,
+      createdAt: new Date().toISOString(),
+      ownerToken: "a".repeat(64),
+    })}\n`, "utf8"),
+    writeFile(
+      path.join(installedReleaseRoot, "release", "payload-manifest.json"),
+      `${JSON.stringify({
+        schemaVersion: "intranet-release-payload-manifest.v1",
+        files: [{
+          path: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+          size: installedLauncher.length,
+          sha256: launcherDigest,
+        }],
+      })}\n`,
+      "utf8",
+    ),
+    writeFile(
+      path.join(installedReleaseRoot, "config", "intranet-opencode-supported-combinations.json"),
+      `${JSON.stringify({
+        schemaVersion: "intranet-opencode-supported-combinations.v1",
+        combinations: [{ mcpLauncherDigest: launcherDigest }],
+      })}\n`,
+      "utf8",
+    ),
     writeFile(seedPath, [
       'import { test } from "@playwright/test";',
       'test("seed", async ({ page }) => { void page; });',
@@ -611,7 +1100,7 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   const environment = {
     ...(await createReleaseSmokeRuntimeEnvironment({
       fixtureBin: path.dirname(installedNodePath),
-      privateRoot: path.join(temporaryRoot, "private-environment"),
+      privateRoot,
     })),
     AIAUTOTEST_MCP_COMMAND_SHA256: playwrightDigest,
     AIAUTOTEST_MCP_LAUNCHER_PATH: launcherPath,
@@ -619,11 +1108,14 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     AIAUTOTEST_NODE_PATH: installedNodePath,
     AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
     AIAUTOTEST_RELEASE_SMOKE_STATE_ROOT: stateRoot,
+    AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT: path.dirname(stage),
     AIAUTOTEST_TARGET_BASE_URL: sut.url,
     NODE_PATH: installedNodeModules,
     OPENCODE_CONFIG: configPath,
     OPENCODE_MODEL: "fixture-provider/fixture-model",
     PLAYWRIGHT_BROWSERS_PATH: installedBrowserRoot,
+    TEMP: stageRuntimeTemp,
+    TMP: stageRuntimeTemp,
   };
   const result = await runChild(installedNodePath, [
     smokeOpenCode,
@@ -717,11 +1209,32 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
       phase,
       headless,
       installedReleaseRoot: observedReleaseRoot,
-    }) => ({ phase, headless, installedReleaseRoot: observedReleaseRoot })),
+      launcherPath: observedLauncherPath,
+      ownerPid,
+      ownerValid,
+      stageDirectory,
+    }) => ({
+      phase,
+      headless,
+      installedReleaseRoot: observedReleaseRoot,
+      launcherPath: observedLauncherPath,
+      ownerPid,
+      ownerValid,
+      stageDirectory,
+    })),
     [
-      { phase: "planner", headless: true, installedReleaseRoot },
-      { phase: "generator", headless: true, installedReleaseRoot },
-      { phase: "healer", headless: true, installedReleaseRoot },
+      {
+        phase: "planner", headless: true, installedReleaseRoot,
+        launcherPath, ownerPid: process.pid, ownerValid: true, stageDirectory: stage,
+      },
+      {
+        phase: "generator", headless: true, installedReleaseRoot,
+        launcherPath, ownerPid: process.pid, ownerValid: true, stageDirectory: stage,
+      },
+      {
+        phase: "healer", headless: true, installedReleaseRoot,
+        launcherPath, ownerPid: process.pid, ownerValid: true, stageDirectory: stage,
+      },
     ],
   );
   const generatedArtifact = trace.filter(({ event }) => event === "mcp-artifact");
@@ -921,6 +1434,135 @@ test("release smoke uses only the public HTTP generation journey and rejects the
     status,
   })));
 });
+
+async function createStagedMcpBindingFixture(t) {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-release-smoke-binding-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const privateRoot = path.join(temporaryRoot, "private-environment");
+  const stage = path.join(
+    privateRoot,
+    "temp",
+    "aiautotest-opencode-runtime",
+    "generation-fixture123",
+  );
+  const installedReleaseRoot = path.join(temporaryRoot, "installed-release");
+  const installedNodePath = path.join(installedReleaseRoot, "runtime", "node", "node.exe");
+  const installedLauncherPath = path.join(
+    installedReleaseRoot,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  const stagedLauncherPath = path.join(
+    stage,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  );
+  const outputRoot = path.join(stage, ".playwright-mcp-output");
+  const configPath = path.join(stage, "opencode.json");
+  const ownerPath = path.join(stage, ".aiautotest-stage-owner.json");
+  const manifestPath = path.join(installedReleaseRoot, "release", "payload-manifest.json");
+  const supportedPath = path.join(
+    installedReleaseRoot,
+    "config",
+    "intranet-opencode-supported-combinations.json",
+  );
+  const nodeModulesRoot = path.join(installedReleaseRoot, "node_modules");
+  const playwrightCliPath = path.join(nodeModulesRoot, "@playwright", "test", "cli.js");
+  const browserPath = path.join(installedReleaseRoot, "runtime", "playwright-browsers");
+  await Promise.all([
+    mkdir(path.dirname(installedLauncherPath), { recursive: true }),
+    mkdir(path.dirname(stagedLauncherPath), { recursive: true }),
+    mkdir(outputRoot, { recursive: true }),
+    mkdir(path.dirname(manifestPath), { recursive: true }),
+  ]);
+  const launcherBytes = await readFile(path.join(
+    root,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  ));
+  const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
+  const owner = {
+    schemaVersion: "intranet-opencode-stage-owner.v1",
+    kind: "generation",
+    pid: process.pid,
+    createdAt: new Date().toISOString(),
+    ownerToken: "a".repeat(64),
+  };
+  await Promise.all([
+    writeFile(installedLauncherPath, launcherBytes),
+    writeFile(stagedLauncherPath, launcherBytes),
+    writeFile(ownerPath, `${JSON.stringify(owner)}\n`, "utf8"),
+    writeFile(manifestPath, `${JSON.stringify({
+      schemaVersion: "intranet-release-payload-manifest.v1",
+      files: [{
+        path: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+        size: launcherBytes.length,
+        sha256: launcherDigest,
+      }],
+    })}\n`, "utf8"),
+    writeFile(supportedPath, `${JSON.stringify({
+      schemaVersion: "intranet-opencode-supported-combinations.v1",
+      combinations: [{ mcpLauncherDigest: launcherDigest }],
+    })}\n`, "utf8"),
+    writeFile(configPath, `${JSON.stringify({
+      mcp: {
+        "playwright-test": {
+          command: [
+            installedNodePath,
+            stagedLauncherPath,
+            installedNodePath,
+            playwrightCliPath,
+            "run-test-mcp-server",
+          ],
+        },
+      },
+    })}\n`, "utf8"),
+  ]);
+  const environment = {
+    AIAUTOTEST_MCP_LAUNCHER_PATH: stagedLauncherPath,
+    AIAUTOTEST_MCP_OUTPUT_DIR: outputRoot,
+    AIAUTOTEST_NODE_PATH: installedNodePath,
+    AIAUTOTEST_PLAYWRIGHT_CLI_PATH: playwrightCliPath,
+    AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT: path.dirname(stage),
+    NODE_PATH: nodeModulesRoot,
+    OPENCODE_CONFIG: configPath,
+    PLAYWRIGHT_BROWSERS_PATH: browserPath,
+    TEMP: path.join(privateRoot, "temp"),
+  };
+  return Object.freeze({
+    browserPath,
+    configPath,
+    environment: Object.freeze(environment),
+    installedLauncherPath,
+    installedNodePath,
+    installedReleaseRoot,
+    launcherBytes,
+    launcherDigest,
+    manifestPath,
+    nodeModulesRoot,
+    outputRoot,
+    owner: Object.freeze(owner),
+    ownerPath,
+    playwrightCliPath,
+    stage,
+    stagedLauncherPath,
+    supportedPath,
+  });
+}
+
+function verifyStagedMcpFixture(fixture) {
+  return verifyReleaseSmokeStagedMcpBinding({
+    environment: fixture.environment,
+    processPath: fixture.installedNodePath,
+    stageDirectory: fixture.stage,
+  });
+}
 
 function runChild(command, args, { cwd, env, input = "", timeout = 10_000 } = {}) {
   return new Promise((resolve, reject) => {

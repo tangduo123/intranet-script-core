@@ -161,6 +161,13 @@ export const PRODUCTION_FROZEN_RC27 = Object.freeze({
   tree: "48bb135cc57b4874ce70109ed3a886ca4528ee3f",
 });
 
+export const PRODUCTION_FROZEN_RC28 = Object.freeze({
+  candidateMirrorTagObject: "4b78795122c32e5620bdce30ce2f7bbc3edec611",
+  commit: "90efccc28a5ade03fcda9691e625c81df29ca0c2",
+  parent: PRODUCTION_FROZEN_RC27.commit,
+  tree: "078de194b8d9864da91a1b271a947cf3e0532b85",
+});
+
 export const PRODUCTION_SUPERSEDED_RC20_ATTEMPTS = Object.freeze([
   Object.freeze({
     attempt: "r1",
@@ -222,7 +229,8 @@ const FROZEN_RC24_TAG = "intranet-script-core-0.1.0-rc.24";
 const FROZEN_RC25_TAG = "intranet-script-core-0.1.0-rc.25";
 const FROZEN_RC26_TAG = "intranet-script-core-0.1.0-rc.26";
 const FROZEN_RC27_TAG = "intranet-script-core-0.1.0-rc.27";
-const CURRENT_CANDIDATE_TAG = "intranet-script-core-0.1.0-rc.28";
+const FROZEN_RC28_TAG = "intranet-script-core-0.1.0-rc.28";
+const CURRENT_CANDIDATE_TAG = "intranet-script-core-0.1.0-rc.29";
 const CANDIDATE_TAGS = Object.freeze([
   ...PRE_CANDIDATE_TAGS,
   CURRENT_CANDIDATE_TAG,
@@ -561,6 +569,17 @@ function inspectRepository(root, policy) {
   const frozenRc27Tree = frozenRc27Exists
     ? git(root, ["rev-parse", `${policy.frozenRc27.commit}^{tree}`]).stdout.trim()
     : "";
+  const frozenRc28Exists = git(root, ["cat-file", "-e", `${policy.frozenRc28.commit}^{commit}`], [0, 128])
+    .status === 0;
+  const frozenRc28AndParents = frozenRc28Exists
+    ? git(root, ["rev-list", "--parents", "--max-count=1", policy.frozenRc28.commit])
+      .stdout.trim()
+      .split(/\s+/u)
+    : [];
+  const frozenRc28Parents = frozenRc28AndParents.slice(1);
+  const frozenRc28Tree = frozenRc28Exists
+    ? git(root, ["rev-parse", `${policy.frozenRc28.commit}^{tree}`]).stdout.trim()
+    : "";
   const forbiddenAncestors = policy.forbiddenAncestors.filter((ancestor) => {
     const object = git(root, ["cat-file", "-e", `${ancestor}^{commit}`], [0, 128]);
     return object.status === 0
@@ -665,6 +684,9 @@ function inspectRepository(root, policy) {
     frozenRc27Exists,
     frozenRc27Parents,
     frozenRc27Tree,
+    frozenRc28Exists,
+    frozenRc28Parents,
+    frozenRc28Tree,
     forbiddenAncestors,
     rootEntries,
     trackedPaths,
@@ -677,7 +699,7 @@ function validateRepository(repository, policy) {
   if (repository.commitCount !== policy.expectedCommitCount) {
     violations.push({
       code: policy.stage.startsWith("candidate-") && repository.commitCount > policy.expectedCommitCount
-        ? "RC28_EXTRA_COMMIT"
+        ? "RC29_EXTRA_COMMIT"
         : "HISTORY_COMMIT_COUNT_MISMATCH",
       expected: policy.expectedCommitCount,
       actual: repository.commitCount,
@@ -1193,18 +1215,40 @@ function validateRepository(repository, policy) {
         });
       }
     }
-    if (policy.stage === "pre-candidate") {
-      if (repository.head !== policy.frozenRc27.commit) {
+    if (!repository.frozenRc28Exists) {
+      violations.push({ code: "RC28_COMMIT_MISSING", expected: policy.frozenRc28.commit });
+    } else {
+      if (repository.frozenRc28Tree !== policy.frozenRc28.tree) {
         violations.push({
-          code: "RC27_PRE_CANDIDATE_HEAD_MISMATCH",
-          expected: policy.frozenRc27.commit,
+          code: "RC28_TREE_MISMATCH",
+          expected: policy.frozenRc28.tree,
+          actual: repository.frozenRc28Tree,
+        });
+      }
+      if (
+        repository.frozenRc28Parents.length !== 1
+        || repository.frozenRc28Parents[0] !== policy.frozenRc28.parent
+        || policy.frozenRc28.parent !== policy.frozenRc27.commit
+      ) {
+        violations.push({
+          code: "RC28_PARENT_COMMIT_MISMATCH",
+          expected: [policy.frozenRc27.commit],
+          actual: repository.frozenRc28Parents,
+        });
+      }
+    }
+    if (policy.stage === "pre-candidate") {
+      if (repository.head !== policy.frozenRc28.commit) {
+        violations.push({
+          code: "RC28_PRE_CANDIDATE_HEAD_MISMATCH",
+          expected: policy.frozenRc28.commit,
           actual: repository.head,
         });
       }
-    } else if (repository.headParents[0] !== policy.frozenRc27.commit) {
+    } else if (repository.headParents[0] !== policy.frozenRc28.commit) {
       violations.push({
-        code: "RC28_PARENT_COMMIT_MISMATCH",
-        expected: policy.frozenRc27.commit,
+        code: "RC29_PARENT_COMMIT_MISMATCH",
+        expected: policy.frozenRc28.commit,
         actual: repository.headParents[0],
       });
     }
@@ -1237,6 +1281,13 @@ function validateRepository(repository, policy) {
       violations.push({
         code: "RC24_TAG_REF_FORBIDDEN",
         tag: FROZEN_RC24_TAG,
+      });
+    }
+    if (actualTagNames.includes(FROZEN_RC28_TAG)) {
+      violations.push({
+        code: "RC28_TAG_REF_FORBIDDEN",
+        tag: FROZEN_RC28_TAG,
+        candidateMirrorTagObject: policy.frozenRc28.candidateMirrorTagObject,
       });
     }
     const missingTagNames = policy.expectedTags.filter((name) => !actualTagNames.includes(name));
@@ -1299,12 +1350,12 @@ function validateRepository(repository, policy) {
         && missingTagNames[0] === expectedCurrentCandidateTag
         && unexpectedTagNames.length === 0
       ) {
-        violations.push({ code: "RC28_TAG_MISSING", expected: expectedCurrentCandidateTag });
+        violations.push({ code: "RC29_TAG_MISSING", expected: expectedCurrentCandidateTag });
       } else {
         const mismatchCode = policy.stage.startsWith("candidate-")
-          ? "RC28_TAG_SET_MISMATCH"
+          ? "RC29_TAG_SET_MISMATCH"
           : unexpectedTagNames.includes(CANDIDATE_TAGS.at(-1))
-            ? "RC28_PRE_CANDIDATE_TAG_SET_MISMATCH"
+            ? "RC29_PRE_CANDIDATE_TAG_SET_MISMATCH"
             : "TAG_SET_MISMATCH";
         violations.push({
           code: mismatchCode,
@@ -1317,7 +1368,7 @@ function validateRepository(repository, policy) {
         if (tag.objectType !== "tag") {
           violations.push({
             code: tag.name === expectedCurrentCandidateTag
-              ? "RC28_TAG_NOT_ANNOTATED"
+              ? "RC29_TAG_NOT_ANNOTATED"
               : tag.name === FROZEN_RC11_TAG
                 ? "RC11_TAG_NOT_ANNOTATED"
                 : tag.name === FROZEN_RC14_TAG
@@ -1366,7 +1417,7 @@ function validateRepository(repository, policy) {
       const frozenRc25Tag = repository.tags.find(({ name }) => name === FROZEN_RC25_TAG);
       const frozenRc26Tag = repository.tags.find(({ name }) => name === FROZEN_RC26_TAG);
       const frozenRc27Tag = repository.tags.find(({ name }) => name === FROZEN_RC27_TAG);
-      const rc28Tag = policy.stage === "candidate-sealed"
+      const rc29Tag = policy.stage === "candidate-sealed"
         ? repository.tags.find(({ name }) => name === expectedCurrentCandidateTag)
         : null;
       if (rc4Tag.objectType === "tag" && rc4Tag.objectId !== policy.frozenRc4.tagObject) {
@@ -2070,32 +2121,32 @@ function validateRepository(repository, policy) {
           actual: frozenRc27Tag.targetObjectId,
         });
       }
-      if (rc28Tag?.objectType === "tag" && rc28Tag.embeddedTagName !== rc28Tag.name) {
+      if (rc29Tag?.objectType === "tag" && rc29Tag.embeddedTagName !== rc29Tag.name) {
         violations.push({
-          code: "RC28_TAG_NAME_MISMATCH",
-          tag: rc28Tag.name,
-          expected: rc28Tag.name,
-          actual: rc28Tag.embeddedTagName,
+          code: "RC29_TAG_NAME_MISMATCH",
+          tag: rc29Tag.name,
+          expected: rc29Tag.name,
+          actual: rc29Tag.embeddedTagName,
         });
       }
-      if (rc28Tag?.objectType === "tag" && rc28Tag.targetObjectType !== "commit") {
+      if (rc29Tag?.objectType === "tag" && rc29Tag.targetObjectType !== "commit") {
         violations.push({
-          code: "RC28_TAG_TARGET_MISMATCH",
-          tag: rc28Tag.name,
+          code: "RC29_TAG_TARGET_MISMATCH",
+          tag: rc29Tag.name,
           expectedType: "commit",
-          actualType: rc28Tag.targetObjectType,
+          actualType: rc29Tag.targetObjectType,
           expectedObject: repository.head,
-          actualObject: rc28Tag.targetObjectId,
+          actualObject: rc29Tag.targetObjectId,
         });
       } else if (
-        rc28Tag?.objectType === "tag"
-        && rc28Tag.targetObjectId !== repository.head
+        rc29Tag?.objectType === "tag"
+        && rc29Tag.targetObjectId !== repository.head
       ) {
         violations.push({
-          code: "RC28_TAG_COMMIT_MISMATCH",
-          tag: rc28Tag.name,
+          code: "RC29_TAG_COMMIT_MISMATCH",
+          tag: rc29Tag.name,
           expected: repository.head,
-          actual: rc28Tag.targetObjectId,
+          actual: rc29Tag.targetObjectId,
         });
       }
     }
@@ -2152,6 +2203,7 @@ export function guardRepository(
     frozenRc25 = PRODUCTION_FROZEN_RC25,
     frozenRc26 = PRODUCTION_FROZEN_RC26,
     frozenRc27 = PRODUCTION_FROZEN_RC27,
+    frozenRc28 = PRODUCTION_FROZEN_RC28,
     supersededRc20Attempts = PRODUCTION_SUPERSEDED_RC20_ATTEMPTS,
   } = {},
 ) {
@@ -2181,11 +2233,12 @@ export function guardRepository(
     frozenRc25,
     frozenRc26,
     frozenRc27,
+    frozenRc28,
     supersededRc20Attempts,
   };
   const repository = inspectRepository(root, basePolicy);
   const hasCurrentCandidateTag = repository.tags.some(({ name }) => name === CURRENT_CANDIDATE_TAG);
-  const stage = repository.commitCount <= 23
+  const stage = repository.commitCount <= 24
     ? "pre-candidate"
     : hasCurrentCandidateTag
       ? "candidate-sealed"
@@ -2193,11 +2246,11 @@ export function guardRepository(
   const policy = {
     ...basePolicy,
     stage,
-    expectedCommitCount: stage === "pre-candidate" ? 23 : 24,
+    expectedCommitCount: stage === "pre-candidate" ? 24 : 25,
     expectedTags: stage === "candidate-sealed" ? CANDIDATE_TAGS : PRE_CANDIDATE_TAGS,
   };
   const violations = validateRepository(repository, policy);
-  const currentRc28Tag = stage === "candidate-sealed"
+  const currentRc29Tag = stage === "candidate-sealed"
     ? repository.tags.find(({ name }) => name === CANDIDATE_TAGS.at(-1)) ?? null
     : null;
   return {
@@ -2280,15 +2333,18 @@ export function guardRepository(
       frozenRc27Exists: repository.frozenRc27Exists,
       frozenRc27Parents: repository.frozenRc27Parents,
       frozenRc27Tree: repository.frozenRc27Tree,
+      frozenRc28Exists: repository.frozenRc28Exists,
+      frozenRc28Parents: repository.frozenRc28Parents,
+      frozenRc28Tree: repository.frozenRc28Tree,
       forbiddenAncestors: repository.forbiddenAncestors,
       rootEntries: repository.rootEntries,
       trackedPathCount: repository.trackedPaths.length,
       tags: repository.tags,
-      currentRc28: stage.startsWith("candidate-")
+      currentRc29: stage.startsWith("candidate-")
         ? {
             commit: repository.head,
             parents: repository.headParents,
-            tag: currentRc28Tag,
+            tag: currentRc29Tag,
           }
         : null,
     },
@@ -2319,9 +2375,10 @@ export function guardRepository(
       frozenRc25: policy.frozenRc25,
       frozenRc26: policy.frozenRc26,
       frozenRc27: policy.frozenRc27,
+      frozenRc28: policy.frozenRc28,
       supersededRc20Attempts: policy.supersededRc20Attempts,
-      currentRc28: {
-        expectedParent: policy.frozenRc27.commit,
+      currentRc29: {
+        expectedParent: policy.frozenRc28.commit,
         expectedTag: CANDIDATE_TAGS.at(-1),
       },
       allowedRootEntries: policy.allowedRootEntries,

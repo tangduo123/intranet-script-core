@@ -7,6 +7,7 @@ using System.Threading;
 public static class IntranetReleaseSmokeOpenCode
 {
     private const string DriverPath = "__AIAUTOTEST_DRIVER_PATH__";
+    private const string StagingRoot = "__AIAUTOTEST_STAGING_ROOT__";
     private const string StateRoot = "__AIAUTOTEST_STATE_ROOT__";
 
     public static int Main(string[] args)
@@ -34,6 +35,7 @@ public static class IntranetReleaseSmokeOpenCode
         start.RedirectStandardOutput = true;
         start.RedirectStandardError = true;
         start.EnvironmentVariables["AIAUTOTEST_RELEASE_SMOKE_STATE_ROOT"] = StateRoot;
+        start.EnvironmentVariables["AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT"] = StagingRoot;
         start.EnvironmentVariables.Remove("AIAUTOTEST_RELEASE_SMOKE_DEBUG");
         start.EnvironmentVariables.Remove("AIAUTOTEST_RELEASE_SMOKE_SKIP_MCP");
 

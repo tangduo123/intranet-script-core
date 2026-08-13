@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -33,6 +34,13 @@ const smokeShimSourcePath = path.join(
   "fixtures",
   "intranet-release-smoke-opencode-shim.cs",
 );
+const MCP_LAUNCHER_RELATIVE_PATH = path.join(
+  "config",
+  "intranet-opencode",
+  "bin",
+  "playwright-mcp-launcher.mjs",
+);
+const STAGE_OWNER_RELATIVE_PATH = ".aiautotest-stage-owner.json";
 
 const COMMAND_OPTIONS = Object.freeze([
   "archive",
@@ -100,6 +108,7 @@ export async function compileReleaseSmokeOpenCode({
   environment,
   outputPath,
   sourcePath,
+  stagingRoot,
   stateRoot,
 }) {
   if (process.platform !== "win32") {
@@ -119,6 +128,7 @@ export async function compileReleaseSmokeOpenCode({
     driverPath,
     outputPath,
     sourcePath,
+    stagingRoot,
     stateRoot,
   }).map(([key, value]) => [key, requireAbsolutePath(value, key)]));
   if (path.extname(paths.outputPath).toLowerCase() !== ".exe") {
@@ -130,8 +140,10 @@ export async function compileReleaseSmokeOpenCode({
   await mkdir(paths.stateRoot, { recursive: true });
   const template = await readFile(paths.sourcePath, "utf8");
   const driverToken = "__AIAUTOTEST_DRIVER_PATH__";
+  const stagingToken = "__AIAUTOTEST_STAGING_ROOT__";
   const stateToken = "__AIAUTOTEST_STATE_ROOT__";
   if (countOccurrences(template, driverToken) !== 1
+    || countOccurrences(template, stagingToken) !== 1
     || countOccurrences(template, stateToken) !== 1) {
     throw smokeError(
       "RELEASE_SMOKE_NATIVE_FIXTURE_INVALID",
@@ -140,6 +152,7 @@ export async function compileReleaseSmokeOpenCode({
   }
   const source = template
     .replace(driverToken, csharpString(paths.driverPath))
+    .replace(stagingToken, csharpString(paths.stagingRoot))
     .replace(stateToken, csharpString(paths.stateRoot));
   const sourceBase64 = Buffer.from(source, "utf8").toString("base64");
   const outputBase64 = Buffer.from(paths.outputPath, "utf8").toString("base64");
@@ -509,6 +522,389 @@ function rawSha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+export async function verifyReleaseSmokeStagedMcpBinding({
+  environment = process.env,
+  isProcessAlive = defaultIsProcessAlive,
+  processPath = process.execPath,
+  stageDirectory,
+}) {
+  if (!environment || typeof environment !== "object" || Array.isArray(environment)
+    || typeof isProcessAlive !== "function") {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke MCP binding inputs are invalid.",
+      2,
+    );
+  }
+  const stage = requireAbsolutePath(stageDirectory, "generation stage");
+  const stagingRoot = requireEnvironmentPath(
+    environment,
+    "AIAUTOTEST_RELEASE_SMOKE_STAGING_ROOT",
+  );
+  const nodePath = requireEnvironmentPath(environment, "AIAUTOTEST_NODE_PATH");
+  const releaseRoot = path.dirname(path.dirname(path.dirname(nodePath)));
+  const expected = Object.freeze({
+    browserPath: path.join(releaseRoot, "runtime", "playwright-browsers"),
+    configPath: path.join(stage, "opencode.json"),
+    installedLauncherPath: path.join(releaseRoot, MCP_LAUNCHER_RELATIVE_PATH),
+    launcherPath: path.join(stage, MCP_LAUNCHER_RELATIVE_PATH),
+    mcpOutputPath: path.join(stage, ".playwright-mcp-output"),
+    nodeModulesRoot: path.join(releaseRoot, "node_modules"),
+    nodePath: path.join(releaseRoot, "runtime", "node", "node.exe"),
+    playwrightCliPath: path.join(releaseRoot, "node_modules", "@playwright", "test", "cli.js"),
+  });
+  await Promise.all([
+    assertRealDirectory(stagingRoot, "RELEASE_SMOKE_MCP_BINDING_INVALID"),
+    assertRealDirectory(stage, "RELEASE_SMOKE_MCP_BINDING_INVALID"),
+  ]);
+  if (!/^generation-[a-zA-Z0-9_-]{6,128}$/u.test(path.basename(stage))
+    || !pathsEqual(path.dirname(stage), stagingRoot)
+    || !isStrictlyInside(stagingRoot, stage)
+    || pathsOverlap(stagingRoot, releaseRoot)
+    || pathsOverlap(stage, releaseRoot)
+    || !pathsEqual(nodePath, expected.nodePath)
+    || !pathsEqual(processPath, expected.nodePath)
+    || !pathsEqual(environment.AIAUTOTEST_MCP_LAUNCHER_PATH, expected.launcherPath)
+    || !pathsEqual(environment.AIAUTOTEST_PLAYWRIGHT_CLI_PATH, expected.playwrightCliPath)
+    || !pathsEqual(environment.NODE_PATH, expected.nodeModulesRoot)
+    || !pathsEqual(environment.PLAYWRIGHT_BROWSERS_PATH, expected.browserPath)
+    || !pathsEqual(environment.OPENCODE_CONFIG, expected.configPath)
+    || !pathsEqual(environment.AIAUTOTEST_MCP_OUTPUT_DIR, expected.mcpOutputPath)) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke MCP tooling is not bound to one private generation stage.",
+    );
+  }
+  await assertRealDirectory(expected.mcpOutputPath, "RELEASE_SMOKE_MCP_BINDING_INVALID");
+
+  const ownerBytes = await readRegularNoLinkFile(
+    path.join(stage, STAGE_OWNER_RELATIVE_PATH),
+    { code: "RELEASE_SMOKE_MCP_BINDING_INVALID", maxBytes: 4096 },
+  );
+  let owner;
+  try {
+    owner = JSON.parse(ownerBytes.toString("utf8"));
+  } catch (error) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke generation stage owner is invalid.",
+      1,
+      error,
+    );
+  }
+  const createdAtMs = Date.parse(String(owner?.createdAt || ""));
+  let ownerProcessAlive = false;
+  try {
+    ownerProcessAlive = owner?.pid > 0 && await isProcessAlive(owner.pid);
+  } catch {
+    ownerProcessAlive = false;
+  }
+  if (!hasExactKeys(owner, ["createdAt", "kind", "ownerToken", "pid", "schemaVersion"])
+    || owner.schemaVersion !== "intranet-opencode-stage-owner.v1"
+    || owner.kind !== "generation"
+    || !Number.isSafeInteger(owner.pid)
+    || owner.pid <= 0
+    || !Number.isFinite(createdAtMs)
+    || new Date(createdAtMs).toISOString() !== owner.createdAt
+    || !/^[a-f0-9]{64}$/u.test(String(owner.ownerToken || ""))
+    || !ownerProcessAlive) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke generation stage owner is invalid.",
+    );
+  }
+
+  const installedLauncher = await readRegularNoLinkFile(expected.installedLauncherPath, {
+    code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    maxBytes: 1024 * 1024,
+  });
+  const installedLauncherSha256 = rawSha256(installedLauncher);
+  const [manifestBytes, supportedBytes] = await Promise.all([
+    readRegularNoLinkFile(path.join(releaseRoot, "release", "payload-manifest.json"), {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 8 * 1024 * 1024,
+    }),
+    readRegularNoLinkFile(path.join(
+      releaseRoot,
+      "config",
+      "intranet-opencode-supported-combinations.json",
+    ), {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+  ]);
+  let manifest;
+  let supported;
+  try {
+    manifest = JSON.parse(manifestBytes.toString("utf8"));
+    supported = JSON.parse(supportedBytes.toString("utf8"));
+  } catch (error) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke MCP binding metadata is invalid.",
+      1,
+      error,
+    );
+  }
+  const manifestEntries = Array.isArray(manifest?.files)
+    ? manifest.files.filter(({ path: filePath }) => filePath === MCP_LAUNCHER_RELATIVE_PATH.replaceAll("\\", "/"))
+    : [];
+  const combination = supported?.combinations?.[0];
+  if (manifest?.schemaVersion !== "intranet-release-payload-manifest.v1"
+    || manifestEntries.length !== 1
+    || !Number.isSafeInteger(manifestEntries[0]?.size)
+    || manifestEntries[0].size <= 0
+    || !/^[a-f0-9]{64}$/u.test(String(manifestEntries[0]?.sha256 || ""))
+    || supported?.schemaVersion !== "intranet-opencode-supported-combinations.v1"
+    || !Array.isArray(supported.combinations)
+    || supported.combinations.length !== 1
+    || !/^[a-f0-9]{64}$/u.test(String(combination?.mcpLauncherDigest || ""))
+    || installedLauncher.length !== manifestEntries[0].size
+    || installedLauncherSha256 !== manifestEntries[0].sha256
+    || installedLauncherSha256 !== combination.mcpLauncherDigest) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The installed MCP launcher does not match the release identity.",
+    );
+  }
+  const [stagedLauncher, configBytes] = await Promise.all([
+    readRegularNoLinkFile(expected.launcherPath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.configPath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+  ]);
+  const stagedLauncherSha256 = rawSha256(stagedLauncher);
+  if (stagedLauncher.length !== installedLauncher.length
+    || stagedLauncherSha256 !== installedLauncherSha256) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The staged MCP launcher is not an exact copy of the installed release asset.",
+    );
+  }
+  let config;
+  try {
+    config = JSON.parse(configBytes.toString("utf8"));
+  } catch (error) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The staged MCP command is invalid.",
+      1,
+      error,
+    );
+  }
+  const configured = config?.mcp?.["playwright-test"]?.command;
+  if (!Array.isArray(configured) || configured.length !== 5) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The staged MCP command is invalid.",
+    );
+  }
+  const command = configured.map((value) => {
+    const match = String(value).match(/^\{env:([A-Z][A-Z0-9_]*)\}$/u);
+    return match ? String(environment[match[1]] || "") : String(value);
+  });
+  const expectedCommand = [
+    expected.nodePath,
+    expected.launcherPath,
+    expected.nodePath,
+    expected.playwrightCliPath,
+    "run-test-mcp-server",
+  ];
+  if (!command.slice(0, 4).every(path.isAbsolute)
+    || command.slice(0, 4).some((value, index) => !pathsEqual(value, expectedCommand[index]))
+    || command[4] !== expectedCommand[4]) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The staged MCP command binding drifted.",
+    );
+  }
+  const launcherSource = stagedLauncher.toString("utf8");
+  const headless = /\[trustedCli,\s*serverCommand,\s*"--headless"\]/u.test(launcherSource);
+  if (!headless) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The staged MCP launcher is not headless-bound.",
+    );
+  }
+  return Object.freeze({
+    browserPath: expected.browserPath,
+    command: Object.freeze(expectedCommand),
+    configPath: expected.configPath,
+    headless,
+    installedLauncherBytes: installedLauncher.length,
+    installedLauncherPath: expected.installedLauncherPath,
+    installedLauncherSha256,
+    installedReleaseRoot: releaseRoot,
+    launcherBytes: stagedLauncher.length,
+    launcherPath: expected.launcherPath,
+    launcherSha256: stagedLauncherSha256,
+    mcpOutputPath: expected.mcpOutputPath,
+    nodeModulesRoot: expected.nodeModulesRoot,
+    nodePath: expected.nodePath,
+    nodePathMatchesProcess: true,
+    ownerDigest: rawSha256(ownerBytes),
+    ownerPid: owner.pid,
+    ownerValid: true,
+    playwrightCliPath: expected.playwrightCliPath,
+    stageDirectory: stage,
+    supportedLauncherSha256: combination.mcpLauncherDigest,
+  });
+}
+
+export function verifyReleaseSmokeTraceStageBindings({
+  connections,
+  expectedOwnerPid,
+  expectedStagingRoot,
+  installedReleaseRoot,
+}) {
+  const stagingRoot = requireAbsolutePath(expectedStagingRoot, "OpenCode staging root");
+  const releaseRoot = requireAbsolutePath(installedReleaseRoot, "installed release root");
+  if (!Array.isArray(connections)
+    || connections.length !== 6
+    || !Number.isSafeInteger(expectedOwnerPid)
+    || expectedOwnerPid <= 0) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_INCOMPLETE",
+      "The release smoke generation stage evidence is invalid.",
+    );
+  }
+  for (const connection of connections) {
+    const stage = String(connection?.stageDirectory || "");
+    if (!path.isAbsolute(stage)
+      || !/^generation-[a-zA-Z0-9_-]{6,128}$/u.test(path.basename(stage))
+      || !isStrictlyInside(stagingRoot, stage)
+      || !pathsEqual(path.dirname(stage), stagingRoot)
+      || pathsOverlap(stage, releaseRoot)
+      || connection.ownerValid !== true
+      || connection.ownerPid !== expectedOwnerPid
+      || !/^[a-f0-9]{64}$/u.test(String(connection.ownerDigest || ""))
+      || !/^[a-f0-9]{64}$/u.test(String(connection.launcherSha256 || ""))
+      || !/^[a-f0-9]{64}$/u.test(String(connection.installedLauncherSha256 || ""))
+      || !/^[a-f0-9]{64}$/u.test(String(connection.supportedLauncherSha256 || ""))
+      || connection.launcherSha256 !== connection.installedLauncherSha256
+      || connection.launcherSha256 !== connection.supportedLauncherSha256
+      || !pathsEqual(connection.launcherPath, path.join(stage, MCP_LAUNCHER_RELATIVE_PATH))
+      || !pathsEqual(connection.configPath, path.join(stage, "opencode.json"))
+      || !pathsEqual(connection.mcpOutputPath, path.join(stage, ".playwright-mcp-output"))) {
+      throw smokeError(
+        "RELEASE_SMOKE_MCP_INCOMPLETE",
+        "The release smoke MCP trace escaped its private generation stage.",
+      );
+    }
+  }
+  const stages = [];
+  for (let index = 0; index < connections.length; index += 3) {
+    const scenario = connections.slice(index, index + 3);
+    if (!scenario.every((connection) => (
+      pathsEqual(connection.stageDirectory, scenario[0].stageDirectory)
+      && connection.ownerDigest === scenario[0].ownerDigest
+      && connection.launcherSha256 === scenario[0].launcherSha256
+      && connection.installedLauncherSha256 === scenario[0].installedLauncherSha256
+      && connection.supportedLauncherSha256 === scenario[0].supportedLauncherSha256
+    ))) {
+      throw smokeError(
+        "RELEASE_SMOKE_MCP_INCOMPLETE",
+        "One release smoke scenario crossed generation stages.",
+      );
+    }
+    stages.push(Object.freeze({
+      launcherDigest: scenario[0].launcherSha256,
+      ownerDigest: scenario[0].ownerDigest,
+      ownerValid: true,
+      stageDigest: rawSha256(String(scenario[0].stageDirectory).toLowerCase()),
+    }));
+  }
+  if (pathsEqual(connections[0].stageDirectory, connections[3].stageDirectory)
+    || connections[0].ownerDigest === connections[3].ownerDigest) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_INCOMPLETE",
+      "The release smoke scenarios did not use distinct generation stage owners.",
+    );
+  }
+  return Object.freeze(stages);
+}
+
+function requireEnvironmentPath(environment, key) {
+  const value = String(environment?.[key] || "");
+  if (!path.isAbsolute(value)) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      "The release smoke MCP tooling path is invalid.",
+    );
+  }
+  return path.resolve(value);
+}
+
+async function readRegularNoLinkFile(filePath, { code, maxBytes }) {
+  const resolved = path.resolve(filePath);
+  const before = await lstat(resolved).catch(() => null);
+  if (!before?.isFile()
+    || before.isSymbolicLink()
+    || before.nlink !== 1
+    || !Number.isSafeInteger(maxBytes)
+    || maxBytes < 1
+    || before.size < 1
+    || before.size > maxBytes) {
+    throw smokeError(code, "An expected release smoke file is missing or unsafe.");
+  }
+  const actual = await realpath(resolved).catch(() => "");
+  if (!actual || !pathsEqual(actual, resolved)) {
+    throw smokeError(code, "An expected release smoke file is redirected.");
+  }
+  const bytes = await readFile(resolved);
+  const after = await lstat(resolved).catch(() => null);
+  if (!after?.isFile()
+    || after.isSymbolicLink()
+    || after.nlink !== 1
+    || after.dev !== before.dev
+    || after.ino !== before.ino
+    || after.size !== before.size
+    || bytes.length !== before.size) {
+    throw smokeError(code, "An expected release smoke file changed during verification.");
+  }
+  return bytes;
+}
+
+function defaultIsProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+function hasExactKeys(value, expected) {
+  return Boolean(value)
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && canonicalJson(Object.keys(value).sort()) === canonicalJson([...expected].sort());
+}
+
+function pathsOverlap(left, right) {
+  return isInsideOrSame(left, right) || isInsideOrSame(right, left);
+}
+
+function isInsideOrSame(root, candidate) {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === ""
+    || (relative !== ".."
+      && !relative.startsWith(`..${path.sep}`)
+      && !path.isAbsolute(relative));
+}
+
+function isStrictlyInside(root, candidate) {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return Boolean(relative)
+    && relative !== ".."
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative);
+}
+
 export async function createReleaseSmokeRuntimeEnvironment({
   fixtureBin,
   hostEnv = process.env,
@@ -736,6 +1132,7 @@ export async function runReleaseArtifactCanary(input) {
       environment: runtimeEnvironment,
       outputPath: nativeFixturePath,
       sourcePath: smokeShimSourcePath,
+      stagingRoot: path.join(runtimeEnvironment.TEMP, "aiautotest-opencode-runtime"),
       stateRoot: fixtureStateRoot,
     });
     const lifecycle = [];
@@ -803,7 +1200,12 @@ export async function runReleaseArtifactCanary(input) {
           targetBaseUrl,
         });
         const trace = await readAndVerifySmokeTrace({
+          expectedOwnerPid: health.pid,
           expectedReleaseRoot,
+          expectedStagingRoot: path.join(
+            runtimeEnvironment.TEMP,
+            "aiautotest-opencode-runtime",
+          ),
           expectedTargetBaseUrl: targetBaseUrl,
           stateRoot: fixtureStateRoot,
         });
@@ -844,6 +1246,7 @@ export async function runReleaseArtifactCanary(input) {
       installedHealth: {
         schemaVersion: health.schemaVersion,
         ok: health.ok,
+        ownerPidBound: true,
         releaseDigest: health.releaseDigest,
         releaseId: health.releaseId,
       },
@@ -977,8 +1380,15 @@ async function assertRegularFile(filePath, code) {
 }
 
 async function assertRealDirectory(directoryPath, code) {
-  const info = await lstat(directoryPath).catch(() => null);
-  if (!info?.isDirectory() || info.isSymbolicLink()) {
+  const resolved = path.resolve(directoryPath);
+  const info = await lstat(resolved).catch(() => null);
+  const actual = info?.isDirectory() && !info.isSymbolicLink()
+    ? await realpath(resolved).catch(() => "")
+    : "";
+  if (!info?.isDirectory()
+    || info.isSymbolicLink()
+    || !actual
+    || !pathsEqual(actual, resolved)) {
     throw smokeError(code, "An expected release smoke directory is missing or unsafe.");
   }
 }
@@ -1020,7 +1430,9 @@ async function waitForInstalledHealth({ controlBaseUrl, releaseDigest, releaseId
       if (response.status === 200
         && health?.ok === true
         && health.releaseDigest === releaseDigest
-        && health.releaseId === releaseId) return health;
+        && health.releaseId === releaseId
+        && Number.isSafeInteger(health.pid)
+        && health.pid > 0) return health;
     } catch {
       // The shipped start operation may return immediately before the listener accepts a request.
     }
@@ -1032,8 +1444,18 @@ async function waitForInstalledHealth({ controlBaseUrl, releaseDigest, releaseId
   );
 }
 
-async function readAndVerifySmokeTrace({ expectedReleaseRoot, expectedTargetBaseUrl, stateRoot }) {
+async function readAndVerifySmokeTrace({
+  expectedOwnerPid,
+  expectedReleaseRoot,
+  expectedStagingRoot,
+  expectedTargetBaseUrl,
+  stateRoot,
+}) {
   const installedReleaseRoot = requireAbsolutePath(expectedReleaseRoot, "installed release root");
+  const stagingRoot = requireAbsolutePath(expectedStagingRoot, "OpenCode staging root");
+  if (!Number.isSafeInteger(expectedOwnerPid) || expectedOwnerPid <= 0) {
+    throw smokeError("RELEASE_SMOKE_TRACE_INVALID", "The installed service PID is invalid.");
+  }
   const expectedTargetUrl = requireLoopbackHttpUrl(
     expectedTargetBaseUrl,
     "expected trace target",
@@ -1073,12 +1495,9 @@ async function readAndVerifySmokeTrace({ expectedReleaseRoot, expectedTargetBase
   const connections = events.filter(({ event }) => event === "mcp-connected");
   const expectedPhases = ["planner", "generator", "healer", "planner", "generator", "healer"];
   const expectedNodePath = path.join(installedReleaseRoot, "runtime", "node", "node.exe");
-  const expectedLauncherPath = path.join(
+  const expectedInstalledLauncherPath = path.join(
     installedReleaseRoot,
-    "config",
-    "intranet-opencode",
-    "bin",
-    "playwright-mcp-launcher.mjs",
+    MCP_LAUNCHER_RELATIVE_PATH,
   );
   const expectedPlaywrightCliPath = path.join(
     installedReleaseRoot,
@@ -1088,8 +1507,14 @@ async function readAndVerifySmokeTrace({ expectedReleaseRoot, expectedTargetBase
     "cli.js",
   );
   const expectedBrowserPath = path.join(installedReleaseRoot, "runtime", "playwright-browsers");
-  const launcherSha256 = rawSha256(await readFile(expectedLauncherPath));
+  const launcherSha256 = rawSha256(await readFile(expectedInstalledLauncherPath));
   const playwrightCliSha256 = rawSha256(await readFile(expectedPlaywrightCliPath));
+  const stages = verifyReleaseSmokeTraceStageBindings({
+    connections,
+    expectedOwnerPid,
+    expectedStagingRoot: stagingRoot,
+    installedReleaseRoot,
+  });
   if (connections.length !== 6
     || connections.some((connection, index) => (
       connection.phase !== expectedPhases[index]
@@ -1097,16 +1522,21 @@ async function readAndVerifySmokeTrace({ expectedReleaseRoot, expectedTargetBase
       || connection.browserPathConfigured !== true
       || connection.nodePathMatchesProcess !== true
       || !pathsEqual(connection.installedReleaseRoot, installedReleaseRoot)
+      || !pathsEqual(connection.installedLauncherPath, expectedInstalledLauncherPath)
       || !pathsEqual(connection.nodePath, expectedNodePath)
-      || !pathsEqual(connection.launcherPath, expectedLauncherPath)
       || !pathsEqual(connection.playwrightCliPath, expectedPlaywrightCliPath)
       || !pathsEqual(connection.browserPath, expectedBrowserPath)
       || connection.launcherSha256 !== launcherSha256
+      || connection.installedLauncherSha256 !== launcherSha256
+      || connection.supportedLauncherSha256 !== launcherSha256
+      || connection.launcherBytes !== connection.installedLauncherBytes
+      || !Number.isSafeInteger(connection.launcherBytes)
+      || connection.launcherBytes < 1
       || connection.playwrightCliSha256 !== playwrightCliSha256
       || connection.targetBaseUrl !== expectedTargetUrl
     ))) throw smokeError(
     "RELEASE_SMOKE_MCP_INCOMPLETE",
-    "The release smoke did not prove the installed MCP/headless/browser binding.",
+    "The release smoke did not prove the staged MCP/headless/browser binding.",
   );
   const expectedTools = [
     "planner_setup_page",
@@ -1173,9 +1603,11 @@ async function readAndVerifySmokeTrace({ expectedReleaseRoot, expectedTargetBase
       phases: expectedPhases,
       headless: true,
       browserPathConfigured: true,
-      installedReleaseRootBound: true,
+      installedToolingBound: true,
+      stagedLauncherBound: true,
       targetBound: true,
       launcherDigests: [launcherSha256],
+      generationStages: Object.freeze(stages),
       playwrightCliDigests: [playwrightCliSha256],
       generatedSpecArtifacts: Object.freeze(safeArtifacts),
       testRuns: Object.freeze(safeTestRuns),
