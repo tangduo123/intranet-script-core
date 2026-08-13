@@ -9,7 +9,7 @@
       "playwrightVersion": "1.61.0",
       "playwrightSpecParserDigest": "9201df11ae9c9ee1febd587c5013c4f862aa7e9981b92b86ccbbbd37e71f9124",
       "cliContractVersion": "opencode-json-v1",
-      "exportContractVersion": "opencode-export-role-transcript-v1",
+      "exportContractVersion": "opencode-export-role-transcript-v2",
       "generationOutputProtocolVersion": "playwright-role-output.v2",
       "roleContractVersion": "playwright-1.61.0-official-pgh-v5",
       "agentToolContractVersion": "playwright-1.61.0-opencode-exact-official-v1",

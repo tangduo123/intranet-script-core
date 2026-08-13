@@ -5341,6 +5341,79 @@ test("an unknown generation failure keeps only its safe governance reference", a
   assert.equal(JSON.stringify(generated.body).includes("private"), false);
 });
 
+test("role-tool diagnostics retain only reviewed metadata across HTTP and governance", async (t) => {
+  const combination = fixtureCombination();
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error("The exported role tool has not settled.");
+        error.status = 502;
+        error.code = "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED";
+        error.details = {
+          attemptCount: 3,
+          eventIndex: 7,
+          predicate: "TOOL_STATE_NOT_SETTLED",
+          role: "generator",
+          statusCategory: "running",
+          tool: "TOP-SECRET-TOOL-NAME",
+          toolName: "TOP-SECRET-TOOL-NAME",
+          input: { password: "TOP-SECRET-INPUT" },
+          output: "TOP-SECRET-OUTPUT",
+          secret: "TOP-SECRET-SENTINEL",
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-safe-role-tool-details-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  const expectedDetails = {
+    attemptCount: 3,
+    eventIndex: 7,
+    predicate: "TOOL_STATE_NOT_SETTLED",
+    role: "generator",
+    statusCategory: "running",
+  };
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [502, "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED"],
+  );
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "agent-flow");
+  assert.match(diagnostics.auditId, /^AUD-\d{6}$/);
+  const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
+  assert.equal(failure.failureCode, "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED");
+  assert.equal(failure.failurePhase, "agent-flow");
+  assert.deepEqual(failure.failureDetails, expectedDetails);
+  for (const observable of [JSON.stringify(generated.body), JSON.stringify(failure)]) {
+    assert.equal(observable.includes("TOP-SECRET-TOOL-NAME"), false);
+    assert.equal(observable.includes("TOP-SECRET-INPUT"), false);
+    assert.equal(observable.includes("TOP-SECRET-OUTPUT"), false);
+    assert.equal(observable.includes("TOP-SECRET-SENTINEL"), false);
+  }
+});
+
 test("a role-harness policy failure returns one stable redacted contract code", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({

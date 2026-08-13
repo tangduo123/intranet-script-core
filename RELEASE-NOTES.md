@@ -1,3 +1,72 @@
+# intranet-script-core 0.1.0-rc.28
+
+`0.1.0-rc.28` is the fix-forward successor to the immutable published rc.27
+prerelease. Rc.27 incorrectly classified every non-`completed` state in
+`OpenCode` v1.18.18's public four-state ToolPart union as structural corruption.
+
+What changed in rc.28:
+
+- Exported role tools are validated against the status-specific required fields
+  for the public `pending`, `running`, `completed`, and `error` variants. Only
+  genuine session, tool-name, state, status, input, or status-specific field
+  structure failures are classified as invalid exports. Transcript receipts
+  bind this behavior as `opencode-export-role-transcript-v2`.
+- A structurally valid `pending` or `running` role tool causes a bounded
+  re-export of the existing role session, for at most five total export
+  attempts inside the original generation deadline. This does not dispatch or
+  rerun the Planner, Generator, or Healer. Across attempts, every previously
+  observed ToolPart sequence must remain an unchanged prefix with stable
+  official Part primary-key identity, containing-message ownership, call
+  identity, and immutable fields, and may only advance toward a terminal state
+  or append newly observed parts. Duplicate Part ids are rejected.
+- A tool that remains non-quiescent after the bound receives a distinct
+  not-settled error. A structurally valid `error` variant receives a distinct
+  role-tool execution failure instead of being reported as protocol damage.
+  Each complete snapshot is schema- and allowlist-checked before either state
+  decision, so an earlier unsettled event cannot conceal a later failed or
+  unauthorized tool.
+- Governance and HTTP diagnostics retain only the role, event index, status
+  category, and an allowlisted structural predicate. Tool names, tool input,
+  tool output, and model transcripts are not retained or exposed.
+- The reviewed official Playwright Planner → Generator → Healer flow is
+  unchanged. Model-off operations remain model-off; repository regression
+  fixtures call neither a real model nor an external SUT, and only an explicit
+  user Generation request may cross the existing model boundary.
+- The rc.25 preflight/task protocol regressions and the rc.26 governed MCP,
+  bundled-browser, and volatile-artifact regressions remain in the release gate
+  alongside the new four-state and cross-snapshot cases.
+
+Rc.27 remains immutable at commit
+`ed0594b6a8b08abb75a2d9b851f87842d720365d`, tree
+`48bb135cc57b4874ce70109ed3a886ca4528ee3f`, sole parent
+`d00c5af0ae833975abe5c7f79951a95b4c2abcdd`, and annotated tag object
+`6c7ee3ff4b6bf597dacc2e7586ef0dfbc0e11c3d`. GitHub Release `369443665`
+was created at `2026-08-12T16:51:15Z`, published at
+`2026-08-12T18:24:28Z`, targets `main`, and has a normalized LF body of
+59,234 bytes with SHA-256
+`0e0fb90f1b758386f62e6b48729c50c47275073e5908b92edc903e3d699720a9`.
+It is bound to release digest
+`83c507f60894d5f856148a4ee0706b95f951c8b02b82228643f2d9c1e8026933`.
+Its frozen assets are build receipt `511917058` (1,151 bytes, SHA-256
+`97b0b66d943d10436d8b498c3b4845f8cc7aa422e6dfe5741323bcada79bc3dd`,
+created `2026-08-12T18:21:00Z`, updated `2026-08-12T18:21:01Z`), ZIP
+`511917059` (397,060,722 bytes, SHA-256
+`813d2b705ef9c773ddbb0b0f3d27718441b24aa7145d58fa2d83f09b1b1a5370`,
+created `2026-08-12T18:21:00Z`, updated `2026-08-12T18:22:09Z`), and
+checksum `511917062` (103 bytes, SHA-256
+`d20892f21c690a41ba4e6957d3381fb6aa18b2b7fc6141a3366ae9e8a1bcf2ec`,
+created and updated `2026-08-12T18:21:01Z`).
+
+If rc.28 is later published, its three custom asset names will be:
+
+- `intranet-script-core-0.1.0-rc.28.zip`
+- `intranet-script-core-0.1.0-rc.28.zip.sha256`
+- `intranet-script-core-0.1.0-rc.28.build-receipt.json`
+
+No rc.28 publication claim is made here. Publication requires the repository's
+full candidate, clean-tag build, verification, and explicit GitHub release
+process to complete successfully.
+
 # intranet-script-core 0.1.0-rc.27
 
 `0.1.0-rc.27` is the fix-forward successor to the immutable published rc.26

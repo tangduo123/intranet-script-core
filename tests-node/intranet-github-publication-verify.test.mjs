@@ -14,7 +14,7 @@ import { buildRelease, verifyReleaseArtifacts } from "../scripts/intranet-releas
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cli = path.join(repositoryRoot, "scripts", "intranet-github-publication-verify.mjs");
 const repository = "tangduo123/intranet-script-core";
-const expectedTag = "intranet-script-core-0.1.0-rc.27";
+const expectedTag = "intranet-script-core-0.1.0-rc.28";
 const frozenRc4 = Object.freeze({
   commit: "eb7c9965947a789f1893c9cef39d34ace3256792",
   tag: "intranet-script-core-0.1.0-rc.4",
@@ -155,6 +155,13 @@ const frozenRc26 = Object.freeze({
   tag: "intranet-script-core-0.1.0-rc.26",
   tagObject: "adb03a05a0c41532245ba04c16e26ae8ffa0c2c1",
   tree: "e52660f5b7b92fc7a4667fbb2b63a47c04964ae3",
+});
+const frozenRc27 = Object.freeze({
+  commit: "ed0594b6a8b08abb75a2d9b851f87842d720365d",
+  parent: frozenRc26.commit,
+  tag: "intranet-script-core-0.1.0-rc.27",
+  tagObject: "6c7ee3ff4b6bf597dacc2e7586ef0dfbc0e11c3d",
+  tree: "48bb135cc57b4874ce70109ed3a886ca4528ee3f",
 });
 const failedRc20R3Evidence = Object.freeze({
   commit: "c90a902e3071db4058f5c2c0794ca895af96a564",
@@ -628,11 +635,47 @@ const frozenRc26Publication = Object.freeze({
     }),
   ]),
 });
+const frozenRc27Publication = Object.freeze({
+  id: 369443665,
+  bodyBytes: 59234,
+  bodySha256: "0e0fb90f1b758386f62e6b48729c50c47275073e5908b92edc903e3d699720a9",
+  createdAt: "2026-08-12T16:51:15Z",
+  name: "intranet-script-core 0.1.0-rc.27",
+  publishedAt: "2026-08-12T18:24:28Z",
+  releaseDigest: "83c507f60894d5f856148a4ee0706b95f951c8b02b82228643f2d9c1e8026933",
+  targetCommitish: "main",
+  assets: Object.freeze([
+    Object.freeze({
+      id: 511917058,
+      name: "intranet-script-core-0.1.0-rc.27.build-receipt.json",
+      size: 1151,
+      sha256: "97b0b66d943d10436d8b498c3b4845f8cc7aa422e6dfe5741323bcada79bc3dd",
+      createdAt: "2026-08-12T18:21:00Z",
+      updatedAt: "2026-08-12T18:21:01Z",
+    }),
+    Object.freeze({
+      id: 511917059,
+      name: "intranet-script-core-0.1.0-rc.27.zip",
+      size: 397060722,
+      sha256: "813d2b705ef9c773ddbb0b0f3d27718441b24aa7145d58fa2d83f09b1b1a5370",
+      createdAt: "2026-08-12T18:21:00Z",
+      updatedAt: "2026-08-12T18:22:09Z",
+    }),
+    Object.freeze({
+      id: 511917062,
+      name: "intranet-script-core-0.1.0-rc.27.zip.sha256",
+      size: 103,
+      sha256: "d20892f21c690a41ba4e6957d3381fb6aa18b2b7fc6141a3366ae9e8a1bcf2ec",
+      createdAt: "2026-08-12T18:21:01Z",
+      updatedAt: "2026-08-12T18:21:01Z",
+    }),
+  ]),
+});
 const expectedDescription = "Turn a test case into a Playwright script with OpenCode.";
 const expectedAssetNames = [
-  "intranet-script-core-0.1.0-rc.27.build-receipt.json",
-  "intranet-script-core-0.1.0-rc.27.zip",
-  "intranet-script-core-0.1.0-rc.27.zip.sha256",
+  "intranet-script-core-0.1.0-rc.28.build-receipt.json",
+  "intranet-script-core-0.1.0-rc.28.zip",
+  "intranet-script-core-0.1.0-rc.28.zip.sha256",
 ];
 const expectedPublicTags = [
   frozenRc4.tag,
@@ -648,6 +691,7 @@ const expectedPublicTags = [
   frozenRc23.tag,
   frozenRc25.tag,
   frozenRc26.tag,
+  frozenRc27.tag,
   expectedTag,
 ]
   .sort((left, right) => left.localeCompare(right, "en"));
@@ -655,14 +699,14 @@ const fixtureGitEnvironment = Object.freeze({
   GIT_AUTHOR_DATE: "2026-08-04T00:00:00Z",
   GIT_COMMITTER_DATE: "2026-08-04T00:00:00Z",
 });
-let cachedValidRc27AssetBodies = null;
+let cachedValidRc28AssetBodies = null;
 
-test("the publication verifier rejects published rc.26 as the retired candidate identity", async () => {
+test("the publication verifier rejects published rc.27 as the retired candidate identity", async () => {
   let requestCount = 0;
   const report = await evaluateGitHubPublicationWithInjectedFetch([
     "--repository", repository,
     "--expected-commit", "a".repeat(40),
-    "--expected-tag", "intranet-script-core-0.1.0-rc.26",
+    "--expected-tag", "intranet-script-core-0.1.0-rc.27",
     "--release-notes", path.join(repositoryRoot, "RELEASE-NOTES.md"),
     "--assets-directory", repositoryRoot,
     "--local-root", repositoryRoot,
@@ -677,35 +721,35 @@ test("the publication verifier rejects published rc.26 as the retired candidate 
   assert.deepEqual(report.violations, [{
     code: "TAG_ARGUMENT_INVALID",
     argument: "--expected-tag",
-    expected: "intranet-script-core-0.1.0-rc.27",
+    expected: "intranet-script-core-0.1.0-rc.28",
   }]);
   assert.equal(report.verificationMode, "injected-test");
   assert.equal(report.publicationVerdict, "NOT_ISSUED");
   assert.equal(JSON.stringify(report).includes("retired candidate reached transport"), false);
 });
 
-test("the publication verifier admits rc.27 as the current candidate identity", async () => {
+test("the publication verifier admits rc.28 as the current candidate identity", async () => {
   let requestCount = 0;
   const report = await evaluateGitHubPublicationWithInjectedFetch([
     "--repository", repository,
     "--expected-commit", "a".repeat(40),
-    "--expected-tag", "intranet-script-core-0.1.0-rc.27",
+    "--expected-tag", "intranet-script-core-0.1.0-rc.28",
     "--release-notes", path.join(repositoryRoot, "RELEASE-NOTES.md"),
     "--assets-directory", repositoryRoot,
     "--local-root", repositoryRoot,
   ], {
     fetchImpl() {
       requestCount += 1;
-      throw new Error("rc.27 argument policy admitted");
+      throw new Error("rc.28 argument policy admitted");
     },
   });
 
-  assert.ok(requestCount > 0, "accepted rc.27 arguments must reach canonical API evaluation");
+  assert.ok(requestCount > 0, "accepted rc.28 arguments must reach canonical API evaluation");
   assert.deepEqual(report.violations, [{
     code: "VERIFICATION_ERROR",
     message: "GitHub API request failed",
   }]);
-  assert.equal(JSON.stringify(report).includes("rc.27 argument policy admitted"), false);
+  assert.equal(JSON.stringify(report).includes("rc.28 argument policy admitted"), false);
 });
 
 function sha256(buffer) {
@@ -1040,6 +1084,29 @@ const frozenRc26SidecarBody = Buffer.from(
   "4783c5fed495b1b39142ac5b5076c3f35e102b882f74dec47a83508598792f18  intranet-script-core-0.1.0-rc.26.zip\n",
   "utf8",
 );
+const frozenRc27ReceiptBody = Buffer.from(`${JSON.stringify({
+  archiveName: "intranet-script-core-0.1.0-rc.27.zip",
+  archiveSha256: "813d2b705ef9c773ddbb0b0f3d27718441b24aa7145d58fa2d83f09b1b1a5370",
+  inputDigest: "83bf08153217f298c87b52801ac43a0f540168e50a2af5627b38120028657057",
+  manifestSha256: "f3d217d6eb732dafcf088897dc48415550f99f8942e3ee6e3da8729e774f5564",
+  payloadFileCount: 524,
+  product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+  purityDigest: "680aa0ed0f398bf59788e4d0f8510dd14168db0cad99058c832faa6ad9998297",
+  releaseDigest: frozenRc27Publication.releaseDigest,
+  schemaVersion: "intranet-release-build-receipt.v1",
+  sourceIdentity: {
+    closureAllowlistPath: "source-allowlist.json",
+    closureAllowlistSha256: "45795862e67041d26c4b5f84e3f52d175bfd66cfa7c560476d0f15f4462ddc61",
+    closureDigest: "2d5532901e1bc0fcec791e90ae67af18dd9f41376d3115e072ae595ef19a87cd",
+    commit: frozenRc27.commit,
+    releasePolicySha256: "30324a39676c039da8b3cbdc7a828c7e2fc2a01f22a42277a89ed25668659f61",
+    tag: { name: frozenRc27.tag, objectId: frozenRc27.tagObject, targetCommit: frozenRc27.commit },
+  },
+})}\n`, "utf8");
+const frozenRc27SidecarBody = Buffer.from(
+  "813d2b705ef9c773ddbb0b0f3d27718441b24aa7145d58fa2d83f09b1b1a5370  intranet-script-core-0.1.0-rc.27.zip\n",
+  "utf8",
+);
 const frozenRc4ReceiptBody = Buffer.from(`${JSON.stringify({
   archiveName: "intranet-script-core-0.1.0-rc.4.zip",
   archiveSha256: "e51a9c0346c8dc523fd9b5edab7504079328e047edf8f288a4cc06566de952e0",
@@ -1198,12 +1265,12 @@ async function createPublicationFixture(mutate = () => {}) {
   runGit(localRoot, [
     "-c", "user.name=Publication Fixture",
     "-c", "user.email=publication@example.invalid",
-    "tag", "--annotate", expectedTag, "--message", "fixture rc.27",
+    "tag", "--annotate", expectedTag, "--message", "fixture rc.28",
   ], fixtureGitEnvironment);
   const tagObjectSha = runGit(localRoot, ["rev-parse", `refs/tags/${expectedTag}`]);
   const commitTreeSha = runGit(localRoot, ["rev-parse", "HEAD^{tree}"]);
   const tree = localTree(localRoot);
-  const notes = "# intranet-script-core 0.1.0-rc.27\r\n\r\nTurn a test case into a Playwright script with OpenCode.\r\n";
+  const notes = "# intranet-script-core 0.1.0-rc.28\r\n\r\nTurn a test case into a Playwright script with OpenCode.\r\n";
   await fs.writeFile(notesPath, notes, "utf8");
 
   const productionDependencyDigest = sha256(Buffer.from(JSON.stringify([{
@@ -1212,7 +1279,7 @@ async function createPublicationFixture(mutate = () => {}) {
   }]), "utf8"));
   const allowlistBytes = Buffer.from(`${JSON.stringify({
     schemaVersion: 1,
-    milestone: "RC27-PUBLICATION-VERIFIER-FIXTURE",
+    milestone: "RC28-PUBLICATION-VERIFIER-FIXTURE",
     expectedBranch: "main",
     baseCommit: commit,
     allowedChangedPaths: [],
@@ -1227,7 +1294,7 @@ async function createPublicationFixture(mutate = () => {}) {
   const runtimeBytes = await fs.readFile(path.join(runtimeRoot, "node", "node.exe"));
   const planBytes = Buffer.from(`${JSON.stringify({
     schemaVersion: "intranet-release-plan.v1",
-    product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+    product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
     sourceIdentity: {
       commit,
       closureDigest: productionDependencyDigest,
@@ -1259,7 +1326,7 @@ async function createPublicationFixture(mutate = () => {}) {
   }, null, 2)}\n`, "utf8");
   const planPath = path.join(releaseInputRoot, "release-plan.json");
   await fs.writeFile(planPath, planBytes);
-  if (cachedValidRc27AssetBodies === null) {
+  if (cachedValidRc28AssetBodies === null) {
     await buildRelease({
       sourceRoot: localRoot,
       runtimeRoot,
@@ -1267,13 +1334,13 @@ async function createPublicationFixture(mutate = () => {}) {
       manifestSha256: sha256(planBytes),
       outputRoot: assetsRoot,
     });
-    cachedValidRc27AssetBodies = new Map();
+    cachedValidRc28AssetBodies = new Map();
     for (const name of expectedAssetNames) {
-      cachedValidRc27AssetBodies.set(name, await fs.readFile(path.join(assetsRoot, name)));
+      cachedValidRc28AssetBodies.set(name, await fs.readFile(path.join(assetsRoot, name)));
     }
   } else {
     await fs.mkdir(assetsRoot);
-    await Promise.all([...cachedValidRc27AssetBodies].map(([name, body]) => (
+    await Promise.all([...cachedValidRc28AssetBodies].map(([name, body]) => (
       fs.writeFile(path.join(assetsRoot, name), body)
     )));
   }
@@ -1303,6 +1370,8 @@ async function createPublicationFixture(mutate = () => {}) {
   const frozenRc25Notes = runGitRaw(repositoryRoot, ["show", `${frozenRc25.commit}:RELEASE-NOTES.md`])
     .replace(/\r\n?/gu, "\n");
   const frozenRc26Notes = runGitRaw(repositoryRoot, ["show", `${frozenRc26.commit}:RELEASE-NOTES.md`])
+    .replace(/\r\n?/gu, "\n");
+  const frozenRc27Notes = runGitRaw(repositoryRoot, ["show", `${frozenRc27.commit}:RELEASE-NOTES.md`])
     .replace(/\r\n?/gu, "\n");
   assert.equal(sha256(Buffer.from(frozenRc4Notes, "utf8")), frozenRc4Publication.bodySha256);
   assert.equal(frozenRc4ReceiptBody.length, frozenRc4Publication.assets[0].size);
@@ -1375,10 +1444,16 @@ async function createPublicationFixture(mutate = () => {}) {
   assert.equal(sha256(frozenRc26ReceiptBody), frozenRc26Publication.assets[0].sha256);
   assert.equal(frozenRc26SidecarBody.length, frozenRc26Publication.assets[2].size);
   assert.equal(sha256(frozenRc26SidecarBody), frozenRc26Publication.assets[2].sha256);
+  assert.equal(Buffer.byteLength(frozenRc27Notes, "utf8"), frozenRc27Publication.bodyBytes);
+  assert.equal(sha256(Buffer.from(frozenRc27Notes, "utf8")), frozenRc27Publication.bodySha256);
+  assert.equal(frozenRc27ReceiptBody.length, frozenRc27Publication.assets[0].size);
+  assert.equal(sha256(frozenRc27ReceiptBody), frozenRc27Publication.assets[0].sha256);
+  assert.equal(frozenRc27SidecarBody.length, frozenRc27Publication.assets[2].size);
+  assert.equal(sha256(frozenRc27SidecarBody), frozenRc27Publication.assets[2].sha256);
 
   const assetBodies = new Map();
   for (const name of expectedAssetNames) {
-    assetBodies.set(name, Buffer.from(cachedValidRc27AssetBodies.get(name)));
+    assetBodies.set(name, Buffer.from(cachedValidRc28AssetBodies.get(name)));
   }
 
   const state = {
@@ -1394,7 +1469,12 @@ async function createPublicationFixture(mutate = () => {}) {
     commitObject: {
       sha: commit,
       tree: { sha: commitTreeSha },
-      parents: [{ sha: frozenRc26.commit }],
+      parents: [{ sha: frozenRc27.commit }],
+    },
+    frozenRc27CommitObject: {
+      sha: frozenRc27.commit,
+      tree: { sha: frozenRc27.tree },
+      parents: [{ sha: frozenRc27.parent }],
     },
     frozenRc26CommitObject: {
       sha: frozenRc26.commit,
@@ -1521,6 +1601,7 @@ async function createPublicationFixture(mutate = () => {}) {
       { ref: `refs/tags/${frozenRc23.tag}`, object: { type: "tag", sha: frozenRc23.tagObject } },
       { ref: `refs/tags/${frozenRc25.tag}`, object: { type: "tag", sha: frozenRc25.tagObject } },
       { ref: `refs/tags/${frozenRc26.tag}`, object: { type: "tag", sha: frozenRc26.tagObject } },
+      { ref: `refs/tags/${frozenRc27.tag}`, object: { type: "tag", sha: frozenRc27.tagObject } },
       { ref: `refs/tags/${expectedTag}`, object: { type: "tag", sha: tagObjectSha } },
     ],
     frozenRc4TagObject: {
@@ -1588,6 +1669,11 @@ async function createPublicationFixture(mutate = () => {}) {
       tag: frozenRc26.tag,
       object: { type: "commit", sha: frozenRc26.commit },
     },
+    frozenRc27TagObject: {
+      sha: frozenRc27.tagObject,
+      tag: frozenRc27.tag,
+      object: { type: "commit", sha: frozenRc27.commit },
+    },
     tagObject: {
       sha: tagObjectSha,
       tag: expectedTag,
@@ -1595,7 +1681,7 @@ async function createPublicationFixture(mutate = () => {}) {
     },
     release: {
       id: 404,
-      name: "intranet-script-core 0.1.0-rc.27",
+      name: "intranet-script-core 0.1.0-rc.28",
       tag_name: expectedTag,
       target_commitish: "main",
       draft: false,
@@ -1863,6 +1949,26 @@ async function createPublicationFixture(mutate = () => {}) {
         updated_at: asset.updatedAt,
       })),
     },
+    frozenRc27Release: {
+      id: frozenRc27Publication.id,
+      name: frozenRc27Publication.name,
+      tag_name: frozenRc27.tag,
+      target_commitish: frozenRc27Publication.targetCommitish,
+      prerelease: true,
+      draft: false,
+      body: frozenRc27Notes,
+      created_at: frozenRc27Publication.createdAt,
+      published_at: frozenRc27Publication.publishedAt,
+      assets: frozenRc27Publication.assets.map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        size: asset.size,
+        state: "uploaded",
+        digest: `sha256:${asset.sha256}`,
+        created_at: asset.createdAt,
+        updated_at: asset.updatedAt,
+      })),
+    },
     failedRc5Release: null,
     failedRc6Release: null,
     failedRc9Release: null,
@@ -1926,6 +2032,10 @@ async function createPublicationFixture(mutate = () => {}) {
       [frozenRc26Publication.assets[0].name, frozenRc26ReceiptBody],
       [frozenRc26Publication.assets[2].name, frozenRc26SidecarBody],
     ]),
+    frozenRc27AssetBodies: new Map([
+      [frozenRc27Publication.assets[0].name, frozenRc27ReceiptBody],
+      [frozenRc27Publication.assets[2].name, frozenRc27SidecarBody],
+    ]),
     frozenRc4AssetBodies: new Map([
       [frozenRc4Publication.assets[0].name, frozenRc4ReceiptBody],
       [frozenRc4Publication.assets[2].name, frozenRc4SidecarBody],
@@ -1947,6 +2057,7 @@ async function createPublicationFixture(mutate = () => {}) {
     state.frozenRc23Release,
     state.frozenRc25Release,
     state.frozenRc26Release,
+    state.frozenRc27Release,
     state.release,
   ];
   mutate(state);
@@ -1971,6 +2082,7 @@ async function createPublicationFixture(mutate = () => {}) {
       [`${prefix}/git/ref/heads/main`, state.mainRef],
       [`${prefix}/git/matching-refs/heads/`, state.headRefs],
       [`${prefix}/git/commits/${commit}`, state.commitObject],
+      [`${prefix}/git/commits/${frozenRc27.commit}`, state.frozenRc27CommitObject],
       [`${prefix}/git/commits/${frozenRc26.commit}`, state.frozenRc26CommitObject],
       [`${prefix}/git/commits/${frozenRc25.commit}`, state.frozenRc25CommitObject],
       [`${prefix}/git/commits/${failedRc24.commit}`, state.failedRc24CommitObject],
@@ -2008,6 +2120,7 @@ async function createPublicationFixture(mutate = () => {}) {
       [`${prefix}/git/tags/${frozenRc23.tagObject}`, state.frozenRc23TagObject],
       [`${prefix}/git/tags/${frozenRc25.tagObject}`, state.frozenRc25TagObject],
       [`${prefix}/git/tags/${frozenRc26.tagObject}`, state.frozenRc26TagObject],
+      [`${prefix}/git/tags/${frozenRc27.tagObject}`, state.frozenRc27TagObject],
       [`${prefix}/git/tags/${frozenRc7.tagObject}`, state.frozenRc7TagObject],
       [`${prefix}/git/tags/${frozenRc4.tagObject}`, state.frozenRc4TagObject],
       [`${prefix}/releases`, state.releases],
@@ -2023,6 +2136,7 @@ async function createPublicationFixture(mutate = () => {}) {
       [`${prefix}/releases/tags/${frozenRc23.tag}`, state.frozenRc23Release],
       [`${prefix}/releases/tags/${frozenRc25.tag}`, state.frozenRc25Release],
       [`${prefix}/releases/tags/${frozenRc26.tag}`, state.frozenRc26Release],
+      [`${prefix}/releases/tags/${frozenRc27.tag}`, state.frozenRc27Release],
       [`${prefix}/releases/tags/${frozenRc7.tag}`, state.frozenRc7Release],
       [`${prefix}/releases/tags/${frozenRc4.tag}`, state.frozenRc4Release],
     ]);
@@ -2071,6 +2185,7 @@ async function createPublicationFixture(mutate = () => {}) {
         ...state.frozenRc23Release.assets,
         ...state.frozenRc25Release.assets,
         ...state.frozenRc26Release.assets,
+        ...state.frozenRc27Release.assets,
         ...state.frozenRc7Release.assets,
         ...state.frozenRc4Release.assets,
       ].find(({ id }) => id === assetId);
@@ -2087,6 +2202,7 @@ async function createPublicationFixture(mutate = () => {}) {
           ?? state.frozenRc23AssetBodies.get(asset.name)
           ?? state.frozenRc25AssetBodies.get(asset.name)
           ?? state.frozenRc26AssetBodies.get(asset.name)
+          ?? state.frozenRc27AssetBodies.get(asset.name)
           ?? state.frozenRc7AssetBodies.get(asset.name)
           ?? state.frozenRc4AssetBodies.get(asset.name)
         : undefined;
@@ -2121,6 +2237,7 @@ async function createPublicationFixture(mutate = () => {}) {
         ...state.frozenRc23Release.assets,
         ...state.frozenRc25Release.assets,
         ...state.frozenRc26Release.assets,
+        ...state.frozenRc27Release.assets,
         ...state.frozenRc7Release.assets,
         ...state.frozenRc4Release.assets,
       ].find(({ id }) => id === assetId);
@@ -2137,6 +2254,7 @@ async function createPublicationFixture(mutate = () => {}) {
           ?? state.frozenRc23AssetBodies.get(asset.name)
           ?? state.frozenRc25AssetBodies.get(asset.name)
           ?? state.frozenRc26AssetBodies.get(asset.name)
+          ?? state.frozenRc27AssetBodies.get(asset.name)
           ?? state.frozenRc7AssetBodies.get(asset.name)
           ?? state.frozenRc4AssetBodies.get(asset.name)
         : undefined;
@@ -2168,6 +2286,7 @@ async function createPublicationFixture(mutate = () => {}) {
           ?? state.frozenRc23AssetBodies.get(name)
           ?? state.frozenRc25AssetBodies.get(name)
           ?? state.frozenRc26AssetBodies.get(name)
+          ?? state.frozenRc27AssetBodies.get(name)
           ?? state.frozenRc7AssetBodies.get(name)
           ?? state.frozenRc4AssetBodies.get(name);
       if (body !== undefined) {
@@ -2259,6 +2378,10 @@ async function createPublicationFixture(mutate = () => {}) {
     ...asset,
     browser_download_url: `${apiBase}/downloads/${encodeURIComponent(asset.name)}`,
   }));
+  state.frozenRc27Release.assets = state.frozenRc27Release.assets.map((asset) => ({
+    ...asset,
+    browser_download_url: `${apiBase}/downloads/${encodeURIComponent(asset.name)}`,
+  }));
   state.frozenRc4Release.assets = state.frozenRc4Release.assets.map((asset) => ({
     ...asset,
     browser_download_url: `${apiBase}/downloads/${encodeURIComponent(asset.name)}`,
@@ -2333,7 +2456,7 @@ async function rewriteReleaseSourceIdentity(fixture, { commit, tagObject }) {
   });
 }
 
-test("the publication verifier accepts public rc.27 as the sole child of immutable published rc.26", async () => {
+test("the publication verifier accepts public rc.28 as the sole child of immutable published rc.27", async () => {
   const fixture = await createPublicationFixture();
   try {
     const first = await runVerifier(fixture);
@@ -2360,8 +2483,8 @@ test("the publication verifier accepts public rc.27 as the sole child of immutab
     assert.equal(report.main.expectedCommit, fixture.commit);
     assert.equal(report.main.remoteCommit, fixture.commit);
     assert.equal(report.main.localCommit, fixture.commit);
-    assert.equal(report.main.expectedParent, frozenRc26.commit);
-    assert.deepEqual(report.main.remoteParents, [frozenRc26.commit]);
+    assert.equal(report.main.expectedParent, frozenRc27.commit);
+    assert.deepEqual(report.main.remoteParents, [frozenRc27.commit]);
     assert.equal(report.tree.truncated, false);
     assert.equal(report.tree.remoteBlobCount, 3);
     assert.equal(report.tree.localBlobCount, 3);
@@ -2640,6 +2763,22 @@ test("the publication verifier accepts public rc.27 as the sole child of immutab
       tagCommit: frozenRc26.commit,
       ...expectedFrozenPublication(frozenRc26, frozenRc26Publication),
     });
+    assert.deepEqual(report.frozenRc27, {
+      commit: frozenRc27.commit,
+      remoteCommit: frozenRc27.commit,
+      tree: frozenRc27.tree,
+      remoteTree: frozenRc27.tree,
+      parents: [frozenRc27.parent],
+      tag: frozenRc27.tag,
+      tagObject: frozenRc27.tagObject,
+      annotated: true,
+      tagCommit: frozenRc27.commit,
+      ...expectedFrozenPublication(frozenRc27, frozenRc27Publication),
+    });
+    assert.equal(
+      fixture.requests.includes(`GET /repos/${repository}/git/commits/${frozenRc27.commit}`),
+      true,
+    );
     assert.equal(
       fixture.requests.includes(`GET /repos/${repository}/git/commits/${frozenRc26.commit}`),
       true,
@@ -2689,7 +2828,7 @@ test("the publication verifier accepts public rc.27 as the sole child of immutab
       sourceBindingVerified: true,
       treeBindingVerified: true,
       annotatedTagBindingVerified: true,
-      product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+      product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
       archive: {
         name: `${expectedTag}.zip`,
         sha256: releaseReceipt.archiveSha256,
@@ -2746,7 +2885,7 @@ test("the anonymous publication happy path stays within 60 GitHub API requests a
     const apiRequests = fixture.state.requestedUrls.filter(
       (url) => new URL(url).origin === "https://api.github.com",
     );
-    assert.equal(apiRequests.length, 55, `unexpected anonymous API request count: ${apiRequests.length}`);
+    assert.equal(apiRequests.length, 59, `unexpected anonymous API request count: ${apiRequests.length}`);
     assert.ok(apiRequests.length <= 60, `anonymous API request budget exceeded: ${apiRequests.length}`);
     const requestedApiPaths = new Set(apiRequests.map((url) => new URL(url).pathname));
     for (const publication of [
@@ -2773,6 +2912,7 @@ test("the anonymous publication happy path stays within 60 GitHub API requests a
       frozenRc23Publication,
       frozenRc25Publication,
       frozenRc26Publication,
+      frozenRc27Publication,
     ]) {
       for (const asset of [publication.assets[0], publication.assets[2]]) {
         assert.equal(
@@ -2793,7 +2933,7 @@ test("the anonymous publication happy path stays within 60 GitHub API requests a
   }
 });
 
-test("a current asset stream interruption resumes from the verified byte offset without exceeding 56 API requests", async () => {
+test("a current asset stream interruption resumes from the verified byte offset without exceeding 60 API requests", async () => {
   const token = "resume-token-must-stay-secret";
   const sensitiveError = `signed-body-fragment ${token}`;
   const fixture = await createPublicationFixture((state) => {
@@ -2875,7 +3015,7 @@ test("a current asset stream interruption resumes from the verified byte offset 
     const apiRequests = fixture.state.requestedUrls.filter(
       (url) => new URL(url).origin === "https://api.github.com",
     );
-    assert.equal(apiRequests.length, 56);
+    assert.equal(apiRequests.length, 60);
     assert.deepEqual(canonicalApiRequests, [
       {
         url: `https://api.github.com/repos/${repository}/releases/assets/${zipAsset.id}`,
@@ -3113,7 +3253,7 @@ test("anonymous current asset API and CDN transport failures cannot disclose pro
         code: "VERIFICATION_ERROR",
         message: "GitHub release asset request failed",
       }]);
-      assert.deepEqual(failedAuthorizations, [null, null, null]);
+      assert.deepEqual(failedAuthorizations, [null, null]);
       const serialized = execution.stdout;
       for (const sensitiveValue of [proxyUrl, proxyUser, proxyPassword, responseBody]) {
         assert.equal(serialized.includes(sensitiveValue), false, `${failurePoint}: ${sensitiveValue}`);
@@ -3124,13 +3264,11 @@ test("anonymous current asset API and CDN transport failures cannot disclose pro
   }
 });
 
-test("asset retries stop at the five-request global allowance so the worst case stays at 60 API requests", async () => {
+test("asset retries stop at the one-request global allowance so the worst case stays at 60 API requests", async () => {
   const fixture = await createPublicationFixture();
   try {
     const currentAssets = fixture.state.release.assets;
     const failuresBeforeSuccess = new Map([
-      [currentAssets[0].id, 2],
-      [currentAssets[1].id, 2],
       [frozenRc23Publication.assets[2].id, 2],
     ]);
     const attempts = new Map();
@@ -3169,8 +3307,8 @@ test("asset retries stop at the five-request global allowance so the worst case 
         ...currentAssets.map(({ id }) => attempts.get(id) ?? 1),
         attempts.get(frozenRc23Publication.assets[2].id),
       ],
-      [3, 3, 1, 2],
-      "two per-asset retries are allowed, but a sixth global retry must not be issued",
+      [1, 1, 1, 2],
+      "one global retry is allowed, but a second global retry must not be issued",
     );
   } finally {
     await fixture.close();
@@ -3539,8 +3677,8 @@ test("a fully verified frozen rc.23 asset CDN body-stream failure is reported sa
     for (const sensitiveValue of [signedUrl, bodyFragment, token]) {
       assert.equal(serialized.includes(sensitiveValue), false);
     }
-    assert.equal(frozenAssetApiRequests, 3, "one initial request plus two retries are allowed per asset");
-    assert.equal(frozenAssetCdnRequests, 3);
+    assert.equal(frozenAssetApiRequests, 2, "one initial request plus one global retry are allowed");
+    assert.equal(frozenAssetCdnRequests, 2);
   } finally {
     await fixture.close();
   }
@@ -3594,7 +3732,7 @@ test("the publication verifier rejects drift in the public repository descriptio
 
 test("the publication verifier rejects release body drift after LF normalization", async () => {
   const fixture = await createPublicationFixture((state) => {
-    state.release.body = "# intranet-script-core 0.1.0-rc.27\n\nDrifted release notes.\n";
+    state.release.body = "# intranet-script-core 0.1.0-rc.28\n\nDrifted release notes.\n";
   });
   try {
     const execution = await runVerifier(fixture);
@@ -3612,9 +3750,9 @@ test("the publication verifier rejects release body drift after LF normalization
   }
 });
 
-test("the publication verifier rejects current rc.27 Release title or target drift", async () => {
+test("the publication verifier rejects current rc.28 Release title or target drift", async () => {
   const fixture = await createPublicationFixture((state) => {
-    state.release.name = "recreated rc.27";
+    state.release.name = "recreated rc.28";
     state.release.target_commitish = frozenRc8.commit;
   });
   try {
@@ -3626,11 +3764,11 @@ test("the publication verifier rejects current rc.27 Release title or target dri
     assert.deepEqual(report.violations, [{
       code: "RELEASE_IDENTITY_MISMATCH",
       expected: {
-        name: "intranet-script-core 0.1.0-rc.27",
+        name: "intranet-script-core 0.1.0-rc.28",
         targetCommitish: "main",
       },
       actual: {
-        name: "recreated rc.27",
+        name: "recreated rc.28",
         targetCommitish: frozenRc8.commit,
       },
     }]);
@@ -4128,7 +4266,7 @@ test("the publication verifier rejects frozen rc.7 sidecar GitHub digest drift w
   }
 });
 
-test("the publication verifier rejects a current rc.27 commit that is not the sole child of frozen rc.26", async () => {
+test("the publication verifier rejects a current rc.28 commit that is not the sole child of frozen rc.27", async () => {
   const unexpectedParent = "f".repeat(40);
   const fixture = await createPublicationFixture((state) => {
     state.commitObject.parents = [{ sha: unexpectedParent }];
@@ -4140,8 +4278,8 @@ test("the publication verifier rejects a current rc.27 commit that is not the so
     const report = JSON.parse(execution.stdout);
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "REMOTE_RC27_PARENT_MISMATCH",
-      expected: [frozenRc26.commit],
+      code: "REMOTE_RC28_PARENT_MISMATCH",
+      expected: [frozenRc27.commit],
       actual: [unexpectedParent],
     }]);
   } finally {
@@ -5248,6 +5386,208 @@ test("the publication verifier rejects frozen rc.26 ZIP metadata drift", async (
   }
 });
 
+test("the publication verifier rejects commit, tree, or parent drift in immutable published rc.27", async () => {
+  const driftedCommit = "6".repeat(40);
+  const driftedTree = "5".repeat(40);
+  const driftedParent = "4".repeat(40);
+  const scenarios = [
+    {
+      label: "commit",
+      mutate(commitObject) { commitObject.sha = driftedCommit; },
+      actual: { commit: driftedCommit, tree: frozenRc27.tree, parents: [frozenRc27.parent] },
+    },
+    {
+      label: "tree",
+      mutate(commitObject) { commitObject.tree.sha = driftedTree; },
+      actual: { commit: frozenRc27.commit, tree: driftedTree, parents: [frozenRc27.parent] },
+    },
+    {
+      label: "parent",
+      mutate(commitObject) { commitObject.parents = [{ sha: driftedParent }]; },
+      actual: { commit: frozenRc27.commit, tree: frozenRc27.tree, parents: [driftedParent] },
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const fixture = await createPublicationFixture((state) => {
+      scenario.mutate(state.frozenRc27CommitObject);
+    });
+    try {
+      const execution = await runVerifier(fixture);
+      assert.equal(execution.status, 1, `${scenario.label}\n${execution.stdout}\n${execution.stderr}`);
+      const report = JSON.parse(execution.stdout);
+      assert.deepEqual(report.violations, [{
+        code: "FROZEN_RC27_COMMIT_MISMATCH",
+        expected: {
+          commit: frozenRc27.commit,
+          tree: frozenRc27.tree,
+          parents: [frozenRc27.parent],
+        },
+        actual: scenario.actual,
+      }], scenario.label);
+    } finally {
+      await fixture.close();
+    }
+  }
+});
+
+test("the publication verifier rejects a moved or recreated frozen rc.27 tag", async () => {
+  const movedTagObject = "3".repeat(40);
+  const fixture = await createPublicationFixture((state) => {
+    const ref = state.tagRefs.find(({ ref: name }) => name === `refs/tags/${frozenRc27.tag}`);
+    ref.object.sha = movedTagObject;
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations, [{
+      code: "FROZEN_RC27_TAG_OBJECT_MISMATCH",
+      tag: frozenRc27.tag,
+      expected: frozenRc27.tagObject,
+      actual: movedTagObject,
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects a frozen rc.27 annotated tag targeting another commit", async () => {
+  const driftedTarget = "2".repeat(40);
+  const fixture = await createPublicationFixture((state) => {
+    state.frozenRc27TagObject.object.sha = driftedTarget;
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations, [{
+      code: "FROZEN_RC27_TAG_TARGET_MISMATCH",
+      tag: frozenRc27.tag,
+      expectedCommit: frozenRc27.commit,
+      actualCommit: driftedTarget,
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects frozen rc.27 Release identity drift", async () => {
+  const fixture = await createPublicationFixture((state) => {
+    state.frozenRc27Release.target_commitish = frozenRc27.commit;
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations, [{
+      code: "FROZEN_RC27_RELEASE_IDENTITY_MISMATCH",
+      expected: {
+        id: frozenRc27Publication.id,
+        name: frozenRc27Publication.name,
+        tagName: frozenRc27.tag,
+        targetCommitish: "main",
+        prerelease: true,
+        draft: false,
+        createdAt: frozenRc27Publication.createdAt,
+        publishedAt: frozenRc27Publication.publishedAt,
+      },
+      actual: {
+        id: frozenRc27Publication.id,
+        name: frozenRc27Publication.name,
+        tagName: frozenRc27.tag,
+        targetCommitish: frozenRc27.commit,
+        prerelease: true,
+        draft: false,
+        createdAt: frozenRc27Publication.createdAt,
+        publishedAt: frozenRc27Publication.publishedAt,
+      },
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects same-size frozen rc.27 release-body drift", async () => {
+  let driftedBody;
+  const fixture = await createPublicationFixture((state) => {
+    driftedBody = `X${state.frozenRc27Release.body.slice(1)}`;
+    state.frozenRc27Release.body = driftedBody;
+  });
+  try {
+    assert.equal(Buffer.byteLength(driftedBody, "utf8"), frozenRc27Publication.bodyBytes);
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations, [{
+      code: "FROZEN_RC27_RELEASE_BODY_MISMATCH",
+      expectedSha256: frozenRc27Publication.bodySha256,
+      actualSha256: sha256(Buffer.from(driftedBody, "utf8")),
+    }]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects frozen rc.27 receipt release-digest drift", async () => {
+  const receiptName = frozenRc27Publication.assets[0].name;
+  const driftedReleaseDigest = "1".repeat(64);
+  const fixture = await createPublicationFixture((state) => {
+    const receipt = state.frozenRc27AssetBodies.get(receiptName).toString("utf8");
+    state.frozenRc27AssetBodies.set(
+      receiptName,
+      Buffer.from(receipt.replace(frozenRc27Publication.releaseDigest, driftedReleaseDigest), "utf8"),
+    );
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations.map(({ code }) => code), [
+      "FROZEN_RC27_ASSET_CONTENT_MISMATCH",
+      "FROZEN_RC27_RECEIPT_IDENTITY_MISMATCH",
+    ]);
+    assert.equal(report.frozenRc27.releaseDigest, driftedReleaseDigest);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects frozen rc.27 checksum content drift", async () => {
+  const checksumName = frozenRc27Publication.assets[2].name;
+  const fixture = await createPublicationFixture((state) => {
+    const checksum = Buffer.from(state.frozenRc27AssetBodies.get(checksumName));
+    checksum[0] = checksum[0] === 0x30 ? 0x31 : 0x30;
+    state.frozenRc27AssetBodies.set(checksumName, checksum);
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations.map(({ code }) => code), ["FROZEN_RC27_ASSET_CONTENT_MISMATCH"]);
+    assert.equal(report.violations[0].name, checksumName);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("the publication verifier rejects frozen rc.27 ZIP metadata drift", async () => {
+  const zipName = frozenRc27Publication.assets[1].name;
+  const fixture = await createPublicationFixture((state) => {
+    const asset = state.frozenRc27Release.assets.find(({ name }) => name === zipName);
+    asset.updated_at = "2026-08-11T22:10:18Z";
+  });
+  try {
+    const execution = await runVerifier(fixture);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    const report = JSON.parse(execution.stdout);
+    assert.deepEqual(report.violations.map(({ code }) => code), ["FROZEN_RC27_ASSET_METADATA_MISMATCH"]);
+    assert.equal(report.violations[0].name, zipName);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("the publication verifier rejects drift in the immutable unpublished rc.13 audit-ancestor commit", async () => {
   const driftedTree = "1".repeat(40);
   const fixture = await createPublicationFixture((state) => {
@@ -6046,7 +6386,7 @@ test("the publication verifier rejects publication of an immutable failed rc.24 
   }
 });
 
-test("the publication verifier rejects a lightweight rc.27 tag", async () => {
+test("the publication verifier rejects a lightweight rc.28 tag", async () => {
   const fixture = await createPublicationFixture((state) => {
     const ref = state.tagRefs.find(({ ref: name }) => name === `refs/tags/${expectedTag}`);
     ref.object.type = "commit";
@@ -6067,7 +6407,7 @@ test("the publication verifier rejects a lightweight rc.27 tag", async () => {
   }
 });
 
-test("the publication verifier rejects a current rc.27 annotated tag targeting another commit", async () => {
+test("the publication verifier rejects a current rc.28 annotated tag targeting another commit", async () => {
   const fixture = await createPublicationFixture((state) => {
     state.tagObject.object.sha = frozenRc8.commit;
   });
@@ -6086,7 +6426,7 @@ test("the publication verifier rejects a current rc.27 annotated tag targeting a
   }
 });
 
-test("the publication verifier rejects a recreated rc.27 annotated tag object even when its target is unchanged", async () => {
+test("the publication verifier rejects a recreated rc.28 annotated tag object even when its target is unchanged", async () => {
   const replacementTagObject = "b".repeat(40);
   const fixture = await createPublicationFixture((state) => {
     const ref = state.tagRefs.find(({ ref: name }) => name === `refs/tags/${expectedTag}`);
@@ -6109,7 +6449,7 @@ test("the publication verifier rejects a recreated rc.27 annotated tag object ev
   }
 });
 
-test("the publication verifier rejects any tag in addition to the frozen releases and current rc.27", async () => {
+test("the publication verifier rejects any tag in addition to the frozen releases and current rc.28", async () => {
   const extraTag = "intranet-script-core-0.1.0-rc.3";
   const fixture = await createPublicationFixture((state) => {
     state.tagRefs.push({ ref: `refs/tags/${extraTag}`, object: { type: "tag", sha: "d".repeat(40) } });
@@ -6131,7 +6471,7 @@ test("the publication verifier rejects any tag in addition to the frozen release
   }
 });
 
-test("the publication verifier rejects any Release in addition to the frozen releases and current rc.27", async () => {
+test("the publication verifier rejects any Release in addition to the frozen releases and current rc.28", async () => {
   const extraTag = "intranet-script-core-0.1.0-rc.3";
   const fixture = await createPublicationFixture((state) => {
     state.releases.push({ id: 403, tag_name: extraTag });
@@ -6172,8 +6512,8 @@ test("the publication verifier rejects any public head in addition to main", asy
   }
 });
 
-test("the publication verifier rejects a release that is missing one of the three rc.27 assets", async () => {
-  const missingAsset = "intranet-script-core-0.1.0-rc.27.build-receipt.json";
+test("the publication verifier rejects a release that is missing one of the three rc.28 assets", async () => {
+  const missingAsset = "intranet-script-core-0.1.0-rc.28.build-receipt.json";
   const fixture = await createPublicationFixture((state) => {
     state.assetBodies.delete(missingAsset);
   });
@@ -6194,7 +6534,7 @@ test("the publication verifier rejects a release that is missing one of the thre
 });
 
 test("the publication verifier rejects a same-size asset whose downloaded digest drifted", async () => {
-  const assetName = "intranet-script-core-0.1.0-rc.27.zip";
+  const assetName = "intranet-script-core-0.1.0-rc.28.zip";
   const fixture = await createPublicationFixture((state) => {
     const drifted = Buffer.from(state.assetBodies.get(assetName));
     drifted[0] ^= 1;
@@ -6220,8 +6560,8 @@ test("the publication verifier rejects a same-size asset whose downloaded digest
   }
 });
 
-test("the publication verifier rejects byte-identical plain text masquerading as the rc.27 ZIP", async () => {
-  const assetName = "intranet-script-core-0.1.0-rc.27.zip";
+test("the publication verifier rejects byte-identical plain text masquerading as the rc.28 ZIP", async () => {
+  const assetName = "intranet-script-core-0.1.0-rc.28.zip";
   const fixture = await createPublicationFixture();
   try {
     const fakeZip = Buffer.from(fixture.state.assetBodies.get(assetName));
@@ -6241,7 +6581,7 @@ test("the publication verifier rejects byte-identical plain text masquerading as
   }
 });
 
-test("the publication verifier rejects a byte-identical checksum sidecar that does not bind the rc.27 ZIP", async () => {
+test("the publication verifier rejects a byte-identical checksum sidecar that does not bind the rc.28 ZIP", async () => {
   const assetName = `${expectedTag}.zip.sha256`;
   const fixture = await createPublicationFixture();
   try {
@@ -6260,11 +6600,11 @@ test("the publication verifier rejects a byte-identical checksum sidecar that do
   }
 });
 
-test("the publication verifier rejects a byte-identical minimal JSON file masquerading as the rc.27 build receipt", async () => {
+test("the publication verifier rejects a byte-identical minimal JSON file masquerading as the rc.28 build receipt", async () => {
   const assetName = `${expectedTag}.build-receipt.json`;
   const fixture = await createPublicationFixture();
   try {
-    const minimalReceipt = Buffer.from('{"schemaVersion":1,"version":"0.1.0-rc.27"}\n', "utf8");
+    const minimalReceipt = Buffer.from('{"schemaVersion":1,"version":"0.1.0-rc.28"}\n', "utf8");
     await replacePublishedAsset(fixture, assetName, minimalReceipt);
 
     const execution = await runVerifier(fixture);
@@ -6278,7 +6618,7 @@ test("the publication verifier rejects a byte-identical minimal JSON file masque
   }
 });
 
-test("the publication verifier rejects release-digest drift in an otherwise complete rc.27 receipt", async () => {
+test("the publication verifier rejects release-digest drift in an otherwise complete rc.28 receipt", async () => {
   const assetName = `${expectedTag}.build-receipt.json`;
   const fixture = await createPublicationFixture();
   try {
@@ -6303,7 +6643,7 @@ test("the publication verifier rejects release-digest drift in an otherwise comp
   }
 });
 
-test("the publication verifier rejects a valid rc.27 artifact set bound to a different source commit", async () => {
+test("the publication verifier rejects a valid rc.28 artifact set bound to a different source commit", async () => {
   const fixture = await createPublicationFixture();
   const driftedCommit = "a".repeat(40);
   try {
@@ -6321,12 +6661,12 @@ test("the publication verifier rejects a valid rc.27 artifact set bound to a dif
     assert.deepEqual(report.violations, [{
       code: "RELEASE_ASSET_SOURCE_BINDING_MISMATCH",
       expected: {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
         commit: fixture.commit,
         tag: { name: expectedTag, objectId: fixture.tagObjectSha, targetCommit: fixture.commit },
       },
       actual: {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
         commit: driftedCommit,
         tag: { name: expectedTag, objectId: fixture.tagObjectSha, targetCommit: driftedCommit },
       },
@@ -6336,7 +6676,7 @@ test("the publication verifier rejects a valid rc.27 artifact set bound to a dif
   }
 });
 
-test("the publication verifier rejects a valid rc.27 artifact set bound to a different annotated tag object", async () => {
+test("the publication verifier rejects a valid rc.28 artifact set bound to a different annotated tag object", async () => {
   const fixture = await createPublicationFixture();
   const driftedTagObject = "b".repeat(40);
   try {
@@ -6353,12 +6693,12 @@ test("the publication verifier rejects a valid rc.27 artifact set bound to a dif
     assert.deepEqual(report.violations, [{
       code: "RELEASE_ASSET_SOURCE_BINDING_MISMATCH",
       expected: {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
         commit: fixture.commit,
         tag: { name: expectedTag, objectId: fixture.tagObjectSha, targetCommit: fixture.commit },
       },
       actual: {
-        product: { id: "intranet-script-core", version: "0.1.0-rc.27" },
+        product: { id: "intranet-script-core", version: "0.1.0-rc.28" },
         commit: fixture.commit,
         tag: { name: expectedTag, objectId: driftedTagObject, targetCommit: fixture.commit },
       },

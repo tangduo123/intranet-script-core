@@ -36,6 +36,19 @@ const GENERATION_COMPATIBILITY_STATUSES = new Set([
   "revalidation-required",
   "unsupported",
 ]);
+const SAFE_GENERATION_TOOL_PREDICATES = new Set([
+  "TOOL_STRUCTURE_INVALID",
+  "TOOL_SESSION_MISMATCH",
+  "TOOL_NAME_INVALID",
+  "TOOL_STATE_INVALID",
+  "TOOL_STATUS_INVALID",
+  "TOOL_INPUT_INVALID",
+  "TOOL_ERROR_INVALID",
+  "TOOL_ID_DUPLICATE",
+  "TOOL_MESSAGE_MISMATCH",
+  "TOOL_STATE_NOT_SETTLED",
+  "TOOL_STATE_ERROR",
+]);
 const GENERATION_CAPABILITY_DETAILS = Object.freeze({
   "cli.direct-spawn": Object.freeze({
     label: "The native OpenCode executable can be spawned directly",
@@ -4943,7 +4956,7 @@ function generationFailurePhase(code) {
 function safeGenerationFailureDetails(error) {
   const source = isPlainObject(error?.details) ? error.details : {};
   const details = {};
-  for (const key of ["stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes"]) {
+  for (const key of ["stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes", "attemptCount", "eventIndex"]) {
     if (Number.isSafeInteger(source[key]) && source[key] >= 0) details[key] = source[key];
   }
   for (const key of ["blocker", "triggerCode"]) {
@@ -4951,6 +4964,10 @@ function safeGenerationFailureDetails(error) {
     if (/^[A-Z][A-Z0-9_]{2,127}$/.test(code)) details[key] = code;
   }
   if (["planner", "generator", "healer"].includes(source.role)) details.role = source.role;
+  if (SAFE_GENERATION_TOOL_PREDICATES.has(source.predicate)) details.predicate = source.predicate;
+  if (["pending", "running", "completed", "error", "invalid"].includes(source.statusCategory)) {
+    details.statusCategory = source.statusCategory;
+  }
   if (["stdout", "stderr"].includes(source.stream)) details.stream = source.stream;
   if (["failed", "interrupted", "timedout"].includes(source.validationStatus)) {
     details.validationStatus = source.validationStatus;

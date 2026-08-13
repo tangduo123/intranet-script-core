@@ -1535,7 +1535,7 @@ test("a different OpenCode version with the same complete protocol contract is a
     fixtureGenerationRequest(prepared.profile.generationProfile),
   );
   assert.equal(output.protocolVersion, "playwright-role-output.v2");
-  assert.equal(output.transcriptReceipt.protocols.export, "opencode-export-role-transcript-v1");
+  assert.equal(output.transcriptReceipt.protocols.export, "opencode-export-role-transcript-v2");
 });
 
 test("OpenCode capability admission does not invoke or parse a version command", async (t) => {
@@ -1584,6 +1584,699 @@ test("generation accepts additive metadata in OpenCode role export envelopes", a
   );
 
   assert.equal(output.protocolVersion, "playwright-role-output.v2");
+});
+
+test("generation re-exports a role session that is temporarily pending", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const input = exported.messages[0].parts[0].state.input;
+      exported.messages[0].parts[0].state = {
+        status: "pending",
+        input,
+        raw: "fixture pending input",
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+});
+
+test("generation re-exports a role session that is temporarily running", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const input = exported.messages[0].parts[0].state.input;
+      exported.messages[0].parts[0].state = {
+        status: "running",
+        input,
+        time: { start: 1 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(generatorExportCount, 2);
+});
+
+test("generation rejects a role tool that disappears between unsettled export snapshots", async (t) => {
+  let plannerExportCount = 0;
+  const secretPartId = "prt_TOP_SECRET_DISAPPEARING_PENDING_TOOL";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      message.parts.push({
+        id: secretPartId,
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: "call_fixture_disappearing_pending_tool",
+        tool: "read",
+        state: {
+          status: "pending",
+          input: { filePath: "plans/fixture.plan.md" },
+          raw: "fixture pending input",
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_SNAPSHOT_MISMATCH");
+      assert.equal(JSON.stringify(error).includes(secretPartId), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 2);
+});
+
+test("generation rejects reordered role tools between unsettled export snapshots", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const parts = exported.messages[0].parts;
+      const savePlan = parts.find(({ tool }) => tool === "playwright-test_planner_save_plan");
+      savePlan.state = {
+        status: "pending",
+        input: savePlan.state.input,
+        raw: "fixture pending input",
+      };
+      parts.reverse();
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SNAPSHOT_MISMATCH",
+  );
+  assert.equal(plannerExportCount, 2);
+});
+
+test("generation rejects role tools backfilled before an unsettled export snapshot", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const parts = exported.messages[0].parts;
+      const savePlan = parts.find(({ tool }) => tool === "playwright-test_planner_save_plan");
+      savePlan.state = {
+        status: "pending",
+        input: savePlan.state.input,
+        raw: "fixture pending input",
+      };
+      exported.messages[0].parts = parts.filter(
+        ({ tool }) => tool !== "playwright-test_planner_setup_page",
+      );
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SNAPSHOT_MISMATCH",
+  );
+  assert.equal(plannerExportCount, 2);
+});
+
+test("generation rejects an unauthorized pending role tool before any re-export", async (t) => {
+  let plannerExportCount = 0;
+  const secretToolName = "TOP-SECRET-UNAUTHORIZED-PENDING-TOOL";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts[0];
+      part.tool = secretToolName;
+      part.state = {
+        status: "pending",
+        input: part.state.input,
+        raw: "fixture pending input",
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+      assert.equal(JSON.stringify(error).includes(secretToolName), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation audits later unauthorized role tools before retrying an earlier pending tool", async (t) => {
+  let plannerExportCount = 0;
+  const secretToolName = "TOP-SECRET-LATER-UNAUTHORIZED-TOOL";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts[0];
+      const unauthorizedPart = JSON.parse(JSON.stringify(part));
+      unauthorizedPart.id = "prt_fixture_later_unauthorized";
+      unauthorizedPart.callID = "call_fixture_later_unauthorized";
+      unauthorizedPart.tool = secretToolName;
+      part.state = {
+        status: "pending",
+        input: part.state.input,
+        raw: "fixture pending input",
+      };
+      exported.messages[0].parts.push(unauthorizedPart);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+      assert.equal(JSON.stringify(error).includes(secretToolName), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation reports a later terminal role tool error before retrying an earlier pending tool", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-LATER-ROLE-TOOL-ERROR";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts[0];
+      const failedPart = JSON.parse(JSON.stringify(part));
+      failedPart.id = "prt_fixture_later_error";
+      failedPart.callID = "call_fixture_later_error";
+      failedPart.state = {
+        status: "error",
+        input: failedPart.state.input,
+        error: secret,
+        time: { start: 1, end: 2 },
+      };
+      part.state = {
+        status: "pending",
+        input: part.state.input,
+        raw: "fixture pending input",
+      };
+      exported.messages[0].parts.push(failedPart);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation role exports remain inside the original generation deadline", async (t) => {
+  let currentTime = Date.now();
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, result }) {
+      if (kind === "generation" && generationRole === "healer") currentTime += 900_001;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  t.mock.method(Date, "now", () => currentTime);
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_PROCESS_TIMEOUT",
+  );
+  assert.equal(prepared.harness.calls.some(({ kind }) => kind === "export"), false);
+});
+
+test("generation stops after bounded role export attempts when a tool remains pending", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-PENDING-TOOL-INPUT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      const input = { ...exported.messages[0].parts[0].state.input, secret };
+      exported.messages[0].parts[0].state = {
+        status: "pending",
+        input,
+        raw: "fixture pending input",
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED");
+      assert.deepEqual(error?.details, {
+        attemptCount: 5,
+        eventIndex: 0,
+        predicate: "TOOL_STATE_NOT_SETTLED",
+        role: "planner",
+        statusCategory: "pending",
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 5);
+});
+
+test("generation rejects a pending role tool state without the public raw field", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].state.status = "pending";
+      delete exported.messages[0].parts[0].state.raw;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_INVALID"
+      && error?.details?.predicate === "TOOL_STATE_INVALID"
+      && error?.details?.statusCategory === "pending"
+    ),
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation rejects role tool states missing status-specific public fields", async (t) => {
+  const cases = [
+    {
+      name: "running time",
+      mutate(state) {
+        return { status: "running", input: state.input };
+      },
+      statusCategory: "running",
+    },
+    {
+      name: "completed output",
+      mutate(state) {
+        const mutated = structuredClone(state);
+        delete mutated.output;
+        return mutated;
+      },
+      statusCategory: "completed",
+    },
+    {
+      name: "error time",
+      mutate(state) {
+        return { status: "error", input: state.input, error: "fixture error" };
+      },
+      statusCategory: "error",
+    },
+  ];
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+          const exported = JSON.parse(result.stdout);
+          exported.messages[0].parts[0].state = fixture.mutate(exported.messages[0].parts[0].state);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => (
+          error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_INVALID"
+          && error?.details?.predicate === "TOOL_STATE_INVALID"
+          && error?.details?.statusCategory === fixture.statusCategory
+        ),
+      );
+    });
+  }
+});
+
+test("generation classifies an exported role tool error without retrying or leaking tool data", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-ROLE-TOOL-ERROR";
+  const toolName = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts.find((candidate) => candidate.tool === toolName);
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: secret,
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_STATE_ERROR",
+        role: "planner",
+        statusCategory: "error",
+      });
+      const safeError = JSON.stringify(error);
+      assert.equal(safeError.includes(secret), false);
+      assert.equal(safeError.includes(toolName), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation identifies a structurally invalid role tool session without exposing its value", async (t) => {
+  const secretSessionId = "ses_TOP_SECRET_WRONG_SESSION";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].sessionID = secretSessionId;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_SESSION_MISMATCH",
+        role: "planner",
+        statusCategory: "completed",
+      });
+      assert.equal(JSON.stringify(error).includes(secretSessionId), false);
+      return true;
+    },
+  );
+});
+
+test("generation rejects duplicate exported role tool part ids even when call ids differ", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      const exported = JSON.parse(result.stdout);
+      const duplicate = JSON.parse(JSON.stringify(exported.messages[0].parts[0]));
+      duplicate.callID = "call_fixture_duplicate_part_id";
+      exported.messages[0].parts.push(duplicate);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_INVALID"
+      && error?.details?.predicate === "TOOL_ID_DUPLICATE"
+    ),
+  );
+});
+
+test("generation rejects a role tool whose message id differs from its containing message", async (t) => {
+  const secretMessageId = "msg_TOP_SECRET_WRONG_CONTAINER";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].messageID = secretMessageId;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.equal(error?.details?.predicate, "TOOL_MESSAGE_MISMATCH");
+      assert.equal(JSON.stringify(error).includes(secretMessageId), false);
+      return true;
+    },
+  );
+});
+
+test("generation identifies a structurally invalid role tool name without exposing its value", async (t) => {
+  const secretToolName = { secret: "TOP-SECRET-INVALID-TOOL-NAME" };
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].tool = secretToolName;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_NAME_INVALID",
+        role: "planner",
+        statusCategory: "completed",
+      });
+      assert.equal(JSON.stringify(error).includes(secretToolName.secret), false);
+      return true;
+    },
+  );
+});
+
+test("generation identifies a structurally invalid role tool state without exposing its value", async (t) => {
+  const secretState = "TOP-SECRET-INVALID-TOOL-STATE";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].state = secretState;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_STATE_INVALID",
+        role: "planner",
+        statusCategory: "invalid",
+      });
+      assert.equal(JSON.stringify(error).includes(secretState), false);
+      return true;
+    },
+  );
+});
+
+test("generation identifies a structurally invalid role tool input without exposing its value", async (t) => {
+  const secretInput = "TOP-SECRET-INVALID-TOOL-INPUT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].state.input = secretInput;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_INPUT_INVALID",
+        role: "planner",
+        statusCategory: "completed",
+      });
+      assert.equal(JSON.stringify(error).includes(secretInput), false);
+      return true;
+    },
+  );
+});
+
+test("generation identifies a structurally invalid role tool status without exposing its value", async (t) => {
+  const secretStatus = "TOP-SECRET-INVALID-TOOL-STATUS";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].parts[0].state.status = secretStatus;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_STATUS_INVALID",
+        role: "planner",
+        statusCategory: "invalid",
+      });
+      assert.equal(JSON.stringify(error).includes(secretStatus), false);
+      return true;
+    },
+  );
+});
+
+test("generation identifies a structurally invalid role tool error without exposing its value", async (t) => {
+  const secretError = { secret: "TOP-SECRET-INVALID-TOOL-ERROR" };
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      const input = exported.messages[0].parts[0].state.input;
+      exported.messages[0].parts[0].state = {
+        status: "error",
+        input,
+        error: secretError,
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 0,
+        predicate: "TOOL_ERROR_INVALID",
+        role: "planner",
+        statusCategory: "error",
+      });
+      assert.equal(JSON.stringify(error).includes(secretError.secret), false);
+      return true;
+    },
+  );
 });
 
 test("doctor accepts additive metadata in OpenCode session listings", async (t) => {
@@ -3404,6 +4097,8 @@ test("an unrelated read cannot hide an exact plan read that occurs after Generat
       const exported = JSON.parse(result.stdout);
       const parts = exported.messages[0].parts;
       const exactPlanRead = structuredClone(parts[0]);
+      exactPlanRead.id = "prt_late_exact_plan_read";
+      exactPlanRead.callID = "call_late_exact_plan_read";
       parts[0].state.input.filePath = "README.md";
       parts.splice(2, 0, exactPlanRead);
       return outputResult(`${JSON.stringify(exported)}\n`);

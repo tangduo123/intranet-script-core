@@ -72,19 +72,65 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.27";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.28";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-12T14:12:36Z";
+const EXPECTED_SBOM_CREATED = "2026-08-13T14:20:43Z";
 const FROZEN_RC7_NOTES_BYTES = 3402;
 const FROZEN_RC7_NOTES_SHA256 =
   "3ed87a22356e5117e99ab6fc4a2ed209f2f77231d65dbe1d63bd0ead04ca525f";
 
-test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
+test("the rc.28 release notes preserve the immutable published rc.27 suffix and document the bounded OpenCode export fix", async () => {
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.27",
+    "# intranet-script-core 0.1.0-rc.28",
   );
+
+  const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
+  const rc27Offset = releaseNotes.indexOf(rc27Heading);
+  assert.notEqual(rc27Offset, -1);
+  const frozenRc27Suffix = releaseNotes.subarray(rc27Offset);
+  assert.equal(frozenRc27Suffix.byteLength, 59234);
+  assert.equal(
+    createHash("sha256").update(frozenRc27Suffix).digest("hex"),
+    "0e0fb90f1b758386f62e6b48729c50c47275073e5908b92edc903e3d699720a9",
+  );
+
+  const rc28Notes = releaseNotes.subarray(0, rc27Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc28Notes, /public `pending`, `running`, `completed`, and `error` variants/iu);
+  assert.match(
+    rc28Notes,
+    /at most five total export attempts.*does not dispatch or rerun the Planner, Generator, or Healer/isu,
+  );
+  assert.match(
+    rc28Notes,
+    /not-settled error.*structurally valid `error` variant.*role-tool execution failure/isu,
+  );
+  assert.match(
+    rc28Notes,
+    /role, event index, status category, and an allowlisted structural predicate/iu,
+  );
+  assert.match(
+    rc28Notes,
+    /commit `ed0594b6a8b08abb75a2d9b851f87842d720365d`.*tree `48bb135cc57b4874ce70109ed3a886ca4528ee3f`.*sole parent `d00c5af0ae833975abe5c7f79951a95b4c2abcdd`.*annotated tag object `6c7ee3ff4b6bf597dacc2e7586ef0dfbc0e11c3d`/isu,
+  );
+  assert.match(
+    rc28Notes,
+    /GitHub Release `369443665`.*created at `2026-08-12T16:51:15Z`.*published at `2026-08-12T18:24:28Z`.*targets `main`.*59,234 bytes.*`0e0fb90f1b758386f62e6b48729c50c47275073e5908b92edc903e3d699720a9`.*release digest.*`83c507f60894d5f856148a4ee0706b95f951c8b02b82228643f2d9c1e8026933`/isu,
+  );
+  for (const assetPattern of [
+    /build receipt `511917058` \(1,151 bytes, SHA-256 `97b0b66d943d10436d8b498c3b4845f8cc7aa422e6dfe5741323bcada79bc3dd`/u,
+    /ZIP `511917059` \(397,060,722 bytes, SHA-256 `813d2b705ef9c773ddbb0b0f3d27718441b24aa7145d58fa2d83f09b1b1a5370`/u,
+    /checksum `511917062` \(103 bytes, SHA-256 `d20892f21c690a41ba4e6957d3381fb6aa18b2b7fc6141a3366ae9e8a1bcf2ec`/u,
+  ]) assert.match(rc28Notes, assetPattern);
+  assert.match(rc28Notes, /No rc\.28 publication claim is made here/iu);
+});
+
+test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
+  const rc27Offset = releaseNotes.indexOf(rc27Heading);
+  assert.notEqual(rc27Offset, -1);
 
   const rc26Heading = Buffer.from("# intranet-script-core 0.1.0-rc.26", "utf8");
   const rc26Offset = releaseNotes.indexOf(rc26Heading);
@@ -96,7 +142,7 @@ test("the rc.27 release notes preserve the immutable published rc.26 suffix and 
     "97b225372e5343dd17c3ee89675a60b4642a062b36d742dacfe64c761969b659",
   );
 
-  const rc27Notes = releaseNotes.subarray(0, rc26Offset).toString("utf8").replace(/\s+/gu, " ");
+  const rc27Notes = releaseNotes.subarray(rc27Offset, rc26Offset).toString("utf8").replace(/\s+/gu, " ");
   assert.match(
     rc27Notes,
     /launcher.*safely passes.*lifecycle-fixed `PLAYWRIGHT_BROWSERS_PATH`.*Playwright 1\.61.*MCP.*`--headless`/isu,
@@ -375,8 +421,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.27 candidate declares one product identity and preserves frozen rc.26 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.27";
+test("the rc.28 candidate declares one product identity and preserves frozen rc.27 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.28";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -420,7 +466,7 @@ test("the rc.27 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.27",
+    "# intranet-script-core 0.1.0-rc.28",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -593,7 +639,7 @@ test("the rc.27 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.27 product identity", async () => {
+test("the source and distributable metadata declare one rc.28 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -639,7 +685,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.27");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.28");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);

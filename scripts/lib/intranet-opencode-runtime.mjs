@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { runManagedProcess } from "./intranet-managed-process.mjs";
 import { verifyGenerationOnboarding } from "./intranet-generation-onboarding.mjs";
@@ -122,6 +123,9 @@ const MCP_OUTPUT_DIRECTORY = ".playwright-mcp";
 const PLAYWRIGHT_ARTIFACT_DIRECTORY_PATTERN =
   /^test-results\/\.playwright-artifacts-(?:0|[1-9]\d{0,5})$/u;
 const PLAYWRIGHT_ARTIFACT_DIRECTORY_LIMIT = 64;
+const ROLE_EXPORT_SETTLE_ATTEMPTS = 5;
+const ROLE_EXPORT_SETTLE_DELAY_MS = 250;
+const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
@@ -677,6 +681,7 @@ export async function createInstalledOpenCodeRuntime({
             allowedToolsByRole: assets.allowedToolsByRole,
             command: tooling.cli.commandPath,
             environment: stage.environment,
+            generationDeadline,
             output,
             parentSessionId: sessions.parent,
             paths,
@@ -5396,6 +5401,7 @@ async function verifyRoleTranscripts({
   allowedToolsByRole,
   command,
   environment,
+  generationDeadline,
   output,
   parentSessionId,
   paths,
@@ -5413,6 +5419,7 @@ async function verifyRoleTranscripts({
     sessionId: parentSessionId,
     signal,
     stageDirectory,
+    timeoutMs: remainingGenerationTimeout(generationDeadline),
   });
   const parent = verifyExportedParentSession({
     parentSessionId,
@@ -5423,23 +5430,56 @@ async function verifyRoleTranscripts({
   });
   const conclusions = [];
   for (const roleRef of roleRefs) {
-    const result = await exportOpenCodeSession({
-      command,
-      environment,
-      runProcess,
-      sessionId: roleRef.sessionId,
-      signal,
-      stageDirectory,
-    });
-    conclusions.push(verifyExportedRoleSession({
-      allowedTools: allowedToolsByRole[roleRef.role],
-      output,
-      parentSessionId,
-      paths,
-      profile,
-      roleRef,
-      stdout: result.stdout,
-    }));
+    let previousToolSnapshot = null;
+    for (let attempt = 1; attempt <= ROLE_EXPORT_SETTLE_ATTEMPTS; attempt += 1) {
+      const result = await exportOpenCodeSession({
+        command,
+        environment,
+        runProcess,
+        sessionId: roleRef.sessionId,
+        signal,
+        stageDirectory,
+        timeoutMs: remainingGenerationTimeout(generationDeadline),
+      });
+      try {
+        conclusions.push(verifyExportedRoleSession({
+          allowedTools: allowedToolsByRole[roleRef.role],
+          output,
+          parentSessionId,
+          paths,
+          previousToolSnapshot,
+          profile,
+          roleRef,
+          stdout: result.stdout,
+        }));
+        break;
+      } catch (error) {
+        if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
+          previousToolSnapshot = UNSETTLED_ROLE_TOOL_SNAPSHOTS.get(error) || previousToolSnapshot;
+        }
+        if (
+          error?.code !== "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED"
+          || attempt === ROLE_EXPORT_SETTLE_ATTEMPTS
+        ) {
+          if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
+            error.details = { ...error.details, attemptCount: attempt };
+          }
+          throw error;
+        }
+        try {
+          await delay(
+            remainingGenerationTimeout(generationDeadline, ROLE_EXPORT_SETTLE_DELAY_MS),
+            undefined,
+            { signal },
+          );
+        } catch (delayError) {
+          if (delayError?.name !== "AbortError") throw delayError;
+          const aborted = new Error("The managed generation process was cancelled.");
+          aborted.code = "PROCESS_ABORTED";
+          throw aborted;
+        }
+      }
+    }
   }
   return {
     conclusions,
@@ -5878,6 +5918,7 @@ async function exportOpenCodeSession({
   sessionId,
   signal,
   stageDirectory,
+  timeoutMs = 60_000,
 }) {
   let result;
   try {
@@ -5886,7 +5927,7 @@ async function exportOpenCodeSession({
       args: ["--pure", "export", sessionId],
       cwd: stageDirectory,
       env: environment,
-      timeoutMs: 60_000,
+      timeoutMs,
       signal,
       maxStdoutBytes: 8 * 1024 * 1024,
       maxStderrBytes: 1024 * 1024,
@@ -5899,6 +5940,16 @@ async function exportOpenCodeSession({
     throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_FAILED", "OpenCode session export exited unsuccessfully.");
   }
   return result;
+}
+
+function remainingGenerationTimeout(generationDeadline, maximum = 60_000) {
+  const remaining = generationDeadline - Date.now();
+  if (!Number.isFinite(generationDeadline) || remaining <= 0) {
+    const error = new Error("The managed generation process timed out.");
+    error.code = "PROCESS_TIMEOUT";
+    throw error;
+  }
+  return Math.max(1, Math.min(maximum, remaining));
 }
 
 function verifyExportedParentSession({
@@ -6019,6 +6070,7 @@ function verifyExportedRoleSession({
   output,
   parentSessionId,
   paths,
+  previousToolSnapshot,
   profile,
   roleRef,
   stdout,
@@ -6044,6 +6096,7 @@ function verifyExportedRoleSession({
     assistantMessages.length === 0
     || assistantMessages.some((message) => (
       !isPlainObject(message.info)
+      || typeof message.info.id !== "string"
       || message.info.sessionID !== roleRef.sessionId
       || message.info.agent !== roleRef.role
       || message.info.providerID !== providerID
@@ -6051,22 +6104,142 @@ function verifyExportedRoleSession({
       || !Array.isArray(message.parts)
     ))
   ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", "OpenCode exported a role session with the wrong agent identity.");
-  const toolEvents = assistantMessages.flatMap((message) => message.parts)
-    .filter((part) => part?.type === "tool")
-    .map((part) => {
+  const seenToolPartIds = new Set();
+  const validatedToolEvents = assistantMessages
+    .flatMap((message) => message.parts.map((part) => ({
+      containingMessageId: message.info.id,
+      part,
+    })))
+    .filter(({ part }) => part?.type === "tool")
+    .map(({ containingMessageId, part }, eventIndex) => {
+      const statusCategory = exportedToolStatusCategory(part?.state);
       if (
         !isPlainObject(part)
-        || part.sessionID !== roleRef.sessionId
-        || typeof part.tool !== "string"
-        || !isPlainObject(part.state)
-        || part.state.status !== "completed"
-        || !isPlainObject(part.state.input)
-      ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID", "OpenCode exported an invalid role tool event.");
-      return { tool: part.tool, input: part.state.input };
+        || typeof part.id !== "string"
+        || typeof part.messageID !== "string"
+        || typeof part.callID !== "string"
+        || (Object.hasOwn(part, "metadata") && !isPlainObject(part.metadata))
+      ) throw exportedRoleToolInvalid({ eventIndex, role: roleRef.role, statusCategory });
+      if (seenToolPartIds.has(part.id)) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_ID_DUPLICATE",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      seenToolPartIds.add(part.id);
+      if (part.messageID !== containingMessageId) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_MESSAGE_MISMATCH",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (typeof part.tool !== "string") {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_NAME_INVALID",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (part.sessionID !== roleRef.sessionId) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_SESSION_MISMATCH",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (!isPlainObject(part.state)) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_STATE_INVALID",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (!["completed", "error", "pending", "running"].includes(part.state.status)) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_STATUS_INVALID",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (!isPlainObject(part.state.input)) {
+        throw exportedRoleToolInvalid({
+          eventIndex,
+          predicate: "TOOL_INPUT_INVALID",
+          role: roleRef.role,
+          statusCategory,
+        });
+      }
+      if (!exportedRoleToolStateMatchesPublicSchema(part.state)) {
+        const predicate = part.state.status === "error" && typeof part.state.error !== "string"
+          ? "TOOL_ERROR_INVALID"
+          : "TOOL_STATE_INVALID";
+        throw exportedRoleToolInvalid({ eventIndex, predicate, role: roleRef.role, statusCategory });
+      }
+      if (!Array.isArray(allowedTools) || !allowedTools.includes(part.tool)) {
+        throw runtimeError(
+          502,
+          "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED",
+          "OpenCode role export contained an unconfigured tool.",
+        );
+      }
+      return {
+        callID: part.callID,
+        eventIndex,
+        id: part.id,
+        input: part.state.input,
+        inputDigest: digest(part.state.input),
+        messageID: part.messageID,
+        sessionID: part.sessionID,
+        startTime: part.state.time?.start,
+        stateDigest: digest(part.state),
+        status: part.state.status,
+        tool: part.tool,
+      };
     });
-  if (!Array.isArray(allowedTools) || toolEvents.some(({ tool }) => !allowedTools.includes(tool))) {
-    throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED", "OpenCode role export contained an unconfigured tool.");
+  const currentToolSnapshot = verifyRoleToolSnapshotContinuity({
+    current: validatedToolEvents,
+    previous: previousToolSnapshot,
+  });
+  const failedEvent = validatedToolEvents.find(({ status }) => status === "error");
+  if (failedEvent) {
+    const error = runtimeError(
+      502,
+      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      "An OpenCode role tool reported an execution failure.",
+    );
+    error.details = {
+      eventIndex: failedEvent.eventIndex,
+      predicate: "TOOL_STATE_ERROR",
+      role: exportedRoleCategory(roleRef.role),
+      statusCategory: "error",
+    };
+    throw error;
   }
+  const unsettledEvent = validatedToolEvents.find(({ status }) => ["pending", "running"].includes(status));
+  if (unsettledEvent) {
+    const error = runtimeError(
+      502,
+      "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED",
+      "OpenCode exported a role tool event that has not settled.",
+    );
+    error.details = {
+      eventIndex: unsettledEvent.eventIndex,
+      predicate: "TOOL_STATE_NOT_SETTLED",
+      role: exportedRoleCategory(roleRef.role),
+      statusCategory: unsettledEvent.status,
+    };
+    UNSETTLED_ROLE_TOOL_SNAPSHOTS.set(error, currentToolSnapshot);
+    throw error;
+  }
+  const toolEvents = validatedToolEvents.map(({ input, tool }) => ({ input, tool }));
   const lifecycleEvidence = verifyToolLifecycle({ role: roleRef.role, toolEvents, output, paths });
   return {
     lifecycleEvidence,
@@ -6076,6 +6249,152 @@ function verifyExportedRoleSession({
       tools: toolEvents.map(({ tool, input }) => ({ tool, inputDigest: digest(input) })),
     }),
   };
+}
+
+function verifyRoleToolSnapshotContinuity({ current, previous }) {
+  const currentByIdentity = new Map(current.map((event) => [roleToolIdentity(event), event]));
+  if (currentByIdentity.size !== current.length) throw roleToolSnapshotMismatch();
+  if (previous) {
+    for (const [index, prior] of previous.entries()) {
+      const next = current[index];
+      if (
+        !next
+        || roleToolIdentity(next) !== roleToolIdentity(prior)
+        || next.tool !== prior.tool
+        || next.sessionID !== prior.sessionID
+        || next.messageID !== prior.messageID
+        || next.callID !== prior.callID
+        || (prior.status === "completed" && (
+          next.status !== "completed"
+          || next.stateDigest !== prior.stateDigest
+        ))
+        || (prior.status === "error" && (
+          next.status !== "error"
+          || next.stateDigest !== prior.stateDigest
+        ))
+        || (prior.status === "running" && (
+          !["completed", "error", "running"].includes(next.status)
+          || next.inputDigest !== prior.inputDigest
+          || next.startTime !== prior.startTime
+        ))
+      ) throw roleToolSnapshotMismatch();
+    }
+  }
+  return Object.freeze(current.map(({ input: _input, ...event }) => Object.freeze(event)));
+}
+
+function roleToolIdentity({ id }) {
+  return id;
+}
+
+function roleToolSnapshotMismatch() {
+  return runtimeError(
+    502,
+    "GENERATION_OPENCODE_EXPORT_TOOL_SNAPSHOT_MISMATCH",
+    "OpenCode role tool snapshots did not settle monotonically.",
+  );
+}
+
+function exportedRoleCategory(role) {
+  return GENERATION_COMMAND_CONTRACTS.find((contract) => contract.role === role)?.phase;
+}
+
+function exportedToolStatusCategory(state) {
+  return ["completed", "error", "pending", "running"].includes(state?.status)
+    ? state.status
+    : "invalid";
+}
+
+function exportedRoleToolStateMatchesPublicSchema(state) {
+  if (state.status === "pending") return typeof state.raw === "string";
+  if (state.status === "running") {
+    return exportedToolTimeValid(state.time)
+      && (!Object.hasOwn(state, "title") || typeof state.title === "string")
+      && (!Object.hasOwn(state, "metadata") || isPlainObject(state.metadata));
+  }
+  if (state.status === "completed") {
+    return typeof state.output === "string"
+      && typeof state.title === "string"
+      && isPlainObject(state.metadata)
+      && exportedToolTimeValid(state.time, { requireEnd: true })
+      && (!Object.hasOwn(state.time, "compacted")
+        || (Number.isSafeInteger(state.time.compacted) && state.time.compacted >= 0))
+      && (!Object.hasOwn(state, "attachments")
+        || (Array.isArray(state.attachments) && state.attachments.every(exportedFilePartValid)));
+  }
+  return typeof state.error === "string"
+    && exportedToolTimeValid(state.time, { requireEnd: true })
+    && (!Object.hasOwn(state, "metadata") || isPlainObject(state.metadata));
+}
+
+function exportedToolTimeValid(value, { requireEnd = false } = {}) {
+  return isPlainObject(value)
+    && Number.isSafeInteger(value.start)
+    && value.start >= 0
+    && (!requireEnd || (Number.isSafeInteger(value.end) && value.end >= 0));
+}
+
+function exportedFilePartValid(value) {
+  return isPlainObject(value)
+    && typeof value.id === "string"
+    && typeof value.sessionID === "string"
+    && typeof value.messageID === "string"
+    && value.type === "file"
+    && typeof value.mime === "string"
+    && typeof value.url === "string"
+    && (!Object.hasOwn(value, "filename") || typeof value.filename === "string")
+    && (!Object.hasOwn(value, "source") || exportedFilePartSourceValid(value.source));
+}
+
+function exportedFilePartSourceValid(value) {
+  if (
+    !isPlainObject(value)
+    || !isPlainObject(value.text)
+    || typeof value.text.value !== "string"
+    || !Number.isFinite(value.text.start)
+    || !Number.isFinite(value.text.end)
+  ) return false;
+  if (value.type === "file") return typeof value.path === "string";
+  if (value.type === "resource") {
+    return typeof value.clientName === "string" && typeof value.uri === "string";
+  }
+  return value.type === "symbol"
+    && typeof value.path === "string"
+    && typeof value.name === "string"
+    && Number.isSafeInteger(value.kind)
+    && value.kind >= 0
+    && exportedFilePartRangeValid(value.range);
+}
+
+function exportedFilePartRangeValid(value) {
+  return isPlainObject(value)
+    && [value.start, value.end].every((position) => (
+      isPlainObject(position)
+      && Number.isSafeInteger(position.line)
+      && position.line >= 0
+      && Number.isSafeInteger(position.character)
+      && position.character >= 0
+    ));
+}
+
+function exportedRoleToolInvalid({
+  eventIndex,
+  predicate = "TOOL_STRUCTURE_INVALID",
+  role,
+  statusCategory,
+}) {
+  const error = runtimeError(
+    502,
+    "GENERATION_OPENCODE_EXPORT_TOOL_INVALID",
+    "OpenCode exported an invalid role tool event.",
+  );
+  error.details = {
+    eventIndex,
+    predicate,
+    role: exportedRoleCategory(role),
+    statusCategory,
+  };
+  return error;
 }
 
 function verifyToolLifecycle({ role, toolEvents, output, paths }) {
