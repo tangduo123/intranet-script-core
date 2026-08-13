@@ -1,3 +1,60 @@
+# intranet-script-core 0.1.0-rc.30
+
+`0.1.0-rc.30` is the fix-forward successor to the immutable unpublished failed
+rc.29 pre-candidate. Rc.29 carried the corrected artifact-canary oracle, but
+its committed formal `npm run gate` failed in the repository-guard regression
+suite before any candidate preparation or publication was allowed.
+
+What changed in rc.30:
+
+- The repository-guard fixtures now build the complete 24-commit historical
+  prefix required by the rc.29 policy before they mutate a frozen parent.
+  Historical parent-drift tests therefore reach and assert their intended
+  fail-closed violations instead of being intercepted by the fixture's own
+  `HISTORY_COMMIT_COUNT_MISMATCH` (`expected: 24`, `actual: 23`).
+- The production repository guard advances by fix-forward identity to rc.30:
+  rc.29 is frozen as the sole child of rc.28, an rc.29 tag remains forbidden,
+  and rc.30 must be the sole direct child of the exact rc.29 commit.
+- The GitHub publication verifier likewise admits only rc.30, binds its parent
+  to the exact failed rc.29 commit, and rejects any rc.29 tag or GitHub Release
+  by reusing the existing tag and Release inventories. The anonymous happy,
+  resumed-download, and worst-case request budgets remain 59, 60, and 60.
+- The rc.29 private-stage canary correction and the rc.25 through rc.28 product
+  regression fixes remain included. This fix-forward changes the release guard,
+  tests, verifier, notes, and versioned release metadata, not product runtime
+  behavior.
+
+## rc.29 immutable unpublished failed pre-candidate
+
+Rc.29 has final audit status `LOCAL_FAILED_FORMAL_GATE`. Its immutable source
+identity is commit `705bd35e44fdb9a0a7d00c62249472fc91fe2535`, tree
+`41f8516e02e1bad643d8b8fc2df74884369a1a13`, and sole parent
+`90efccc28a5ade03fcda9691e625c81df29ca0c2` (the frozen failed rc.28 commit).
+
+The committed rc.29 formal `npm run gate` ran for 4,536.1 seconds and exited 1.
+The repository-guard tests that were intended to prove historical parent drift
+constructed only 23 commits. Rc.29's guard correctly required the 24-commit
+pre-candidate history, so it returned `HISTORY_COMMIT_COUNT_MISMATCH` with
+`expected: 24` and `actual: 23` before those tests could observe their intended
+parent-mismatch codes. The failure was in the regression-test fixture history,
+not in the private staged-launcher product behavior corrected by rc.29.
+
+Rc.29 never reached candidate preparation. It has no candidate-mirror tag
+object, no build, no release digest, no release assets, no authoritative rc.29
+tag, no push, and no GitHub Release. Those absent identities must not be
+invented or backfilled. Rc.30 is the single direct child of the failed rc.29
+commit and preserves rc.29 plus every earlier audit record in its ancestry.
+
+If rc.30 is later published, its three custom asset names will be:
+
+- `intranet-script-core-0.1.0-rc.30.zip`
+- `intranet-script-core-0.1.0-rc.30.zip.sha256`
+- `intranet-script-core-0.1.0-rc.30.build-receipt.json`
+
+No rc.30 publication claim is made here. Publication requires the repository's
+full candidate, clean-tag build, artifact canary, lifecycle, verification, and
+explicit GitHub release process to complete successfully.
+
 # intranet-script-core 0.1.0-rc.29
 
 `0.1.0-rc.29` is the fix-forward successor to the immutable unpublished failed
