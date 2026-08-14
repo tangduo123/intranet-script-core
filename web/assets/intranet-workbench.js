@@ -42,6 +42,7 @@ const GENERATION_DIAGNOSTIC_PHASES = new Set([
   "generation",
   "generation-process",
   "playwright-validation",
+  "target-bootstrap",
 ]);
 
 const state = {
@@ -1164,6 +1165,9 @@ function generationFailureMessage(diagnostics) {
   if (diagnostics?.phase === "playwright-validation") {
     return `生成流程已经运行，但最终 Playwright 验证没有通过。这不是配置检查失败。请确认目标页面可访问、登录账号与权限有效，并确认流程没有未提供的验证码或二次认证。${recorded}；请打开“设置 → 问题排查”复制摘要，并按其中的治理记录地址查询。`;
   }
+  if (diagnostics?.phase === "target-bootstrap") {
+    return `目标页面未能在 Planner 阶段启动，因此没有继续运行 Generator 或 Healer。请确认页面地址和网络可访问，并处理登录、权限、验证码或二次认证要求。${recorded}；请打开“设置 → 问题排查”复制摘要后重试。`;
+  }
   if (diagnostics?.phase === "agent-flow") {
     return `OpenCode 已开始生成，但 Planner、Generator 或 Healer 没有完整结束。${recorded}；请打开“设置 → 问题排查”复制摘要后重试。`;
   }
@@ -1193,6 +1197,7 @@ function renderLastGenerationDiagnostic() {
     generation: "脚本生成",
     "generation-process": "生成进程",
     "playwright-validation": "最终 Playwright 验证",
+    "target-bootstrap": "目标页面启动",
   };
   const record = diagnostics.auditId
     ? `${diagnostics.auditId} 已写入本机 ${diagnostics.governancePath}`
@@ -1257,9 +1262,9 @@ function readinessPresentation(report) {
   }
   if (report?.ready === true) {
     return {
-      status: "ready",
-      label: "可以生成脚本",
-      detail: "OpenCode 已通过本次会话的生成检查。",
+      status: "attention",
+      label: "基础连接已验证",
+      detail: "本地 OpenCode 基础连接已验证；目标启动、Planner、Generator、Healer 工具链和最终脚本仍会在本次生成请求中验证。",
     };
   }
 

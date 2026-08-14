@@ -399,8 +399,10 @@ async function exportedSession(sessionId, role) {
   const planPath = contract.planFile;
   const specPath = contract.specFile;
   const seedPath = contract.seedFile;
-  const plan = await readFile(path.join(stage, planPath), "utf8");
-  const spec = await readFile(path.join(stage, specPath), "utf8");
+  const plan = await readOptionalStageFile(path.join(stage, planPath));
+  const spec = role === "playwright-test-planner"
+    ? ""
+    : await readOptionalStageFile(path.join(stage, specPath));
   const generatorCheckpoint = roleOutput({ planPath, seedPath, specPath }).spec.content;
   const plannerInput = officialPlanInput({ planPath, seedPath, specPath });
   const tools = {
@@ -460,6 +462,15 @@ async function exportedSession(sessionId, role) {
       })),
     }],
   };
+}
+
+async function readOptionalStageFile(filePath) {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return "";
+    throw error;
+  }
 }
 
 async function readCapabilityProbeRecord(stage) {

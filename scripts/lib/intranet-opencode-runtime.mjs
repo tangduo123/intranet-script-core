@@ -126,6 +126,7 @@ const PLAYWRIGHT_ARTIFACT_DIRECTORY_LIMIT = 64;
 const ROLE_EXPORT_SETTLE_ATTEMPTS = 5;
 const ROLE_EXPORT_SETTLE_DELAY_MS = 250;
 const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
+const ROLE_TOOL_FAILURE_RECOVERY = new WeakMap();
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
@@ -549,14 +550,20 @@ export async function createInstalledOpenCodeRuntime({
       }
     };
 
+    const generationRecoveryToken = Object.freeze({});
     const generationHarness = {
-      async run(request) {
+      async run(request, recoveryToken = null) {
         validateGenerationRequestBinding(request, profile.generationProfile);
         if (!activeDoctor || !doctorLease) throw configurationBlocked(["GENERATION_DOCTOR_NOT_RUN"]);
         const generationDoctor = activeDoctor;
         const generationDoctorLease = doctorLease;
         const generationTarget = target;
-        assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
+        const recoveryState = recoveryToken === generationRecoveryToken
+          ? ROLE_TOOL_FAILURE_RECOVERY.get(request) || null
+          : null;
+        if (!recoveryState) {
+          assertDoctorLeaseFresh({ doctorLease: generationDoctorLease, now });
+        }
         await assertTargetIdentity(generationTarget);
         await assertToolingIdentity(tooling);
         const taskId = String(request.frozenInput.task.id);
@@ -565,7 +572,19 @@ export async function createInstalledOpenCodeRuntime({
           plan: `plans/${taskId}.plan.md`,
           spec: `tests/generated/${taskId}.spec.ts`,
         };
-        const roleTasks = governedRoleTasks({ request, paths });
+        const recoveryContext = recoveryState
+          ? { role: recoveryState.activeRole }
+          : null;
+        const generationDeadline = recoveryState?.generationDeadline ?? (Date.now() + 900_000);
+        const roleExecutionCounts = Object.fromEntries(
+          ["planner", "generator", "healer"].map((role) => [
+            role,
+            Number.isSafeInteger(recoveryState?.roleExecutionCounts?.[role])
+              ? recoveryState.roleExecutionCounts[role]
+              : 0,
+          ]),
+        );
+        const roleTasks = governedRoleTasks({ request, paths, recoveryContext });
         if (roleTasks.some(({ prompt }) => (
           Buffer.byteLength(prompt, "utf8") > GENERATION_STDIN_LIMIT
         ))) {
@@ -595,14 +614,17 @@ export async function createInstalledOpenCodeRuntime({
           title: createSessionTitle(),
         };
         let primaryError = null;
+        let retryIsolationConfirmed = false;
         let resultValue = null;
         try {
           const roleRefs = [];
-          const generationDeadline = Date.now() + 900_000;
+          const conclusions = [];
           let plannerPlanDigest = null;
           for (const roleTask of roleTasks) {
             let result;
             try {
+              const roleTimeoutMs = remainingGenerationTimeout(generationDeadline, 900_000);
+              roleExecutionCounts[roleTask.phase] += 1;
               sessions.runStarted = true;
               result = await stageRunProcess({
                 command: tooling.cli.commandPath,
@@ -628,7 +650,7 @@ export async function createInstalledOpenCodeRuntime({
                 env: stage.environment,
                 stdin: roleTask.prompt,
                 maxStdinBytes: GENERATION_STDIN_LIMIT,
-                timeoutMs: Math.max(1, generationDeadline - Date.now()),
+                timeoutMs: roleTimeoutMs,
                 signal: request.signal,
                 maxStdoutBytes: 8 * 1024 * 1024,
                 maxStderrBytes: 1024 * 1024,
@@ -662,6 +684,19 @@ export async function createInstalledOpenCodeRuntime({
               throw error;
             }
             roleRefs.push(roleRef);
+            const roleTranscriptStdout = await exportSettledRoleTranscript({
+              allowedTools: assets.allowedToolsByRole[roleRef.role],
+              command: tooling.cli.commandPath,
+              environment: stage.environment,
+              generationDeadline,
+              parentSessionId: sessions.parent,
+              paths,
+              profile,
+              roleRef,
+              runProcess: stageRunProcess,
+              signal: request.signal,
+              stageDirectory: stage.directory,
+            });
             const phaseEvidence = await verifyGenerationPhaseOutput({
               directory: stage.directory,
               paths,
@@ -669,6 +704,20 @@ export async function createInstalledOpenCodeRuntime({
               plannerPlanDigest,
             });
             plannerPlanDigest = phaseEvidence.planDigest;
+            const roleOutput = await materializeRoleCheckpointOutput({
+              directory: stage.directory,
+              paths,
+              phase: roleTask.phase,
+            });
+            conclusions.push(verifyExportedRoleSession({
+              allowedTools: assets.allowedToolsByRole[roleRef.role],
+              output: roleOutput,
+              parentSessionId: sessions.parent,
+              paths,
+              profile,
+              roleRef,
+              stdout: roleTranscriptStdout,
+            }));
           }
           await verifyStageManifest(stage);
           const materialized = await materializeStagedOutput({
@@ -678,8 +727,8 @@ export async function createInstalledOpenCodeRuntime({
           });
           const output = materialized.output;
           const transcript = await verifyRoleTranscripts({
-            allowedToolsByRole: assets.allowedToolsByRole,
             command: tooling.cli.commandPath,
+            conclusions,
             environment: stage.environment,
             generationDeadline,
             output,
@@ -772,13 +821,50 @@ export async function createInstalledOpenCodeRuntime({
             stage,
           });
           if (cleanupError) primaryError = retainSecondaryFailure(primaryError, cleanupError);
+          let toolingIdentityError = null;
           try {
             await assertToolingIdentity(tooling);
           } catch (error) {
+            toolingIdentityError = error;
             primaryError = retainSecondaryFailure(primaryError, error);
           }
+          retryIsolationConfirmed = cleanupError === null && toolingIdentityError === null;
         }
-        if (primaryError) throw primaryError;
+        if (primaryError) {
+          const failedRole = primaryError.details?.role;
+          const attemptedRoles = Array.isArray(recoveryState?.attemptedRoles)
+            ? recoveryState.attemptedRoles
+            : [];
+          const roleRecoveryAttempted = attemptedRoles.includes(failedRole);
+          if (
+            isRecoverableRoleToolFailure(primaryError)
+            && retryIsolationConfirmed
+            && ["planner", "generator", "healer"].includes(failedRole)
+            && !roleRecoveryAttempted
+          ) {
+            const ownsRecoveryState = recoveryState === null;
+            ROLE_TOOL_FAILURE_RECOVERY.set(request, {
+              activeRole: failedRole,
+              attemptedRoles: [...attemptedRoles, failedRole],
+              generationDeadline,
+              roleExecutionCounts: { ...roleExecutionCounts },
+            });
+            try {
+              return await generationHarness.run(request, generationRecoveryToken);
+            } finally {
+              if (ownsRecoveryState) ROLE_TOOL_FAILURE_RECOVERY.delete(request);
+            }
+          }
+          if (isRecoverableRoleToolFailure(primaryError)) {
+            primaryError.details = {
+              ...primaryError.details,
+              downstreamRolesStarted: 0,
+              recoveryAttempted: roleRecoveryAttempted,
+              roleAttempt: roleExecutionCounts[failedRole] || (roleRecoveryAttempted ? 2 : 1),
+            };
+          }
+          throw primaryError;
+        }
         return resultValue;
       },
     };
@@ -5072,7 +5158,7 @@ function decodeCapabilityExportJson(stdout) {
   }
 }
 
-function governedRoleTasks({ request, paths }) {
+function governedRoleTasks({ request, paths, recoveryContext = null }) {
   const datasetId = String(request.frozenInput.dataset.ref.datasetId);
   const governedInput = canonicalJson({
     task: request.frozenInput.task,
@@ -5090,6 +5176,9 @@ function governedRoleTasks({ request, paths }) {
         "Plan exactly one governed scenario from GOVERNED_INPUT_JSON and keep the dataset symbolic.",
         `Use \"${paths.spec}\" as the planned test file.`,
         `Save only to \"${paths.plan}\" with planner_save_plan.`,
+        ...(recoveryContext?.role === "planner" ? [
+          "This is the single fresh recovery attempt. Do not repeat an operation that is intended to return an error; use non-failing observation before saving the plan.",
+        ] : []),
         `GOVERNED_INPUT_JSON:${governedInput}`,
       ].join(" "),
     },
@@ -5104,6 +5193,10 @@ function governedRoleTasks({ request, paths }) {
         `Write only \"${paths.spec}\".`,
         `Import loadTestRecords from \"../../src/data/testData\", call loadTestRecords(\"${datasetId}\"), and iterate the returned frozen records for exactly one scenario.`,
         "Do not hardcode dataset records, credentials, target URLs, or environment values.",
+        "For negative expectations, never use a positive visibility verifier to prove that an element or text is absent or hidden. Use browser_evaluate with a non-throwing boolean result or browser_snapshot for observation, then emit the standard Playwright negative expect in the generated spec.",
+        ...(recoveryContext?.role === "generator" ? [
+          "This is the single fresh recovery attempt. Avoid any tool call expected to fail and rebuild the spec only from completed observations.",
+        ] : []),
         `GOVERNED_INPUT_JSON:${governedInput}`,
       ].join(" "),
     },
@@ -5117,6 +5210,9 @@ function governedRoleTasks({ request, paths }) {
         `Operate only on \"${paths.spec}\".`,
         `Call test_run with locations [\"${paths.spec}\"] and projects [\"${PROJECT_NAME}\"].`,
         "If repair is needed, follow the official run-debug-edit-run lifecycle; the final lifecycle event must be test_run.",
+        ...(recoveryContext?.role === "healer" ? [
+          "This is the single fresh recovery attempt. Re-run from the clean staged spec and keep only a fully completed debug-edit-run lifecycle.",
+        ] : []),
       ].join(" "),
     },
   ];
@@ -5397,9 +5493,18 @@ async function readStagedRegularFile(directory, logicalPath) {
   }
 }
 
+async function materializeRoleCheckpointOutput({ directory, paths, phase }) {
+  const plan = await readStagedRegularFile(directory, paths.plan);
+  const spec = phase === "planner" ? "" : await readStagedRegularFile(directory, paths.spec);
+  return {
+    plan: { path: paths.plan, content: plan },
+    spec: { path: paths.spec, content: spec },
+  };
+}
+
 async function verifyRoleTranscripts({
-  allowedToolsByRole,
   command,
+  conclusions,
   environment,
   generationDeadline,
   output,
@@ -5428,64 +5533,77 @@ async function verifyRoleTranscripts({
     roleTasks,
     stdout: parentResult.stdout,
   });
-  const conclusions = [];
-  for (const roleRef of roleRefs) {
-    let previousToolSnapshot = null;
-    for (let attempt = 1; attempt <= ROLE_EXPORT_SETTLE_ATTEMPTS; attempt += 1) {
-      const result = await exportOpenCodeSession({
-        command,
-        environment,
-        runProcess,
-        sessionId: roleRef.sessionId,
-        signal,
-        stageDirectory,
-        timeoutMs: remainingGenerationTimeout(generationDeadline),
-      });
-      try {
-        conclusions.push(verifyExportedRoleSession({
-          allowedTools: allowedToolsByRole[roleRef.role],
-          output,
-          parentSessionId,
-          paths,
-          previousToolSnapshot,
-          profile,
-          roleRef,
-          stdout: result.stdout,
-        }));
-        break;
-      } catch (error) {
-        if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
-          previousToolSnapshot = UNSETTLED_ROLE_TOOL_SNAPSHOTS.get(error) || previousToolSnapshot;
-        }
-        if (
-          error?.code !== "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED"
-          || attempt === ROLE_EXPORT_SETTLE_ATTEMPTS
-        ) {
-          if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
-            error.details = { ...error.details, attemptCount: attempt };
-          }
-          throw error;
-        }
-        try {
-          await delay(
-            remainingGenerationTimeout(generationDeadline, ROLE_EXPORT_SETTLE_DELAY_MS),
-            undefined,
-            { signal },
-          );
-        } catch (delayError) {
-          if (delayError?.name !== "AbortError") throw delayError;
-          const aborted = new Error("The managed generation process was cancelled.");
-          aborted.code = "PROCESS_ABORTED";
-          throw aborted;
-        }
-      }
-    }
-  }
   return {
     conclusions,
     parent,
     roleEvidence: inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }),
   };
+}
+
+async function exportSettledRoleTranscript({
+  allowedTools,
+  command,
+  environment,
+  generationDeadline,
+  parentSessionId,
+  paths,
+  profile,
+  roleRef,
+  runProcess,
+  signal,
+  stageDirectory,
+}) {
+  let previousToolSnapshot = null;
+  for (let attempt = 1; attempt <= ROLE_EXPORT_SETTLE_ATTEMPTS; attempt += 1) {
+    const result = await exportOpenCodeSession({
+      command,
+      environment,
+      runProcess,
+      sessionId: roleRef.sessionId,
+      signal,
+      stageDirectory,
+      timeoutMs: remainingGenerationTimeout(generationDeadline),
+    });
+    try {
+      verifyExportedRoleSession({
+        auditOnly: true,
+        allowedTools,
+        parentSessionId,
+        paths,
+        previousToolSnapshot,
+        profile,
+        roleRef,
+        stdout: result.stdout,
+      });
+      return result.stdout;
+    } catch (error) {
+      if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
+        previousToolSnapshot = UNSETTLED_ROLE_TOOL_SNAPSHOTS.get(error) || previousToolSnapshot;
+      }
+      if (
+        error?.code !== "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED"
+        || attempt === ROLE_EXPORT_SETTLE_ATTEMPTS
+      ) {
+        if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED") {
+          error.details = { ...error.details, attemptCount: attempt };
+        }
+        throw error;
+      }
+      try {
+        await delay(
+          remainingGenerationTimeout(generationDeadline, ROLE_EXPORT_SETTLE_DELAY_MS),
+          undefined,
+          { signal },
+        );
+      } catch (delayError) {
+        if (delayError?.name !== "AbortError") throw delayError;
+        const aborted = new Error("The managed generation process was cancelled.");
+        aborted.code = "PROCESS_ABORTED";
+        throw aborted;
+      }
+    }
+  }
+  throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_FAILED", "OpenCode session export did not settle.");
 }
 
 async function verifyOfficialPlaywrightJsonValidation({
@@ -6066,6 +6184,7 @@ function parentExportRoleError() {
 }
 
 function verifyExportedRoleSession({
+  auditOnly = false,
   allowedTools,
   output,
   parentSessionId,
@@ -6192,6 +6311,10 @@ function verifyExportedRoleSession({
       }
       return {
         callID: part.callID,
+        ...(part.state.status === "error" ? classifyRoleToolFailure({
+          error: part.state.error,
+          tool: part.tool,
+        }) : {}),
         eventIndex,
         id: part.id,
         input: part.state.input,
@@ -6210,16 +6333,23 @@ function verifyExportedRoleSession({
   });
   const failedEvent = validatedToolEvents.find(({ status }) => status === "error");
   if (failedEvent) {
+    const targetBootstrapFailed = failedEvent.toolClass === "setup";
     const error = runtimeError(
       502,
-      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
-      "An OpenCode role tool reported an execution failure.",
+      targetBootstrapFailed
+        ? "GENERATION_TARGET_BOOTSTRAP_FAILED"
+        : "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      targetBootstrapFailed
+        ? "The governed target could not be bootstrapped."
+        : "An OpenCode role tool reported an execution failure.",
     );
     error.details = {
+      errorClass: failedEvent.errorClass,
       eventIndex: failedEvent.eventIndex,
       predicate: "TOOL_STATE_ERROR",
       role: exportedRoleCategory(roleRef.role),
       statusCategory: "error",
+      toolClass: failedEvent.toolClass,
     };
     throw error;
   }
@@ -6239,6 +6369,7 @@ function verifyExportedRoleSession({
     UNSETTLED_ROLE_TOOL_SNAPSHOTS.set(error, currentToolSnapshot);
     throw error;
   }
+  if (auditOnly) return null;
   const toolEvents = validatedToolEvents.map(({ input, tool }) => ({ input, tool }));
   const lifecycleEvidence = verifyToolLifecycle({ role: roleRef.role, toolEvents, output, paths });
   return {
@@ -6297,6 +6428,55 @@ function roleToolSnapshotMismatch() {
 
 function exportedRoleCategory(role) {
   return GENERATION_COMMAND_CONTRACTS.find((contract) => contract.role === role)?.phase;
+}
+
+function isRecoverableRoleToolFailure(error) {
+  return [
+    "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+    "GENERATION_TARGET_BOOTSTRAP_FAILED",
+  ].includes(error?.code);
+}
+
+function classifyRoleToolFailure({ error, tool }) {
+  const toolClass = classifyRoleTool(tool);
+  const normalizedError = String(error || "").toLowerCase();
+  let errorClass = "tool-execution";
+  if (/\b(?:timed?\s*out|timeout)\b/u.test(normalizedError)) {
+    errorClass = "timeout";
+  } else if (toolClass === "setup") {
+    errorClass = "target-bootstrap";
+  } else if (toolClass === "browser-navigation") {
+    errorClass = /\b(?:invalid|malformed|unsupported)\b.{0,32}\burl\b|\burl\b.{0,32}\b(?:invalid|malformed|unsupported)\b/u.test(normalizedError)
+      ? "navigation-invalid"
+      : "navigation-unreachable";
+  } else if (toolClass === "browser-assertion") {
+    errorClass = "assertion-not-satisfied";
+  } else if (["generator-write", "file-edit", "plan-save"].includes(toolClass)) {
+    errorClass = "write-failed";
+  } else if (toolClass === "test-run") {
+    errorClass = "test-failed";
+  }
+  return { errorClass, toolClass };
+}
+
+function classifyRoleTool(tool) {
+  const name = String(tool || "").replace(/^playwright-test_/u, "");
+  if (["planner_setup_page", "generator_setup_page"].includes(name)) return "setup";
+  if (["browser_navigate", "browser_navigate_back"].includes(name)) return "browser-navigation";
+  if (name.startsWith("browser_verify_")) return "browser-assertion";
+  if ([
+    "browser_console_messages", "browser_evaluate", "browser_network_request",
+    "browser_network_requests", "browser_snapshot", "browser_take_screenshot", "browser_wait_for",
+  ].includes(name)) return "browser-observation";
+  if (name.startsWith("browser_")) return "browser-action";
+  if (name === "planner_save_plan") return "plan-save";
+  if (name === "generator_read_log") return "generator-log";
+  if (name === "generator_write_test") return "generator-write";
+  if (name === "test_run") return "test-run";
+  if (name === "test_debug") return "test-debug";
+  if (["edit", "write"].includes(name)) return "file-edit";
+  if (["glob", "grep", "ls", "read"].includes(name)) return "file-read";
+  return "unknown-allowed";
 }
 
 function exportedToolStatusCategory(state) {

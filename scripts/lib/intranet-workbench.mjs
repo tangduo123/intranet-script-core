@@ -49,6 +49,31 @@ const SAFE_GENERATION_TOOL_PREDICATES = new Set([
   "TOOL_STATE_NOT_SETTLED",
   "TOOL_STATE_ERROR",
 ]);
+const SAFE_GENERATION_TOOL_CLASSES = new Set([
+  "setup",
+  "browser-navigation",
+  "browser-action",
+  "browser-observation",
+  "browser-assertion",
+  "plan-save",
+  "file-read",
+  "generator-log",
+  "generator-write",
+  "test-run",
+  "test-debug",
+  "file-edit",
+  "unknown-allowed",
+]);
+const SAFE_GENERATION_ERROR_CLASSES = new Set([
+  "target-bootstrap",
+  "navigation-unreachable",
+  "navigation-invalid",
+  "assertion-not-satisfied",
+  "timeout",
+  "write-failed",
+  "test-failed",
+  "tool-execution",
+]);
 const GENERATION_CAPABILITY_DETAILS = Object.freeze({
   "cli.direct-spawn": Object.freeze({
     label: "The native OpenCode executable can be spawned directly",
@@ -4929,6 +4954,7 @@ function safeDurationMs(startedAt, completedAt) {
 
 function generationFailurePhase(code) {
   const value = String(code || "");
+  if (value === "GENERATION_TARGET_BOOTSTRAP_FAILED") return "target-bootstrap";
   if (value.startsWith("GENERATION_PLAYWRIGHT_")) return "playwright-validation";
   if (
     value === "GENERATION_FRESHNESS_CHANGED"
@@ -4956,7 +4982,10 @@ function generationFailurePhase(code) {
 function safeGenerationFailureDetails(error) {
   const source = isPlainObject(error?.details) ? error.details : {};
   const details = {};
-  for (const key of ["stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes", "attemptCount", "eventIndex"]) {
+  for (const key of [
+    "stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes", "attemptCount", "eventIndex",
+    "roleAttempt", "downstreamRolesStarted",
+  ]) {
     if (Number.isSafeInteger(source[key]) && source[key] >= 0) details[key] = source[key];
   }
   for (const key of ["blocker", "triggerCode"]) {
@@ -4965,6 +4994,11 @@ function safeGenerationFailureDetails(error) {
   }
   if (["planner", "generator", "healer"].includes(source.role)) details.role = source.role;
   if (SAFE_GENERATION_TOOL_PREDICATES.has(source.predicate)) details.predicate = source.predicate;
+  if (SAFE_GENERATION_TOOL_CLASSES.has(source.toolClass)) details.toolClass = source.toolClass;
+  if (SAFE_GENERATION_ERROR_CLASSES.has(source.errorClass)) details.errorClass = source.errorClass;
+  if (typeof source.recoveryAttempted === "boolean") {
+    details.recoveryAttempted = source.recoveryAttempted;
+  }
   if (["pending", "running", "completed", "error", "invalid"].includes(source.statusCategory)) {
     details.statusCategory = source.statusCategory;
   }

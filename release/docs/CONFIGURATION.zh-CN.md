@@ -29,7 +29,8 @@
 
 上述检查可交给安装方 agent 执行，但 agent 只应运行公开 CLI 命令并把结果归纳为“已找到、
 已登录、存在候选模型”三项状态；不得编辑用户的 OpenCode 配置。设置中的“刷新本地状态”
-不会调用模型，且只有完整生成检查通过后才显示绿色“可以生成脚本”。
+不会调用模型；通过时只显示黄色“基础连接已验证”。目标启动、Planner、Generator、Healer
+工具链和最终脚本仍会在用户提交本次生成请求后验证，设置页不会把本地预检显示成端到端绿色成功。
 
 产品和自动化操作者不得定位、读取、复制、打印或持久化 `auth.json`，也不得把认证文件
 内容粘贴进页面。认证仍由 OpenCode 自己管理。
@@ -128,6 +129,10 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 验证是脚本放行依据；MCP 阶段可能存在的 `test-results/.last-run.json` 不是产品最终权威
 结果，也不要求它必须存在。
 
+每个角色完成后，产品立即导出并审计它的 child transcript；审计通过后才启动下游角色。
+合法 ToolPart `error` 会使当前隔离 stage 在确认清理后被丢弃，并使用全新隔离 stage 为每个
+失败角色最多恢复一次。恢复不会复用 session、plan 或 spec，并与首次尝试共享原始请求截止时间。
+
 doctor 状态只需在点击生成、流程开始时保持新鲜。流程开始后，即使生成时间较长，也不会仅
 因为 doctor 回执自然到期而中断。
 
@@ -140,6 +145,10 @@ doctor 状态只需在点击生成、流程开始时保持新鲜。流程开始�
 产品不提供模型输出或 stdout 的明文日志，诊断记录也不应包含认证信息、密钥或原始测试
 数据。不要手工编辑实例状态来“修复”生成，也不要把原始用例、测试数据或认证材料发给
 他人。
+
+角色工具失败诊断只允许 `role`、`eventIndex`、`toolClass`、`errorClass`、`statusCategory`、
+`roleAttempt`、`recoveryAttempted` 和 `downstreamRolesStarted` 等经过评审的枚举或计数。
+记录不包含原始工具名、工具输入、工具输出、URL、selector、prompt、session id 或错误原文。
 
 ## 不要手工修改
 

@@ -1,3 +1,81 @@
+# intranet-script-core 0.1.0-rc.32
+
+`0.1.0-rc.32` is the fix-forward successor to the immutable published rc.31
+release. It corrects the generation path exposed by model-off reproduction and
+the supplied sanitized root-cause report while preserving the existing
+Playwright Planner → Generator → Healer architecture.
+
+What changed in rc.32:
+
+- The packaged Playwright seed now reads `AIAUTOTEST_TARGET_BASE_URL` and
+  automatically navigates to that absolute target before the generated test
+  body begins. A loopback, model-off integration test proves that the complete
+  configured subpath is requested, so the first page no longer remains on
+  `about:blank` merely because Playwright `baseURL` is configured.
+- Each Planner, Generator, and Healer transcript is audited immediately after
+  that role finishes, before any downstream role is started. A Planner failure
+  therefore cannot consume Generator or Healer work, and a Generator failure
+  cannot consume Healer work in the same attempt.
+- When an immediate audit finds a legal `error` ToolPart, the contaminated
+  attempt is discarded and the full generation request is retried in a fresh
+  isolated stage at most once for that failing role. A different role retains
+  its own one-attempt recovery budget, all attempts share the original request
+  deadline and the doctor lease admitted when the request started, and cleanup
+  must be confirmed before recovery. A repeated role failure remains fail
+  closed; recovery never reuses a prior stage, OpenCode session, or generated
+  output.
+- Generator guidance now states the negative assertion contract explicitly:
+  absence or hidden-state checks use a non-throwing observation (or snapshot)
+  followed by a standard negative Playwright expectation, rather than a
+  positive visibility verifier whose expected failure creates an error event.
+- Returned diagnostics expose only allowlisted role, event index, tool class,
+  error class, role attempt, recovery state, and downstream-role count. They
+  include no raw tool name, tool input/output, prompt, URL, or error text.
+- The settings doctor now labels a successful model-off check as the yellow
+  "基础连接已验证" state instead of the green "可以生成脚本" state. Target
+  bootstrap, all three roles, and the final spec remain generation-time checks.
+- The model-off release smoke fixture is extended around the real packaged seed
+  and scripted fake OpenCode: it removes the fixture's compensating explicit
+  navigation, proves one transient error recovery in a new isolated stage, and
+  retains a persistent-error fail-closed case. This is deterministic release
+  evidence, not a substitute for a real provider/model canary.
+
+## rc.31 immutable published baseline
+
+Rc.31 remains immutable at commit
+`dffc954474db4ec050760b83a2a990a93d5149a9`, tree
+`feee2f57754fa2a6664c91b041d881fd0acd3f13`, and sole parent
+`69b16d9bb80c3291c48199d9d5c4359f6f4ee37d`. Its annotated tag object is
+`668018a6f80ee676f8580d6217a5dd45430474a4`.
+
+GitHub Release `370350100` targets `main`, is a non-draft prerelease, was
+created at `2026-08-14T03:57:23Z`, and was published at
+`2026-08-14T06:08:58Z`. Its LF-normalized published body is 75,056 characters
+and 75,714 UTF-8 bytes with SHA-256
+`29c564c4fc3aad141a3865293c44e18ed1abae7be0b867d323397e0d5dffe47a`;
+the historical ASCII-canonical fingerprint is 75,056 bytes with SHA-256
+`c630777d45352738dacc12b2c93de2ae1aae8c07c62221e9d6421dbb4f8f8509`.
+The installable release digest is
+`2a9f7feaa66969e60d20a064541e5e9b7da7d0c7eb74b2b69ca8735bb934bde8`,
+the archive SHA-256 is
+`c7fd0403156d2f40da2e7c30c34f084b65b1775a9a3f1af394d9772180f14aca`,
+and the purity digest is
+`28c7a2f1e4a3a52d05d59965ce02549f1324f5a9dd11a6c48c122f70369b2e38`.
+The three immutable custom assets are:
+
+- Build receipt asset `513916469`: 1,151 bytes, SHA-256
+  `f11649468ad9b879bccca0e65caa92858d117496df5d85fe4d4e854c6e80e03f`.
+- ZIP asset `513916471`: 397,072,262 bytes, SHA-256
+  `c7fd0403156d2f40da2e7c30c34f084b65b1775a9a3f1af394d9772180f14aca`.
+- Checksum sidecar asset `513916472`: 103 bytes, SHA-256
+  `ac4442433276d952f831802bcc16a4aa5b4b52605df83566dfc0b10b1c4a22b9`.
+
+Real OpenCode/provider/model interoperability and external SUT execution were
+not run for this candidate. No rc.32 publication claim is made here.
+Publication requires the repository's full candidate, clean-tag build,
+artifact canary, lifecycle, verification, exact push, and explicit GitHub
+release process to complete successfully.
+
 # intranet-script-core 0.1.0-rc.31
 
 `0.1.0-rc.31` is the fix-forward successor to the immutable unpublished failed

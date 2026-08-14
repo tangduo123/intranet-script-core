@@ -48,6 +48,7 @@ async function main() {
   if (isRunInvocation()) {
     const stage = path.resolve(option("--dir") || process.cwd());
     const command = option("--command");
+    const prompt = stdin.toString("utf8");
     const rootId = command === "intranet-opencode-capability-probe"
       ? "ses_fixture_preflight"
       : "ses_fixture_parent";
@@ -63,9 +64,7 @@ async function main() {
         directory: stage,
       };
     }
-    if (stdin.toString("utf8").includes("RELEASE_SMOKE_EXPORT_ERROR")) {
-      state.mode = "error";
-    }
+    if (command === "intranet-playwright-plan") configureGenerationScenario(state, prompt);
     await writeState(state, stage);
     const result = delegate({ stdin });
     if (result.status === 0
@@ -77,7 +76,7 @@ async function main() {
         "intranet-playwright-heal": "healer",
       }[command];
       try {
-        await runRealMcp({ phase, stage, prompt: stdin.toString("utf8") });
+        await runRealMcp({ phase, stage, prompt });
       } catch (error) {
         await trace({
           event: "mcp-failed",
@@ -220,21 +219,14 @@ async function augmentRoleExport(exported, phase) {
       ), "utf8");
     }
   }
-  if (parts.some(({ tool }) => tool === "playwright-test_browser_navigate")) return;
+  if (parts.some(({ tool }) => tool === "playwright-test_browser_snapshot")) return;
   const setupTool = `playwright-test_${phase}_setup_page`;
   const setupIndex = parts.findIndex(({ tool }) => tool === setupTool);
   if (setupIndex < 0) return;
   const template = parts[setupIndex];
-  const targetUrl = String(
-    process.env.AIAUTOTEST_TARGET_BASE_URL || "http://127.0.0.1/",
-  );
   parts.splice(
     setupIndex + 1,
     0,
-    completedToolPart(template, "browser_navigate", {
-      intent: "Open the governed neutral loopback target.",
-      url: targetUrl,
-    }),
     completedToolPart(template, "browser_snapshot", {
       intent: "Capture the governed neutral page state.",
     }),
@@ -300,11 +292,10 @@ async function runRealMcp({ phase, stage, prompt }) {
     const catalog = await client.listTools();
     const toolNames = catalog.tools.map(({ name }) => name).sort();
     const required = phase === "planner"
-      ? ["planner_setup_page", "browser_navigate", "browser_snapshot", "planner_save_plan"]
+      ? ["planner_setup_page", "browser_snapshot", "planner_save_plan"]
       : phase === "generator"
         ? [
             "generator_setup_page",
-            "browser_navigate",
             "browser_snapshot",
             "generator_read_log",
             "generator_write_test",
@@ -352,10 +343,6 @@ async function runRealMcp({ phase, stage, prompt }) {
         project: "chromium",
         seedFile: contract.seedFile,
       });
-      await callMcpTool(client, phase, "browser_navigate", {
-        intent: "Open the governed neutral loopback target.",
-        url: targetUrl,
-      });
       await callMcpTool(client, phase, "browser_snapshot", {
         intent: "Capture the governed neutral page state.",
       });
@@ -371,10 +358,6 @@ async function runRealMcp({ phase, stage, prompt }) {
         plan,
         project: "chromium",
         seedFile: contract.seedFile,
-      });
-      await callMcpTool(client, phase, "browser_navigate", {
-        intent: "Open the governed neutral loopback target.",
-        url: targetUrl,
       });
       await callMcpTool(client, phase, "browser_snapshot", {
         intent: "Capture the governed neutral page state.",
@@ -551,6 +534,25 @@ function option(name) {
   return index === -1 ? "" : args[index + 1];
 }
 
+function configureGenerationScenario(state, prompt) {
+  const recoveryAttempt = prompt.includes("single fresh recovery attempt");
+  if (prompt.includes("RELEASE_SMOKE_EXPORT_ERROR_PERSISTENT")) {
+    state.mode = "error";
+    state.scenario = "persistent";
+    state.attempt = recoveryAttempt ? 2 : 1;
+    return;
+  }
+  if (prompt.includes("RELEASE_SMOKE_EXPORT_ERROR_ONCE")) {
+    state.mode = recoveryAttempt ? "success" : "error";
+    state.scenario = "recovery";
+    state.attempt = recoveryAttempt ? 2 : 1;
+    return;
+  }
+  state.mode = "success";
+  state.scenario = "happy";
+  state.attempt = 1;
+}
+
 function requireStateRoot() {
   const value = String(process.env.AIAUTOTEST_RELEASE_SMOKE_STATE_ROOT || "");
   if (!path.isAbsolute(value)) throw new Error("release smoke state root is unavailable");
@@ -570,6 +572,10 @@ async function readState(stage = process.cwd()) {
     const parsed = JSON.parse(await readFile(filePath, "utf8"));
     return {
       mode: parsed.mode === "error" ? "error" : "success",
+      scenario: ["happy", "recovery", "persistent"].includes(parsed.scenario)
+        ? parsed.scenario
+        : "happy",
+      attempt: [1, 2].includes(parsed.attempt) ? parsed.attempt : 1,
       roots: parsed.roots && typeof parsed.roots === "object" ? parsed.roots : {},
       exportCounts: parsed.exportCounts && typeof parsed.exportCounts === "object"
         ? parsed.exportCounts
@@ -577,7 +583,7 @@ async function readState(stage = process.cwd()) {
     };
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
-    return { mode: "success", roots: {}, exportCounts: {} };
+    return { mode: "success", scenario: "happy", attempt: 1, roots: {}, exportCounts: {} };
   }
 }
 
@@ -591,10 +597,17 @@ async function writeState(state, stage = process.cwd()) {
 
 async function trace(event) {
   const root = requireStateRoot();
+  const state = await readState();
   await mkdir(root, { recursive: true });
   await appendFile(
     path.join(root, "trace.jsonl"),
-    `${JSON.stringify({ schemaVersion: "intranet-release-smoke-trace.v1", ...event })}\n`,
+    `${JSON.stringify({
+      schemaVersion: "intranet-release-smoke-trace.v1",
+      stageDirectory: path.resolve(process.cwd()),
+      scenario: state.scenario,
+      attempt: state.attempt,
+      ...event,
+    })}\n`,
     "utf8",
   );
 }

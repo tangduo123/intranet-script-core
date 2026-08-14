@@ -41,6 +41,64 @@ const MCP_LAUNCHER_RELATIVE_PATH = path.join(
   "playwright-mcp-launcher.mjs",
 );
 const STAGE_OWNER_RELATIVE_PATH = ".aiautotest-stage-owner.json";
+const RELEASE_SMOKE_FULL_PHASES = Object.freeze(["planner", "generator", "healer"]);
+const RELEASE_SMOKE_FULL_EXPORT_STATES = freezeTracePairs([
+  ["planner", "pending"],
+  ["planner", "completed"],
+  ["generator", "running"],
+  ["generator", "completed"],
+  ["healer", "completed"],
+]);
+const RELEASE_SMOKE_PLANNER_TOOLS = freezeTracePairs([
+  ["planner", "planner_setup_page"],
+  ["planner", "browser_snapshot"],
+  ["planner", "planner_save_plan"],
+]);
+const RELEASE_SMOKE_FULL_TOOLS = freezeTracePairs([
+  ...RELEASE_SMOKE_PLANNER_TOOLS,
+  ["generator", "generator_setup_page"],
+  ["generator", "browser_snapshot"],
+  ["generator", "generator_read_log"],
+  ["generator", "generator_write_test"],
+  ["healer", "test_run"],
+]);
+const RELEASE_SMOKE_SCENARIO_TRACE_CONTRACT = Object.freeze([
+  freezeScenarioTrace({
+    scenario: "happy",
+    attempt: 1,
+    phases: RELEASE_SMOKE_FULL_PHASES,
+    states: RELEASE_SMOKE_FULL_EXPORT_STATES,
+    tools: RELEASE_SMOKE_FULL_TOOLS,
+  }),
+  freezeScenarioTrace({
+    scenario: "recovery",
+    attempt: 1,
+    phases: ["planner"],
+    states: [["planner", "error"]],
+    tools: RELEASE_SMOKE_PLANNER_TOOLS,
+  }),
+  freezeScenarioTrace({
+    scenario: "recovery",
+    attempt: 2,
+    phases: RELEASE_SMOKE_FULL_PHASES,
+    states: RELEASE_SMOKE_FULL_EXPORT_STATES,
+    tools: RELEASE_SMOKE_FULL_TOOLS,
+  }),
+  freezeScenarioTrace({
+    scenario: "persistent",
+    attempt: 1,
+    phases: ["planner"],
+    states: [["planner", "error"]],
+    tools: RELEASE_SMOKE_PLANNER_TOOLS,
+  }),
+  freezeScenarioTrace({
+    scenario: "persistent",
+    attempt: 2,
+    phases: ["planner"],
+    states: [["planner", "error"]],
+    tools: RELEASE_SMOKE_PLANNER_TOOLS,
+  }),
+]);
 
 const COMMAND_OPTIONS = Object.freeze([
   "archive",
@@ -48,6 +106,20 @@ const COMMAND_OPTIONS = Object.freeze([
   "receipt",
   "output",
 ]);
+
+function freezeTracePairs(pairs) {
+  return Object.freeze(pairs.map((pair) => Object.freeze([...pair])));
+}
+
+function freezeScenarioTrace({ attempt, phases, scenario, states, tools }) {
+  return Object.freeze({
+    attempt,
+    phases: Object.freeze([...phases]),
+    scenario,
+    states: freezeTracePairs(states),
+    tools: freezeTracePairs(tools),
+  });
+}
 
 function smokeError(code, message, exitCode = 1, cause) {
   const error = new Error(message, cause ? { cause } : undefined);
@@ -336,30 +408,32 @@ export async function runPublicGenerationCanary({
     scenario: "Verify one neutral loopback interaction.",
     value: "release-smoke-happy",
   });
-  assertHttp(happy.generated, 201, "RELEASE_SMOKE_GENERATION_FAILED");
-  const candidate = happy.generated.body?.scriptVersion;
-  if (
-    candidate?.status !== "candidate"
-    || !/^SCRIPT-[A-Z0-9][A-Z0-9._-]{5,79}$/u.test(String(candidate.id || ""))
-    || !/^[a-f0-9]{64}$/u.test(String(candidate.digest || ""))
-    || candidate.spec?.path !== `tests/generated/${happy.task.id}.spec.ts`
-    || typeof candidate.spec?.content !== "string"
-    || candidate.spec.content.length === 0
-  ) throw smokeError("RELEASE_SMOKE_CANDIDATE_INVALID", "The generated candidate is invalid.");
+  const candidate = requireReleaseSmokeCandidate(happy);
+
+  const recovery = await runGenerationScenario({
+    request,
+    suffix: "recovery",
+    scenario: "RELEASE_SMOKE_EXPORT_ERROR_ONCE: recover a legal Planner setup ToolPart error in one fresh stage.",
+    value: "release-smoke-recovery",
+  });
+  const recoveredCandidate = requireReleaseSmokeCandidate(recovery);
 
   const negative = await runGenerationScenario({
     request,
-    suffix: "error",
-    scenario: "RELEASE_SMOKE_EXPORT_ERROR: verify terminal role error handling.",
-    value: "release-smoke-error",
+    suffix: "persistent",
+    scenario: "RELEASE_SMOKE_EXPORT_ERROR_PERSISTENT: preserve a Planner setup ToolPart error across recovery.",
+    value: "release-smoke-persistent",
   });
   if (
     negative.generated.status !== 502
-    || negative.generated.body?.code !== "GENERATION_OPENCODE_ROLE_TOOL_FAILED"
+    || negative.generated.body?.code !== "GENERATION_TARGET_BOOTSTRAP_FAILED"
     || negative.generated.body?.details?.role !== "planner"
+    || negative.generated.body?.details?.recoveryAttempted !== true
+    || negative.generated.body?.details?.roleAttempt !== 2
+    || negative.generated.body?.details?.downstreamRolesStarted !== 0
   ) throw smokeError(
     "RELEASE_SMOKE_NEGATIVE_CONTROL_FAILED",
-    "The terminal role error was not classified by the public HTTP contract.",
+    "The persistent Planner bootstrap error was not classified by the public HTTP contract.",
   );
   const negativeVersions = await request(
     `/api/intranet/tasks/${encodeURIComponent(negative.task.id)}/script-versions`,
@@ -384,6 +458,14 @@ export async function runPublicGenerationCanary({
       specPath: candidate.spec.path,
       specDigest: rawSha256(candidate.spec.content),
     }),
+    recovery: Object.freeze({
+      taskId: recovery.task.id,
+      generateStatus: recovery.generated.status,
+      scriptVersionId: recoveredCandidate.id,
+      scriptVersionDigest: recoveredCandidate.digest,
+      specPath: recoveredCandidate.spec.path,
+      specDigest: rawSha256(recoveredCandidate.spec.content),
+    }),
     negative: Object.freeze({
       taskId: negative.task.id,
       generateStatus: negative.generated.status,
@@ -391,6 +473,20 @@ export async function runPublicGenerationCanary({
       scriptVersionCount: negativeVersions.body.scriptVersions.length,
     }),
   });
+}
+
+function requireReleaseSmokeCandidate(scenario) {
+  assertHttp(scenario.generated, 201, "RELEASE_SMOKE_GENERATION_FAILED");
+  const candidate = scenario.generated.body?.scriptVersion;
+  if (
+    candidate?.status !== "candidate"
+    || !/^SCRIPT-[A-Z0-9][A-Z0-9._-]{5,79}$/u.test(String(candidate.id || ""))
+    || !/^[a-f0-9]{64}$/u.test(String(candidate.digest || ""))
+    || candidate.spec?.path !== `tests/generated/${scenario.task.id}.spec.ts`
+    || typeof candidate.spec?.content !== "string"
+    || candidate.spec.content.length === 0
+  ) throw smokeError("RELEASE_SMOKE_CANDIDATE_INVALID", "The generated candidate is invalid.");
+  return candidate;
 }
 
 async function runGenerationScenario({ request, scenario, suffix, value }) {
@@ -763,8 +859,9 @@ export function verifyReleaseSmokeTraceStageBindings({
 }) {
   const stagingRoot = requireAbsolutePath(expectedStagingRoot, "OpenCode staging root");
   const releaseRoot = requireAbsolutePath(installedReleaseRoot, "installed release root");
+  const expectedStagePhases = RELEASE_SMOKE_SCENARIO_TRACE_CONTRACT.map(({ phases }) => phases);
   if (!Array.isArray(connections)
-    || connections.length !== 6
+    || connections.length !== expectedStagePhases.flat().length
     || !Number.isSafeInteger(expectedOwnerPid)
     || expectedOwnerPid <= 0) {
     throw smokeError(
@@ -797,14 +894,17 @@ export function verifyReleaseSmokeTraceStageBindings({
     }
   }
   const stages = [];
-  for (let index = 0; index < connections.length; index += 3) {
-    const scenario = connections.slice(index, index + 3);
-    if (!scenario.every((connection) => (
-      pathsEqual(connection.stageDirectory, scenario[0].stageDirectory)
-      && connection.ownerDigest === scenario[0].ownerDigest
-      && connection.launcherSha256 === scenario[0].launcherSha256
-      && connection.installedLauncherSha256 === scenario[0].installedLauncherSha256
-      && connection.supportedLauncherSha256 === scenario[0].supportedLauncherSha256
+  let connectionOffset = 0;
+  for (const phases of expectedStagePhases) {
+    const stageConnections = connections.slice(connectionOffset, connectionOffset + phases.length);
+    connectionOffset += phases.length;
+    if (canonicalJson(stageConnections.map(({ phase }) => phase)) !== canonicalJson(phases)
+      || !stageConnections.every((connection) => (
+        pathsEqual(connection.stageDirectory, stageConnections[0].stageDirectory)
+        && connection.ownerDigest === stageConnections[0].ownerDigest
+        && connection.launcherSha256 === stageConnections[0].launcherSha256
+        && connection.installedLauncherSha256 === stageConnections[0].installedLauncherSha256
+        && connection.supportedLauncherSha256 === stageConnections[0].supportedLauncherSha256
     ))) {
       throw smokeError(
         "RELEASE_SMOKE_MCP_INCOMPLETE",
@@ -812,20 +912,100 @@ export function verifyReleaseSmokeTraceStageBindings({
       );
     }
     stages.push(Object.freeze({
-      launcherDigest: scenario[0].launcherSha256,
-      ownerDigest: scenario[0].ownerDigest,
+      launcherDigest: stageConnections[0].launcherSha256,
+      ownerDigest: stageConnections[0].ownerDigest,
       ownerValid: true,
-      stageDigest: rawSha256(String(scenario[0].stageDirectory).toLowerCase()),
+      phases: Object.freeze([...phases]),
+      stageDigest: rawSha256(String(stageConnections[0].stageDirectory).toLowerCase()),
     }));
   }
-  if (pathsEqual(connections[0].stageDirectory, connections[3].stageDirectory)
-    || connections[0].ownerDigest === connections[3].ownerDigest) {
+  if (new Set(stages.map(({ stageDigest }) => stageDigest)).size !== stages.length
+    || new Set(stages.map(({ ownerDigest }) => ownerDigest)).size !== stages.length) {
     throw smokeError(
       "RELEASE_SMOKE_MCP_INCOMPLETE",
       "The release smoke scenarios did not use distinct generation stage owners.",
     );
   }
   return Object.freeze(stages);
+}
+
+export function verifyReleaseSmokeScenarioTrace({ connections, sessionExports, toolEvents }) {
+  if (!Array.isArray(connections) || !Array.isArray(sessionExports) || !Array.isArray(toolEvents)) {
+    throw releaseSmokeScenarioTraceError();
+  }
+  const expected = RELEASE_SMOKE_SCENARIO_TRACE_CONTRACT;
+  if (connections.length !== expected.reduce((total, entry) => total + entry.phases.length, 0)
+    || sessionExports.length !== expected.reduce((total, entry) => total + entry.states.length, 0)
+    || toolEvents.length !== expected.reduce((total, entry) => total + entry.tools.length, 0)) {
+    throw releaseSmokeScenarioTraceError();
+  }
+
+  const summaries = [];
+  const toolSequence = [];
+  const stageDirectories = [];
+  let connectionOffset = 0;
+  for (const definition of expected) {
+    const stageConnections = connections.slice(
+      connectionOffset,
+      connectionOffset + definition.phases.length,
+    );
+    connectionOffset += definition.phases.length;
+    const stageDirectory = String(stageConnections[0]?.stageDirectory || "");
+    if (!stageDirectory
+      || stageDirectories.some((observed) => pathsEqual(observed, stageDirectory))
+      || !traceContextMatches(stageConnections, definition, stageDirectory)
+      || canonicalJson(stageConnections.map(({ phase }) => phase)) !== canonicalJson(definition.phases)) {
+      throw releaseSmokeScenarioTraceError();
+    }
+    stageDirectories.push(stageDirectory);
+    const stageExports = sessionExports.filter((event) => pathsEqual(event.stageDirectory, stageDirectory));
+    const stageTools = toolEvents.filter((event) => pathsEqual(event.stageDirectory, stageDirectory));
+    if (!traceContextMatches(stageExports, definition, stageDirectory)
+      || !traceContextMatches(stageTools, definition, stageDirectory)
+      || canonicalJson(stageExports.map(({ phase, state }) => [phase, state]))
+        !== canonicalJson(definition.states)
+      || canonicalJson(stageTools.map(({ phase, tool }) => [phase, tool]))
+        !== canonicalJson(definition.tools)) {
+      throw releaseSmokeScenarioTraceError();
+    }
+    const stateCounts = releaseSmokeStateCounts(stageExports.map(({ state }) => state));
+    toolSequence.push(...stageTools.map(({ tool }) => tool));
+    summaries.push(Object.freeze({
+      attempt: definition.attempt,
+      connectionCount: stageConnections.length,
+      phases: Object.freeze([...definition.phases]),
+      scenario: definition.scenario,
+      stateCounts: Object.freeze(stateCounts),
+      toolCount: stageTools.length,
+    }));
+  }
+  return Object.freeze({
+    scenarios: Object.freeze(summaries),
+    stateCounts: Object.freeze(releaseSmokeStateCounts(sessionExports.map(({ state }) => state))),
+    toolSequence: Object.freeze(toolSequence),
+  });
+}
+
+function traceContextMatches(events, definition, stageDirectory) {
+  return events.every((event) => (
+    event?.attempt === definition.attempt
+    && event?.scenario === definition.scenario
+    && pathsEqual(event?.stageDirectory, stageDirectory)
+  ));
+}
+
+function releaseSmokeStateCounts(states) {
+  return Object.fromEntries(["pending", "running", "completed", "error"].map((state) => [
+    state,
+    states.filter((value) => value === state).length,
+  ]));
+}
+
+function releaseSmokeScenarioTraceError() {
+  return smokeError(
+    "RELEASE_SMOKE_SCENARIO_TRACE_INCOMPLETE",
+    "The release smoke trace did not prove the expected happy, recovery, and persistent stages.",
+  );
 }
 
 function requireEnvironmentPath(environment, key) {
@@ -1047,14 +1227,14 @@ export async function runReleaseSmokeStartedScope({ environment, execute, start,
 export function assertReleaseSmokeCrossLayerBinding({ http, trace }) {
   const artifacts = trace?.generatedArtifacts;
   const testRuns = trace?.testRuns;
-  const negativePath = `tests/generated/${http?.negative?.taskId}.spec.ts`;
   if (!Array.isArray(artifacts)
     || artifacts.length !== 2
     || !Array.isArray(testRuns)
     || testRuns.length !== 2
     || http?.happy?.specPath !== artifacts[0]?.path
     || http?.happy?.specDigest !== artifacts[0]?.sha256
-    || artifacts[1]?.path !== negativePath
+    || http?.recovery?.specPath !== artifacts[1]?.path
+    || http?.recovery?.specDigest !== artifacts[1]?.sha256
     || testRuns[0]?.location !== artifacts[0]?.path
     || testRuns[1]?.location !== artifacts[1]?.path) {
     throw smokeError(
@@ -1070,12 +1250,15 @@ export function assertReleaseSmokeCrossLayerBinding({ http, trace }) {
       testRunLocation: testRuns[0].location,
       testRunOutputDigest: testRuns[0].outputSha256,
     }),
-    negative: Object.freeze({
-      taskId: http.negative.taskId,
-      generatedSpecPath: artifacts[1].path,
-      generatedSpecDigest: artifacts[1].sha256,
+    recovery: Object.freeze({
+      scriptVersionId: http.recovery.scriptVersionId,
+      specPath: artifacts[1].path,
+      specDigest: artifacts[1].sha256,
       testRunLocation: testRuns[1].location,
       testRunOutputDigest: testRuns[1].outputSha256,
+    }),
+    negative: Object.freeze({
+      taskId: http.negative.taskId,
       scriptVersionCount: http.negative.scriptVersionCount,
     }),
   });
@@ -1475,26 +1658,15 @@ async function readAndVerifySmokeTrace({
     throw smokeError("RELEASE_SMOKE_TRACE_INVALID", "The release smoke trace is invalid.");
   }
   assertReleaseSmokeTraceHasNoMcpFailures(events);
-  const sessionStates = events
-    .filter(({ event }) => event === "session-export")
-    .map(({ state }) => state);
-  const stateCounts = Object.fromEntries(
-    ["pending", "running", "completed", "error"].map((state) => [
-      state,
-      sessionStates.filter((value) => value === state).length,
-    ]),
-  );
-  if (canonicalJson(stateCounts) !== canonicalJson({
-    pending: 1,
-    running: 1,
-    completed: 3,
-    error: 1,
-  })) throw smokeError(
-    "RELEASE_SMOKE_SESSION_EXPORT_INCOMPLETE",
-    "The release smoke did not prove all four OpenCode tool states.",
-  );
   const connections = events.filter(({ event }) => event === "mcp-connected");
-  const expectedPhases = ["planner", "generator", "healer", "planner", "generator", "healer"];
+  const sessionExports = events.filter(({ event }) => event === "session-export");
+  const toolEvents = events.filter(({ event }) => event === "mcp-tool");
+  const scenarioTrace = verifyReleaseSmokeScenarioTrace({
+    connections,
+    sessionExports,
+    toolEvents,
+  });
+  const expectedPhases = RELEASE_SMOKE_SCENARIO_TRACE_CONTRACT.flatMap(({ phases }) => phases);
   const expectedNodePath = path.join(installedReleaseRoot, "runtime", "node", "node.exe");
   const expectedInstalledLauncherPath = path.join(
     installedReleaseRoot,
@@ -1516,7 +1688,7 @@ async function readAndVerifySmokeTrace({
     expectedStagingRoot: stagingRoot,
     installedReleaseRoot,
   });
-  if (connections.length !== 6
+  if (connections.length !== expectedPhases.length
     || connections.some((connection, index) => (
       connection.phase !== expectedPhases[index]
       || connection.headless !== true
@@ -1539,28 +1711,14 @@ async function readAndVerifySmokeTrace({
     "RELEASE_SMOKE_MCP_INCOMPLETE",
     "The release smoke did not prove the staged MCP/headless/browser binding.",
   );
-  const expectedTools = [
-    "planner_setup_page",
-    "browser_navigate",
-    "browser_snapshot",
-    "planner_save_plan",
-    "generator_setup_page",
-    "browser_navigate",
-    "browser_snapshot",
-    "generator_read_log",
-    "generator_write_test",
-    "test_run",
-  ];
-  const observedTools = events.filter(({ event }) => event === "mcp-tool").map(({ tool }) => tool);
-  if (canonicalJson(observedTools) !== canonicalJson([...expectedTools, ...expectedTools])) {
-    throw smokeError(
-      "RELEASE_SMOKE_MCP_INCOMPLETE",
-      "The release smoke MCP tool sequence is incomplete.",
-    );
-  }
   const generatedArtifacts = events.filter(({ event }) => event === "mcp-artifact");
-  if (generatedArtifacts.length !== 2 || generatedArtifacts.some((artifact) => (
+  const successfulStageContexts = [
+    { scenario: "happy", attempt: 1, stageDirectory: connections[0]?.stageDirectory },
+    { scenario: "recovery", attempt: 2, stageDirectory: connections[4]?.stageDirectory },
+  ];
+  if (generatedArtifacts.length !== 2 || generatedArtifacts.some((artifact, index) => (
     artifact.phase !== "generator"
+    || !traceContextMatches([artifact], successfulStageContexts[index], successfulStageContexts[index].stageDirectory)
     || artifact.artifact !== "generated-spec"
     || !/^tests\/generated\/AUT-[A-Z0-9._-]+\.spec\.ts$/u.test(String(artifact.path || ""))
     || !Number.isSafeInteger(artifact.bytes)
@@ -1574,6 +1732,7 @@ async function readAndVerifySmokeTrace({
   const testRuns = events.filter(({ event }) => event === "mcp-test-run");
   if (testRuns.length !== 2 || testRuns.some((testRun, index) => (
     testRun.phase !== "healer"
+    || !traceContextMatches([testRun], successfulStageContexts[index], successfulStageContexts[index].stageDirectory)
     || testRun.status !== "passed"
     || testRun.project !== "chromium"
     || testRun.location !== generatedArtifacts[index].path
@@ -1598,7 +1757,10 @@ async function readAndVerifySmokeTrace({
     targetBaseUrl: expectedTargetUrl,
     testRuns: Object.freeze(safeTestRuns),
     traceDigest: rawSha256(source),
-    sessionExport: Object.freeze({ stateCounts }),
+    sessionExport: Object.freeze({
+      scenarios: scenarioTrace.scenarios,
+      stateCounts: scenarioTrace.stateCounts,
+    }),
     mcp: Object.freeze({
       connectionCount: connections.length,
       phases: expectedPhases,
@@ -1612,7 +1774,8 @@ async function readAndVerifySmokeTrace({
       playwrightCliDigests: [playwrightCliSha256],
       generatedSpecArtifacts: Object.freeze(safeArtifacts),
       testRuns: Object.freeze(safeTestRuns),
-      toolSequenceDigest: rawSha256(expectedTools.join("\n")),
+      plannerFailureAttemptCount: 3,
+      toolSequenceDigest: rawSha256(scenarioTrace.toolSequence.join("\n")),
       toolSequenceRepeatCount: 2,
     }),
   });

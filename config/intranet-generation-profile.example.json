@@ -35,15 +35,15 @@
       "entry": "tests/seed.spec.ts",
       "manifest": {
         "path": "config/intranet-opencode/seed/manifest.json",
-        "sha256": "9d702b414247a01542467a91309e160cfbe19d676242d3e4926cd10280a5ff6f"
+        "sha256": "b480307201c2a21639471d22fd4d9e6b7492dd40751007852a1f423caa781f53"
       },
       "files": [
         {
           "path": "tests/seed.spec.ts",
-          "sha256": "26e975f2a7278f28c62fa93f255a9a9a4fa104a73921d3fe76452d9bdd1cb679"
+          "sha256": "a579e9fa4c3399792e8461d1d270c8103b83aa6373d3cb3da87296f2a2f18b8d"
         }
       ],
-      "digest": "548173001ad993e9343f383ba9c2c3b40253117f13279c5511cef39e719cdc53"
+      "digest": "a23e92dbed1b57a8296dec873cdf95e4e84b91affdbb7d88db5cf72510cad793"
     },
     "modelTransport": {
       "endpointHostRef": "INTRANET_MODEL_ENDPOINT_HOST",

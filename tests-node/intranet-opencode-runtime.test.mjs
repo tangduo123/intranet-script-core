@@ -1821,7 +1821,7 @@ test("generation audits later unauthorized role tools before retrying an earlier
   assert.equal(plannerExportCount, 1);
 });
 
-test("generation reports a later terminal role tool error before retrying an earlier pending tool", async (t) => {
+test("generation retries a later terminal role tool error before settling an earlier pending tool", async (t) => {
   let plannerExportCount = 0;
   const secret = "TOP-SECRET-LATER-ROLE-TOOL-ERROR";
   const prepared = await prepareRuntime(t, {
@@ -1851,17 +1851,18 @@ test("generation reports a later terminal role tool error before retrying an ear
   });
   prepared.harness.reset();
 
-  await assert.rejects(
-    prepared.runtime.scriptDevelopment.develop(
-      fixtureGenerationRequest(prepared.profile.generationProfile),
-    ),
-    (error) => {
-      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
-      assert.equal(JSON.stringify(error).includes(secret), false);
-      return true;
-    },
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
   );
-  assert.equal(plannerExportCount, 1);
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(JSON.stringify(output).includes(secret), false);
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
 });
 
 test("generation role exports remain inside the original generation deadline", async (t) => {
@@ -1881,7 +1882,10 @@ test("generation role exports remain inside the original generation deadline", a
     ),
     (error) => error?.code === "GENERATION_PROCESS_TIMEOUT",
   );
-  assert.equal(prepared.harness.calls.some(({ kind }) => kind === "export"), false);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
+    ["ses_fixture_planner", "ses_fixture_generator"],
+  );
 });
 
 test("generation stops after bounded role export attempts when a tool remains pending", async (t) => {
@@ -2002,7 +2006,300 @@ test("generation rejects role tool states missing status-specific public fields"
   }
 });
 
-test("generation classifies an exported role tool error without retrying or leaking tool data", async (t) => {
+test("generation retries one role-tool failure in a fresh private stage", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+      );
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: "TOP-SECRET-FIRST-ATTEMPT-ERROR",
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(new Set(generationStages).size, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+});
+
+test("generation gives each failed role one fresh-stage recovery attempt", async (t) => {
+  let plannerExportCount = 0;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export") return result;
+      const exported = JSON.parse(result.stdout);
+      if (sessionId === "ses_fixture_planner") {
+        plannerExportCount += 1;
+        if (plannerExportCount !== 1) return result;
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-FIRST-PLANNER-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (sessionId === "ses_fixture_generator") {
+        generatorExportCount += 1;
+        if (generatorExportCount !== 1) return result;
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_generator_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-FIRST-GENERATOR-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "planner", "generator", "healer"],
+  );
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation reports the real role execution count across another role recovery", async (t) => {
+  let plannerExportCount = 0;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export") return result;
+      const exported = JSON.parse(result.stdout);
+      if (sessionId === "ses_fixture_planner") {
+        plannerExportCount += 1;
+        if (![1, 3].includes(plannerExportCount)) return result;
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-PLANNER-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (sessionId === "ses_fixture_generator") {
+        generatorExportCount += 1;
+        if (generatorExportCount !== 1) return result;
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_generator_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-GENERATOR-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_TARGET_BOOTSTRAP_FAILED"
+      && error?.details?.role === "planner"
+      && error?.details?.roleAttempt === 3
+      && error?.details?.recoveryAttempted === true
+      && JSON.stringify(error).includes("TOP-SECRET") === false
+    ),
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "planner"],
+  );
+});
+
+test("generation keeps the original deadline across a fresh-stage recovery", async (t) => {
+  const originalDateNow = Date.now;
+  let currentTimeMs = 1_000;
+  let plannerExportCount = 0;
+  Date.now = () => currentTimeMs;
+  t.after(() => { Date.now = originalDateNow; });
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind === "export" && sessionId === "ses_fixture_planner") {
+        plannerExportCount += 1;
+        if (plannerExportCount !== 1) return result;
+        const exported = JSON.parse(result.stdout);
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-FIRST-ATTEMPT-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (kind === "delete" && sessionId === "ses_fixture_planner") {
+        currentTimeMs = 901_001;
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_PROCESS_TIMEOUT",
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("generation never retries a role failure when isolated-stage cleanup fails", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind === "export" && sessionId === "ses_fixture_planner") {
+        const exported = JSON.parse(result.stdout);
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-ROLE-TOOL-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (kind === "delete" && sessionId === "ses_fixture_planner") {
+        return outputResult("ambiguous cleanup output\n");
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_TARGET_BOOTSTRAP_FAILED"
+      && error.details?.secondaryFailureCodes?.includes(
+        "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+      )
+    ),
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("generation recovers from one expected-failure-style negative assertion without running healer early", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      message.parts.push({
+        id: "prt_fixture_negative_assertion_error",
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: "call_fixture_negative_assertion_error",
+        tool: "playwright-test_browser_verify_text_visible",
+        state: {
+          status: "error",
+          input: { text: "TOP-SECRET-EXPECTED-ABSENCE" },
+          error: "TOP-SECRET-TEXT-NOT-FOUND",
+          time: { start: 1, end: 2 },
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(generatorExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator", "healer"],
+  );
+  const generatorPrompts = prepared.harness.calls
+    .filter(({ kind, generationRole }) => kind === "generation" && generationRole === "generator")
+    .map(({ options }) => options.stdin);
+  assert.match(generatorPrompts[0], /never use a positive visibility verifier/u);
+  assert.match(generatorPrompts[1], /single fresh recovery attempt/u);
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation reports repeated target bootstrap failures with safe classified diagnostics", async (t) => {
   let plannerExportCount = 0;
   const secret = "TOP-SECRET-ROLE-TOOL-ERROR";
   const toolName = "playwright-test_planner_setup_page";
@@ -2028,12 +2325,17 @@ test("generation classifies an exported role tool error without retrying or leak
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
     (error) => {
-      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.equal(error?.code, "GENERATION_TARGET_BOOTSTRAP_FAILED");
       assert.deepEqual(error?.details, {
+        downstreamRolesStarted: 0,
+        errorClass: "target-bootstrap",
         eventIndex: 0,
         predicate: "TOOL_STATE_ERROR",
+        recoveryAttempted: true,
         role: "planner",
+        roleAttempt: 2,
         statusCategory: "error",
+        toolClass: "setup",
       });
       const safeError = JSON.stringify(error);
       assert.equal(safeError.includes(secret), false);
@@ -2041,7 +2343,61 @@ test("generation classifies an exported role tool error without retrying or leak
       return true;
     },
   );
-  assert.equal(plannerExportCount, 1);
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
+});
+
+test("generation classifies repeated Generator setup failures as target bootstrap before Healer", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_setup_page",
+      );
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: "TOP-SECRET-GENERATOR-BOOTSTRAP-ERROR",
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_TARGET_BOOTSTRAP_FAILED"
+      && error?.details?.role === "generator"
+      && error?.details?.toolClass === "setup"
+      && error?.details?.errorClass === "target-bootstrap"
+      && error?.details?.roleAttempt === 2
+      && error?.details?.recoveryAttempted === true
+      && JSON.stringify(error).includes("TOP-SECRET") === false
+    ),
+  );
+  assert.equal(generatorExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator"],
+  );
 });
 
 test("generation identifies a structurally invalid role tool session without exposing its value", async (t) => {
@@ -3789,6 +4145,58 @@ test("generation that starts with a fresh doctor lease is not invalidated while 
   assert.equal(output.roles.at(-1)?.role, "healer");
 });
 
+test("fresh-stage recovery keeps the doctor lease acquired when generation started", async (t) => {
+  let clock = "2026-07-30T00:00:00.000Z";
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const prepared = await prepareRuntime(t, {
+    now: () => clock,
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind === "export" && sessionId === "ses_fixture_planner") {
+        plannerExportCount += 1;
+        if (plannerExportCount !== 1) return result;
+        const exported = JSON.parse(result.stdout);
+        const part = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+        );
+        part.state = {
+          status: "error",
+          input: part.state.input,
+          error: "TOP-SECRET-FIRST-ATTEMPT-ERROR",
+          time: { start: 1, end: 2 },
+        };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (kind === "delete" && sessionId === "ses_fixture_planner") {
+        clock = "2026-07-30T00:06:00.000Z";
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+  clock = "2026-07-30T00:04:59.999Z";
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(new Set(generationStages).size, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
 test("generation rehashes pinned tool identities before and after all OpenCode work", async (t) => {
   const replacedBefore = await prepareRuntime(t);
   replacedBefore.harness.reset();
@@ -3848,7 +4256,7 @@ test("ordinary initial generation always executes official Planner Generator Hea
   ]);
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
-    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+    ["ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer", "ses_fixture_parent"],
   );
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "delete").map(({ sessionId }) => sessionId),
@@ -3922,7 +4330,7 @@ test("generation sends business input only over bounded stdin and returns the ex
   assert.equal(runCall.options.maxStdinBytes, 768 * 1024);
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
-    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+    ["ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer", "ses_fixture_parent"],
   );
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(
@@ -5169,6 +5577,63 @@ test("missing governed Planner output fails before later roles and removes every
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("a Planner setup error is classified and recovered before missing output can hide it", async (t) => {
+  let stagedPlan = "";
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    async beforeInvoke({ kind, options, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return;
+      await writeFile(
+        path.join(options.cwd, "plans", "AUT-000001.plan.md"),
+        stagedPlan,
+        "utf8",
+      );
+    },
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      const planPath = path.join(options.cwd, "plans", "AUT-000001.plan.md");
+      if (kind === "generation" && generationRole === "planner") {
+        stagedPlan = await readFile(planPath, "utf8");
+        await rm(planPath);
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      await rm(planPath);
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_planner_setup_page",
+      );
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: "TOP-SECRET-BOOTSTRAP-BEFORE-OUTPUT",
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_TARGET_BOOTSTRAP_FAILED"
+      && error?.details?.recoveryAttempted === true
+      && error?.details?.roleAttempt === 2
+      && JSON.stringify(error).includes("TOP-SECRET") === false
+    ),
+  );
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner"],
+  );
+});
+
 for (const unexpectedPath of ["unreviewed.txt", "test-results/unreviewed.txt"]) {
   test(`stage manifest rejects the exact extra path ${unexpectedPath}`, async (t) => {
     const prepared = await prepareRuntime(t, {
@@ -5704,7 +6169,7 @@ test("a legacy healing hint cannot change the unconditional three-role initial c
   assert.deepEqual(output.logSummary.map(({ role }) => role), ["planner", "generator", "healer"]);
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
-    ["ses_fixture_parent", "ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"],
+    ["ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer", "ses_fixture_parent"],
   );
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);

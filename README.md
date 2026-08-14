@@ -35,6 +35,11 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 child session export 和最终的 Playwright 官方 JSON reporter 才是权威证据。产品不会改写
 Playwright 官方 prompts、tools 或 MCP 配置。
 
+每个角色完成后，宿主立即导出并审计该角色的 child transcript；只有审计通过才会启动下游角色。
+若合法 ToolPart 报告 `error`，本次隔离 stage 会在确认清理后丢弃，并以全新隔离 stage 为每个
+失败角色最多恢复一次。所有恢复共享原始生成请求的截止时间和流程开始时已验证的 doctor 租约，
+不会延长整次请求的时间预算；新的生成请求仍必须重新满足 doctor 新鲜度检查。
+
 测试数据可使用页面中的友好字段表单，也可切换到“高级 JSON”。高级模式接受完整的
 `{"records":[...]}`，也兼容把一个普通 JSON 对象作为默认记录；每条已启用记录生成一个测试。
 
@@ -71,7 +76,8 @@ Playwright 脚本”时，产品才会调用 OpenCode。
 
 生成失败时，页面错误区和“设置”会给出可安全复制的诊断引用；本机也可查询
 `GET /api/intranet/governance`。产品不提供模型输出或 stdout 的明文日志。不要为排错手工
-编辑实例状态，也不要分享密钥、认证文件或原始测试数据。
+编辑实例状态，也不要分享密钥、认证文件或原始测试数据。角色工具失败只记录安全枚举和计数，
+不包含工具名、工具输入、工具输出、URL 或错误原文。
 
 ## 文档
 

@@ -20,6 +20,7 @@ import {
   runReleaseSmokeStartedScope,
   validateMcpTestRunResult,
   verifyReleaseSmokeStagedMcpBinding,
+  verifyReleaseSmokeScenarioTrace,
   verifyReleaseSmokeTraceStageBindings,
 } from "../scripts/intranet-release-smoke-cli.mjs";
 import { startNeutralLoopbackSut } from "./fixtures/intranet-neutral-loopback-sut.mjs";
@@ -248,8 +249,13 @@ test("release smoke binds the public candidate and exact healer locations to MCP
       specPath: "tests/generated/AUT-000001.spec.ts",
       specDigest: "1".repeat(64),
     },
+    recovery: {
+      scriptVersionId: "SCRIPT-000002",
+      specPath: "tests/generated/AUT-000002.spec.ts",
+      specDigest: "2".repeat(64),
+    },
     negative: {
-      taskId: "AUT-000002",
+      taskId: "AUT-000003",
       scriptVersionCount: 0,
     },
   };
@@ -277,12 +283,15 @@ test("release smoke binds the public candidate and exact healer locations to MCP
       testRunLocation: "tests/generated/AUT-000001.spec.ts",
       testRunOutputDigest: "3".repeat(64),
     },
-    negative: {
-      taskId: "AUT-000002",
-      generatedSpecPath: "tests/generated/AUT-000002.spec.ts",
-      generatedSpecDigest: "2".repeat(64),
+    recovery: {
+      scriptVersionId: "SCRIPT-000002",
+      specPath: "tests/generated/AUT-000002.spec.ts",
+      specDigest: "2".repeat(64),
       testRunLocation: "tests/generated/AUT-000002.spec.ts",
       testRunOutputDigest: "4".repeat(64),
+    },
+    negative: {
+      taskId: "AUT-000003",
       scriptVersionCount: 0,
     },
   });
@@ -551,10 +560,10 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
   const stagingRoot = path.join(temporaryRoot, "private", "temp", "aiautotest-opencode-runtime");
   const installedReleaseRoot = path.join(temporaryRoot, "installed-release");
-  const stageA = path.join(stagingRoot, "generation-scenarioA1");
-  const stageB = path.join(stagingRoot, "generation-scenarioB2");
+  const stages = ["happy123", "recoverA1", "recoverB2", "persistA1", "persistB2"]
+    .map((suffix) => path.join(stagingRoot, `generation-${suffix}`));
   const ownerPid = process.pid;
-  const connection = (stageDirectory, ownerDigest) => ({
+  const connection = (stageDirectory, ownerDigest, phase) => ({
     configPath: path.join(stageDirectory, "opencode.json"),
     launcherPath: path.join(
       stageDirectory,
@@ -569,23 +578,35 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
     ownerDigest,
     ownerPid,
     ownerValid: true,
+    phase,
     stageDirectory,
     supportedLauncherSha256: "1".repeat(64),
   });
   const valid = [
-    connection(stageA, "2".repeat(64)),
-    connection(stageA, "2".repeat(64)),
-    connection(stageA, "2".repeat(64)),
-    connection(stageB, "3".repeat(64)),
-    connection(stageB, "3".repeat(64)),
-    connection(stageB, "3".repeat(64)),
+    connection(stages[0], "2".repeat(64), "planner"),
+    connection(stages[0], "2".repeat(64), "generator"),
+    connection(stages[0], "2".repeat(64), "healer"),
+    connection(stages[1], "3".repeat(64), "planner"),
+    connection(stages[2], "4".repeat(64), "planner"),
+    connection(stages[2], "4".repeat(64), "generator"),
+    connection(stages[2], "4".repeat(64), "healer"),
+    connection(stages[3], "5".repeat(64), "planner"),
+    connection(stages[4], "6".repeat(64), "planner"),
   ];
-  assert.equal(verifyReleaseSmokeTraceStageBindings({
+  const verifiedStages = verifyReleaseSmokeTraceStageBindings({
     connections: valid,
     expectedOwnerPid: ownerPid,
     expectedStagingRoot: stagingRoot,
     installedReleaseRoot,
-  }).length, 2);
+  });
+  assert.deepEqual(verifiedStages.map(({ phases }) => phases), [
+    ["planner", "generator", "healer"],
+    ["planner"],
+    ["planner", "generator", "healer"],
+    ["planner"],
+    ["planner"],
+  ]);
+  assert.equal(new Set(verifiedStages.map(({ stageDigest }) => stageDigest)).size, 5);
 
   for (const escapedStage of [
     path.join(root, "generation-checkout123"),
@@ -593,7 +614,7 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
   ]) {
     await assert.rejects(
       async () => verifyReleaseSmokeTraceStageBindings({
-        connections: [connection(escapedStage, "2".repeat(64)), ...valid.slice(1)],
+        connections: [connection(escapedStage, "2".repeat(64), "planner"), ...valid.slice(1)],
         expectedOwnerPid: ownerPid,
         expectedStagingRoot: stagingRoot,
         installedReleaseRoot,
@@ -622,7 +643,8 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
     () => verifyReleaseSmokeTraceStageBindings({
       connections: [
         ...valid.slice(0, 3),
-        ...valid.slice(3).map((value) => ({ ...value, ownerDigest: valid[0].ownerDigest })),
+        { ...valid[3], ownerDigest: valid[0].ownerDigest },
+        ...valid.slice(4),
       ],
       expectedOwnerPid: ownerPid,
       expectedStagingRoot: stagingRoot,
@@ -632,14 +654,131 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
   );
 });
 
+test("release smoke trace binds role phases and export states to all five generation stages", () => {
+  const fullPhases = ["planner", "generator", "healer"];
+  const fullStates = [
+    ["planner", "pending"],
+    ["planner", "completed"],
+    ["generator", "running"],
+    ["generator", "completed"],
+    ["healer", "completed"],
+  ];
+  const plannerTools = [
+    ["planner", "planner_setup_page"],
+    ["planner", "browser_snapshot"],
+    ["planner", "planner_save_plan"],
+  ];
+  const fullTools = [
+    ...plannerTools,
+    ["generator", "generator_setup_page"],
+    ["generator", "browser_snapshot"],
+    ["generator", "generator_read_log"],
+    ["generator", "generator_write_test"],
+    ["healer", "test_run"],
+  ];
+  const definitions = [
+    { scenario: "happy", attempt: 1, phases: fullPhases, states: fullStates, tools: fullTools },
+    { scenario: "recovery", attempt: 1, phases: ["planner"], states: [["planner", "error"]], tools: plannerTools },
+    { scenario: "recovery", attempt: 2, phases: fullPhases, states: fullStates, tools: fullTools },
+    { scenario: "persistent", attempt: 1, phases: ["planner"], states: [["planner", "error"]], tools: plannerTools },
+    { scenario: "persistent", attempt: 2, phases: ["planner"], states: [["planner", "error"]], tools: plannerTools },
+  ];
+  const connections = [];
+  const sessionExports = [];
+  const toolEvents = [];
+  definitions.forEach((definition, index) => {
+    const stageDirectory = path.join("D:\\private-smoke", `generation-trace${index + 1}`);
+    const context = {
+      attempt: definition.attempt,
+      scenario: definition.scenario,
+      stageDirectory,
+    };
+    connections.push(...definition.phases.map((phase) => ({ ...context, phase })));
+    sessionExports.push(...definition.states.map(([phase, state]) => ({
+      ...context,
+      phase,
+      state,
+    })));
+    toolEvents.push(...definition.tools.map(([phase, tool]) => ({ ...context, phase, tool })));
+  });
+
+  const verified = verifyReleaseSmokeScenarioTrace({ connections, sessionExports, toolEvents });
+  assert.deepEqual(verified.stateCounts, {
+    pending: 2,
+    running: 2,
+    completed: 6,
+    error: 3,
+  });
+  assert.deepEqual(verified.scenarios.map((scenario) => ({
+    attempt: scenario.attempt,
+    connectionCount: scenario.connectionCount,
+    phases: scenario.phases,
+    scenario: scenario.scenario,
+    stateCounts: scenario.stateCounts,
+    toolCount: scenario.toolCount,
+  })), [
+    {
+      attempt: 1,
+      connectionCount: 3,
+      phases: fullPhases,
+      scenario: "happy",
+      stateCounts: { pending: 1, running: 1, completed: 3, error: 0 },
+      toolCount: 8,
+    },
+    {
+      attempt: 1,
+      connectionCount: 1,
+      phases: ["planner"],
+      scenario: "recovery",
+      stateCounts: { pending: 0, running: 0, completed: 0, error: 1 },
+      toolCount: 3,
+    },
+    {
+      attempt: 2,
+      connectionCount: 3,
+      phases: fullPhases,
+      scenario: "recovery",
+      stateCounts: { pending: 1, running: 1, completed: 3, error: 0 },
+      toolCount: 8,
+    },
+    {
+      attempt: 1,
+      connectionCount: 1,
+      phases: ["planner"],
+      scenario: "persistent",
+      stateCounts: { pending: 0, running: 0, completed: 0, error: 1 },
+      toolCount: 3,
+    },
+    {
+      attempt: 2,
+      connectionCount: 1,
+      phases: ["planner"],
+      scenario: "persistent",
+      stateCounts: { pending: 0, running: 0, completed: 0, error: 1 },
+      toolCount: 3,
+    },
+  ]);
+  assert.equal(verified.toolSequence.length, 25);
+
+  assert.throws(
+    () => verifyReleaseSmokeScenarioTrace({
+      connections: connections.map((connection, index) => (
+        index === connections.length - 1 ? { ...connection, phase: "generator" } : connection
+      )),
+      sessionExports,
+      toolEvents,
+    }),
+    (error) => error?.code === "RELEASE_SMOKE_SCENARIO_TRACE_INCOMPLETE",
+  );
+});
+
 test("release smoke rejects an MCP failure even when the trace also contains every success connection", () => {
   const completeSuccessConnections = [
+    "planner", "generator", "healer",
     "planner",
-    "generator",
-    "healer",
+    "planner", "generator", "healer",
     "planner",
-    "generator",
-    "healer",
+    "planner",
   ].map((phase) => ({
     schemaVersion: "intranet-release-smoke-trace.v1",
     event: "mcp-connected",
@@ -885,7 +1024,6 @@ test("release smoke fake lists its parent session and settles pending and runnin
     secondExport.messages[0].parts.map(({ tool }) => tool),
     [
       "playwright-test_planner_setup_page",
-      "playwright-test_browser_navigate",
       "playwright-test_browser_snapshot",
       "playwright-test_planner_save_plan",
     ],
@@ -928,7 +1066,125 @@ test("release smoke fake lists its parent session and settles pending and runnin
   assert.equal(JSON.parse(generatorSecond.stdout).messages[0].parts[0].state.status, "completed");
 });
 
-test("release smoke fake exports a structurally valid terminal role error", async (t) => {
+test("release smoke fake controls one-shot and persistent Planner errors across fresh stages", async (t) => {
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-release-smoke-recovery-"));
+  t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const stateRoot = path.join(temporaryRoot, "state");
+  const baseEnvironment = {
+    ...(await createReleaseSmokeRuntimeEnvironment({
+      fixtureBin: path.dirname(process.execPath),
+      privateRoot: path.join(temporaryRoot, "private-environment"),
+    })),
+    AIAUTOTEST_RELEASE_SMOKE_SKIP_MCP: "1",
+    AIAUTOTEST_RELEASE_SMOKE_STATE_ROOT: stateRoot,
+    OPENCODE_MODEL: "fixture-provider/fixture-model",
+  };
+  const runPlannerStage = async (name, marker, recovery) => {
+    const stage = path.join(temporaryRoot, name);
+    const configPath = path.join(stage, "opencode.json");
+    await mkdir(path.join(stage, "tests", "generated"), { recursive: true });
+    await Promise.all([
+      writeFile(configPath, "{}\n", "utf8"),
+      writeFile(
+        path.join(stage, "tests", "generated", "AUT-000001.spec.ts"),
+        "// release smoke recovery export fixture\n",
+        "utf8",
+      ),
+    ]);
+    const environment = { ...baseEnvironment, OPENCODE_CONFIG: configPath };
+    const run = spawnSync(process.execPath, [
+      smokeOpenCode,
+      "--pure", "run",
+      "--agent", "intranet-script-core-orchestrator",
+      "--format", "json",
+      "--command", "intranet-playwright-plan",
+      "--model", "fixture-provider/fixture-model",
+      "--title", `aiautotest-${"d".repeat(48)}`,
+      "--dir", stage,
+    ], {
+      cwd: stage,
+      encoding: "utf8",
+      env: environment,
+      input: [
+        marker,
+        ...(recovery ? ["This is the single fresh recovery attempt."] : []),
+        'Call planner_setup_page with seedFile "tests/seed.spec.ts".',
+        'Use "tests/generated/AUT-000001.spec.ts" as the planned test file.',
+        'Save only to "plans/AUT-000001.plan.md" with planner_save_plan.',
+        "GOVERNED_INPUT_JSON:{}",
+      ].join(" "),
+      windowsHide: true,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const exported = spawnSync(process.execPath, [
+      smokeOpenCode,
+      "--pure", "export", "ses_fixture_planner",
+    ], { cwd: stage, encoding: "utf8", env: environment, windowsHide: true });
+    assert.equal(exported.status, 0, exported.stderr);
+    return JSON.parse(exported.stdout).messages[0].parts[0].state.status;
+  };
+
+  assert.equal(await runPlannerStage(
+    "generation-initial123",
+    "RELEASE_SMOKE_EXPORT_ERROR_ONCE",
+    false,
+  ), "error");
+  assert.equal(await runPlannerStage(
+    "generation-recovery456",
+    "RELEASE_SMOKE_EXPORT_ERROR_ONCE",
+    true,
+  ), "pending");
+  assert.equal(await runPlannerStage(
+    "generation-persistent123",
+    "RELEASE_SMOKE_EXPORT_ERROR_PERSISTENT",
+    false,
+  ), "error");
+  assert.equal(await runPlannerStage(
+    "generation-persistent456",
+    "RELEASE_SMOKE_EXPORT_ERROR_PERSISTENT",
+    true,
+  ), "error");
+  const trace = (await readFile(path.join(stateRoot, "trace.jsonl"), "utf8"))
+    .trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(trace.filter(({ event }) => event === "session-export").map(({
+    attempt,
+    phase,
+    scenario,
+    stageDirectory,
+    state,
+  }) => ({ attempt, phase, scenario, stageDirectory: path.basename(stageDirectory), state })), [
+    {
+      attempt: 1,
+      phase: "planner",
+      scenario: "recovery",
+      stageDirectory: "generation-initial123",
+      state: "error",
+    },
+    {
+      attempt: 2,
+      phase: "planner",
+      scenario: "recovery",
+      stageDirectory: "generation-recovery456",
+      state: "pending",
+    },
+    {
+      attempt: 1,
+      phase: "planner",
+      scenario: "persistent",
+      stageDirectory: "generation-persistent123",
+      state: "error",
+    },
+    {
+      attempt: 2,
+      phase: "planner",
+      scenario: "persistent",
+      stageDirectory: "generation-persistent456",
+      state: "error",
+    },
+  ]);
+});
+
+test("release smoke fake exports a structurally valid persistent Planner setup error", async (t) => {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-release-smoke-error-"));
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
   const stage = path.join(temporaryRoot, "stage");
@@ -967,7 +1223,7 @@ test("release smoke fake exports a structurally valid terminal role error", asyn
     encoding: "utf8",
     env: environment,
     input: [
-      "RELEASE_SMOKE_EXPORT_ERROR",
+      "RELEASE_SMOKE_EXPORT_ERROR_PERSISTENT",
       'Call planner_setup_page with seedFile "tests/seed.spec.ts".',
       'Use "tests/generated/AUT-000001.spec.ts" as the planned test file.',
       'Save only to "plans/AUT-000001.plan.md" with planner_save_plan.',
@@ -1086,7 +1342,7 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     ),
     writeFile(seedPath, [
       'import { test } from "@playwright/test";',
-      'test("seed", async ({ page }) => { void page; });',
+      'test("seed", async ({ page }) => { await page.goto("/"); });',
       "",
     ].join("\n"), "utf8"),
     writeFile(path.join(stage, "playwright.config.ts"), [
@@ -1222,11 +1478,9 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     trace.filter(({ event }) => event === "mcp-tool").map(({ tool }) => tool),
     [
       "planner_setup_page",
-      "browser_navigate",
       "browser_snapshot",
       "planner_save_plan",
       "generator_setup_page",
-      "browser_navigate",
       "browser_snapshot",
       "generator_read_log",
       "generator_write_test",
@@ -1273,6 +1527,9 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   assert.doesNotMatch(generatedSpecSource, /\.fill\(String\(/u);
   assert.deepEqual(generatedArtifact, [{
     schemaVersion: "intranet-release-smoke-trace.v1",
+    stageDirectory: stage,
+    scenario: "happy",
+    attempt: 1,
     event: "mcp-artifact",
     phase: "generator",
     artifact: "generated-spec",
@@ -1323,9 +1580,11 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   assert.equal(failureTrace.at(-1).event, "mcp-failed");
 });
 
-test("release smoke uses only the public HTTP generation journey and rejects the error candidate", async (t) => {
+test("release smoke proves happy, recovered, and persistently failed public HTTP generation", async (t) => {
   const requests = [];
   const exchanges = [];
+  let taskCount = 0;
+  let datasetCount = 0;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
     const body = await readRequestJson(request);
@@ -1337,28 +1596,34 @@ test("release smoke uses only the public HTTP generation journey and rejects the
       project: request.headers["x-aiautotest-project"],
       actor: request.headers["x-aiautotest-actor"],
     });
-    const index = requests.length;
-    if (index === 1) return sendFixtureJson(response, 200, { targetConfiguration: { baseUrl: body.baseUrl } });
-    if (index === 2) return sendFixtureJson(response, 200, { ready: true });
-    const negative = index >= 8;
-    const id = negative ? "AUT-000002" : "AUT-000001";
+    if (request.method === "POST" && url.pathname === "/api/intranet/generation/target") {
+      return sendFixtureJson(response, 200, { targetConfiguration: { baseUrl: body.baseUrl } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/intranet/generation/preflight") {
+      return sendFixtureJson(response, 200, { ready: true });
+    }
     if (request.method === "POST" && url.pathname === "/api/intranet/tasks") {
+      taskCount += 1;
+      const id = `AUT-${String(taskCount).padStart(6, "0")}`;
       return sendFixtureJson(response, 201, {
-        task: { id, version: 1, digest: negative ? "2".repeat(64) : "1".repeat(64) },
+        task: { id, version: 1, digest: String(taskCount).repeat(64) },
       });
     }
     if (request.method === "POST" && url.pathname === "/api/intranet/datasets") {
+      datasetCount += 1;
       return sendFixtureJson(response, 201, {
         dataset: {
-          id: negative ? "DATA-000002" : "DATA-000001",
+          id: `DATA-${String(datasetCount).padStart(6, "0")}`,
           version: 1,
-          digest: negative ? "4".repeat(64) : "3".repeat(64),
+          digest: String(datasetCount + 3).repeat(64),
         },
       });
     }
     if (request.method === "POST" && url.pathname.endsWith("/bind-dataset")) {
+      const id = url.pathname.split("/")[4];
+      const ordinal = Number(id.slice(-1));
       return sendFixtureJson(response, 200, {
-        task: { id, version: 2, digest: negative ? "6".repeat(64) : "5".repeat(64) },
+        task: { id, version: 2, digest: String(ordinal + 5).repeat(64) },
       });
     }
     if (request.method === "GET" && url.pathname.endsWith("/preflight")) {
@@ -1369,21 +1634,31 @@ test("release smoke uses only the public HTTP generation journey and rejects the
         },
       });
     }
-    if (request.method === "POST" && url.pathname.endsWith("/generate") && !negative) {
+    if (request.method === "POST" && url.pathname.endsWith("/generate")) {
+      const id = url.pathname.split("/")[4];
+      if (id === "AUT-000003") {
+        return sendFixtureJson(response, 502, {
+          ok: false,
+          code: "GENERATION_TARGET_BOOTSTRAP_FAILED",
+          details: {
+            downstreamRolesStarted: 0,
+            recoveryAttempted: true,
+            role: "planner",
+            roleAttempt: 2,
+          },
+        });
+      }
+      const recovery = id === "AUT-000002";
       return sendFixtureJson(response, 201, {
         scriptVersion: {
-          id: "SCRIPT-000001",
+          id: recovery ? "SCRIPT-000002" : "SCRIPT-000001",
           status: "candidate",
-          digest: "8".repeat(64),
-          spec: { path: "tests/generated/AUT-000001.spec.ts", content: "// fixture\n" },
+          digest: (recovery ? "9" : "8").repeat(64),
+          spec: {
+            path: `tests/generated/${id}.spec.ts`,
+            content: recovery ? "// recovery fixture\n" : "// happy fixture\n",
+          },
         },
-      });
-    }
-    if (request.method === "POST" && url.pathname.endsWith("/generate") && negative) {
-      return sendFixtureJson(response, 502, {
-        ok: false,
-        code: "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
-        details: { role: "planner", diagnostics: { phase: "agent-flow" } },
       });
     }
     if (request.method === "GET" && url.pathname.endsWith("/script-versions")) {
@@ -1415,12 +1690,20 @@ test("release smoke uses only the public HTTP generation journey and rejects the
       scriptVersionId: "SCRIPT-000001",
       scriptVersionDigest: "8".repeat(64),
       specPath: "tests/generated/AUT-000001.spec.ts",
-      specDigest: createHash("sha256").update("// fixture\n").digest("hex"),
+      specDigest: createHash("sha256").update("// happy fixture\n").digest("hex"),
+    },
+    recovery: {
+      taskId: "AUT-000002",
+      generateStatus: 201,
+      scriptVersionId: "SCRIPT-000002",
+      scriptVersionDigest: "9".repeat(64),
+      specPath: "tests/generated/AUT-000002.spec.ts",
+      specDigest: createHash("sha256").update("// recovery fixture\n").digest("hex"),
     },
     negative: {
-      taskId: "AUT-000002",
+      taskId: "AUT-000003",
       generateStatus: 502,
-      errorCode: "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      errorCode: "GENERATION_TARGET_BOOTSTRAP_FAILED",
       scriptVersionCount: 0,
     },
   });
@@ -1437,7 +1720,12 @@ test("release smoke uses only the public HTTP generation journey and rejects the
     "POST /api/intranet/tasks/AUT-000002/bind-dataset",
     "GET /api/intranet/tasks/AUT-000002/preflight",
     "POST /api/intranet/tasks/AUT-000002/generate",
-    "GET /api/intranet/tasks/AUT-000002/script-versions",
+    "POST /api/intranet/tasks",
+    "POST /api/intranet/datasets",
+    "POST /api/intranet/tasks/AUT-000003/bind-dataset",
+    "GET /api/intranet/tasks/AUT-000003/preflight",
+    "POST /api/intranet/tasks/AUT-000003/generate",
+    "GET /api/intranet/tasks/AUT-000003/script-versions",
   ]);
   assert.equal(requests.every(({ project }) => project === "project-local"), true);
   assert.equal(requests.every(({ actor }) => actor === "local-operator"), true);
@@ -1457,8 +1745,13 @@ test("release smoke uses only the public HTTP generation journey and rejects the
     ["POST", "/api/intranet/datasets", 201, null],
     ["POST", "/api/intranet/tasks/AUT-000002/bind-dataset", 200, null],
     ["GET", "/api/intranet/tasks/AUT-000002/preflight", 200, null],
-    ["POST", "/api/intranet/tasks/AUT-000002/generate", 502, "GENERATION_OPENCODE_ROLE_TOOL_FAILED"],
-    ["GET", "/api/intranet/tasks/AUT-000002/script-versions", 200, null],
+    ["POST", "/api/intranet/tasks/AUT-000002/generate", 201, null],
+    ["POST", "/api/intranet/tasks", 201, null],
+    ["POST", "/api/intranet/datasets", 201, null],
+    ["POST", "/api/intranet/tasks/AUT-000003/bind-dataset", 200, null],
+    ["GET", "/api/intranet/tasks/AUT-000003/preflight", 200, null],
+    ["POST", "/api/intranet/tasks/AUT-000003/generate", 502, "GENERATION_TARGET_BOOTSTRAP_FAILED"],
+    ["GET", "/api/intranet/tasks/AUT-000003/script-versions", 200, null],
   ].map(([method, pathname, status, responseCode]) => ({
     method,
     pathname,

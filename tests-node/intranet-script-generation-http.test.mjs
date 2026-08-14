@@ -5341,7 +5341,7 @@ test("an unknown generation failure keeps only its safe governance reference", a
   assert.equal(JSON.stringify(generated.body).includes("private"), false);
 });
 
-test("role-tool diagnostics retain only reviewed metadata across HTTP and governance", async (t) => {
+test("target-bootstrap role-tool diagnostics retain only reviewed metadata across HTTP and governance", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({
     supportedCombination: combination,
@@ -5349,15 +5349,20 @@ test("role-tool diagnostics retain only reviewed metadata across HTTP and govern
     doctorReceipt: fixtureDoctorReceipt(combination),
     processHarness: {
       async run() {
-        const error = new Error("The exported role tool has not settled.");
+        const error = new Error("The governed target could not be bootstrapped.");
         error.status = 502;
-        error.code = "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED";
+        error.code = "GENERATION_TARGET_BOOTSTRAP_FAILED";
         error.details = {
           attemptCount: 3,
-          eventIndex: 7,
-          predicate: "TOOL_STATE_NOT_SETTLED",
-          role: "generator",
-          statusCategory: "running",
+          downstreamRolesStarted: 0,
+          errorClass: "target-bootstrap",
+          eventIndex: 0,
+          predicate: "TOOL_STATE_ERROR",
+          recoveryAttempted: true,
+          role: "planner",
+          roleAttempt: 2,
+          statusCategory: "error",
+          toolClass: "setup",
           tool: "TOP-SECRET-TOOL-NAME",
           toolName: "TOP-SECRET-TOOL-NAME",
           input: { password: "TOP-SECRET-INPUT" },
@@ -5389,22 +5394,27 @@ test("role-tool diagnostics retain only reviewed metadata across HTTP and govern
 
   const expectedDetails = {
     attemptCount: 3,
-    eventIndex: 7,
-    predicate: "TOOL_STATE_NOT_SETTLED",
-    role: "generator",
-    statusCategory: "running",
+    downstreamRolesStarted: 0,
+    errorClass: "target-bootstrap",
+    eventIndex: 0,
+    predicate: "TOOL_STATE_ERROR",
+    recoveryAttempted: true,
+    role: "planner",
+    roleAttempt: 2,
+    statusCategory: "error",
+    toolClass: "setup",
   };
   assert.deepEqual(
     [generated.status, generated.body.code],
-    [502, "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED"],
+    [502, "GENERATION_TARGET_BOOTSTRAP_FAILED"],
   );
   const { diagnostics, ...httpDetails } = generated.body.details;
   assert.deepEqual(httpDetails, expectedDetails);
-  assert.equal(diagnostics.phase, "agent-flow");
+  assert.equal(diagnostics.phase, "target-bootstrap");
   assert.match(diagnostics.auditId, /^AUD-\d{6}$/);
   const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
-  assert.equal(failure.failureCode, "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED");
-  assert.equal(failure.failurePhase, "agent-flow");
+  assert.equal(failure.failureCode, "GENERATION_TARGET_BOOTSTRAP_FAILED");
+  assert.equal(failure.failurePhase, "target-bootstrap");
   assert.deepEqual(failure.failureDetails, expectedDetails);
   for (const observable of [JSON.stringify(generated.body), JSON.stringify(failure)]) {
     assert.equal(observable.includes("TOP-SECRET-TOOL-NAME"), false);

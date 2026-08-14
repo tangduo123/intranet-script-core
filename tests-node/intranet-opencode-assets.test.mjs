@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -208,7 +210,7 @@ test("the support matrix identifies the exact Playwright 1.61 official OpenCode 
   assert.doesNotMatch(combination.id, /loopback|(?:^|-)pg(?:-|$)/);
   assert.match(combination.roleContractVersion, /official-pgh/);
   assert.doesNotMatch(combination.roleContractVersion, /loopback/);
-  assert.match(combination.promptPolicyVersion, /target-independent/);
+  assert.equal(combination.promptPolicyVersion, "target-independent-official-v5");
   assert.doesNotMatch(combination.promptPolicyVersion, /loopback|no-secret/);
   assert.equal(
     combination.agentToolContractVersion,
@@ -252,6 +254,48 @@ test("the support matrix binds the canonical LF bytes shipped to clean release c
       `${contract.name} support-matrix digest`,
     );
   }
+});
+
+test("the frozen seed bootstraps the complete governed target path with real Playwright and no model", async (t) => {
+  const requestedPaths = [];
+  const governedPath = "/governed/seed/bootstrap?mode=model-off";
+  const server = createServer((request, response) => {
+    requestedPaths.push(request.url);
+    response.writeHead(request.url === governedPath ? 200 : 404, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    response.end("<!doctype html><title>Governed seed target</title>");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  }));
+
+  const address = server.address();
+  const targetUrl = `http://127.0.0.1:${address.port}${governedPath}`;
+  const result = await runProcess(process.execPath, [
+    path.join(root, "node_modules", "@playwright", "test", "cli.js"),
+    "test",
+    "config/intranet-opencode/seed/tests/seed.spec.ts",
+    "--workers=1",
+    "--reporter=line",
+  ], {
+    cwd: root,
+    env: {
+      ...process.env,
+      AIAUTOTEST_TARGET_BASE_URL: targetUrl,
+    },
+  });
+
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.ok(
+    requestedPaths.includes(governedPath),
+    `expected Playwright to request ${governedPath}; observed ${JSON.stringify(requestedPaths)}`,
+  );
 });
 
 test("the example deployment profile v3 binds the exact official neutral seed bundle and local attestation by reference", async () => {
@@ -327,6 +371,11 @@ test("the example deployment profile v3 binds the exact official neutral seed bu
     "",
     "test.describe('Test group', () => {",
     "  test('seed', async ({ page }) => {",
+    "    const targetBaseUrl = process.env.AIAUTOTEST_TARGET_BASE_URL;",
+    "    if (!targetBaseUrl) {",
+    "      throw new Error('AIAUTOTEST_TARGET_BASE_URL is required.');",
+    "    }",
+    "    await page.goto(targetBaseUrl, { waitUntil: 'domcontentloaded' });",
     "    // generate code here.",
     "  });",
     "});",
@@ -454,6 +503,20 @@ test("public docs give people and OpenCode one short use-case to Playwright-scri
     guide,
     /被测系统 URL[^。\r\n]*(?:随时|之后|页面)[^。\r\n]*(?:修改|设置)[^。\r\n]*(?:不绑定|不再绑定|无需重新安装)/u,
   );
+});
+
+test("public generation docs describe immediate role audit and redacted failure diagnostics", async () => {
+  const [rootReadme, configuration, operations] = await Promise.all([
+    fs.readFile(path.join(root, "README.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "CONFIGURATION.zh-CN.md"), "utf8"),
+    fs.readFile(path.join(root, "release", "docs", "OPERATIONS.zh-CN.md"), "utf8"),
+  ]);
+  const documentation = `${rootReadme}\n${configuration}\n${operations}`;
+
+  assert.match(documentation, /每个角色完成后[\s\S]{0,160}立即[\s\S]{0,160}transcript[\s\S]{0,160}下游角色/iu);
+  assert.match(documentation, /全新[\s\S]{0,160}隔离 stage[\s\S]{0,200}每个\s*失败角色[\s\S]{0,160}最多[\s\S]{0,80}一次[\s\S]{0,200}原始[\s\S]{0,80}截止时间/iu);
+  assert.match(documentation, /role[\s\S]{0,80}eventIndex[\s\S]{0,80}toolClass[\s\S]{0,80}errorClass[\s\S]{0,80}roleAttempt[\s\S]{0,80}recoveryAttempted/iu);
+  assert.match(documentation, /不(?:包含|记录)[\s\S]{0,160}工具名[\s\S]{0,80}输入[\s\S]{0,80}输出[\s\S]{0,80}URL[\s\S]{0,80}错误原文/iu);
 });
 
 test("upgrade and security references keep advanced work out of first use", async () => {
@@ -655,4 +718,38 @@ function canonicalJson(value) {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function runProcess(command, args, { cwd, env, timeout = 20_000 }) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeout);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, stdout, stderr: `${stderr}${error.stack || error.message}` });
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      resolve({
+        status: timedOut ? null : status,
+        stdout,
+        stderr: timedOut ? `${stderr}Playwright seed timed out after ${timeout}ms.` : stderr,
+      });
+    });
+  });
 }

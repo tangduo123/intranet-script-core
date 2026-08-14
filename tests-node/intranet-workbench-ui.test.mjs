@@ -57,6 +57,9 @@ nodeTest("公开前端聚焦 OpenCode + Playwright 的用例到脚本路径", as
     "/script-versions",
   ]) assert.match(script, new RegExp(endpoint.replaceAll("/", "\\/")), `missing UI API contract ${endpoint}`);
 
+  assert.match(script, /diagnostics\?\.phase === "target-bootstrap"/u);
+  assert.match(script, /"target-bootstrap": "目标页面启动"/u);
+
   for (const content of [html, script]) {
     assert.match(content, /OpenCode/iu);
     assert.match(content, /Playwright/iu);
@@ -558,7 +561,13 @@ test("一次成功检查后的 HTTP 失败不会把旧的绿色状态复制到�
     await page.goto(app.url);
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "刷新本地状态" }).click();
-    await page.getByText("可以生成脚本", { exact: true }).waitFor();
+    await page.getByText("基础连接已验证", { exact: true }).waitFor();
+    assert.equal(await page.locator("#toolStatus").getAttribute("data-status"), "attention");
+    assert.match(
+      await page.locator("#toolStatusDetail").innerText(),
+      /目标启动.*Planner.*Generator.*Healer.*最终脚本.*本次生成请求/u,
+    );
+    assert.equal(await page.getByText("可以生成脚本", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "完成" }).click();
 
     await fillUseCase(page);
