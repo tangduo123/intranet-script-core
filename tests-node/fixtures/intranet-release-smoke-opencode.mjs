@@ -492,7 +492,7 @@ function generatedSpec({ datasetId }) {
     "for (const rec of records) {",
     '  test("neutral loopback interaction " + rec.name, async ({ page }) => {',
     '    await page.goto("/");',
-    '    await page.getByLabel("Value").fill(String(rec.data.value));',
+    '    await page.getByLabel("Value").fill(rec.data.value);',
     '    await page.getByRole("button", { name: "Submit" }).click();',
     '    await expect(page.getByRole("status")).toHaveText("Accepted: " + rec.data.value);',
     "  });",

@@ -548,7 +548,7 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     configPath: path.join(stage, "opencode.json"),
     installedLauncherPath: path.join(releaseRoot, MCP_LAUNCHER_RELATIVE_PATH),
     launcherPath: path.join(stage, MCP_LAUNCHER_RELATIVE_PATH),
-    mcpOutputPath: path.join(stage, ".playwright-mcp-output"),
+    mcpOutputPath: path.join(stage, ".playwright-mcp"),
     nodeModulesRoot: path.join(releaseRoot, "node_modules"),
     nodePath: path.join(releaseRoot, "runtime", "node", "node.exe"),
     playwrightCliPath: path.join(releaseRoot, "node_modules", "@playwright", "test", "cli.js"),
@@ -789,7 +789,7 @@ export function verifyReleaseSmokeTraceStageBindings({
       || connection.launcherSha256 !== connection.supportedLauncherSha256
       || !pathsEqual(connection.launcherPath, path.join(stage, MCP_LAUNCHER_RELATIVE_PATH))
       || !pathsEqual(connection.configPath, path.join(stage, "opencode.json"))
-      || !pathsEqual(connection.mcpOutputPath, path.join(stage, ".playwright-mcp-output"))) {
+      || !pathsEqual(connection.mcpOutputPath, path.join(stage, ".playwright-mcp"))) {
       throw smokeError(
         "RELEASE_SMOKE_MCP_INCOMPLETE",
         "The release smoke MCP trace escaped its private generation stage.",
@@ -1474,6 +1474,7 @@ async function readAndVerifySmokeTrace({
   if (events.some((event) => event?.schemaVersion !== "intranet-release-smoke-trace.v1")) {
     throw smokeError("RELEASE_SMOKE_TRACE_INVALID", "The release smoke trace is invalid.");
   }
+  assertReleaseSmokeTraceHasNoMcpFailures(events);
   const sessionStates = events
     .filter(({ event }) => event === "session-export")
     .map(({ state }) => state);
@@ -1615,6 +1616,18 @@ async function readAndVerifySmokeTrace({
       toolSequenceRepeatCount: 2,
     }),
   });
+}
+
+export function assertReleaseSmokeTraceHasNoMcpFailures(events) {
+  if (!Array.isArray(events)) {
+    throw smokeError("RELEASE_SMOKE_TRACE_INVALID", "The release smoke trace is invalid.");
+  }
+  if (events.some(({ event }) => event === "mcp-failed")) {
+    throw smokeError(
+      "RELEASE_SMOKE_MCP_INCOMPLETE",
+      "The release smoke trace contains a failed MCP connection.",
+    );
+  }
 }
 
 export async function finalizeReleaseSmokeReceipt({ cleanup, outputPath, receipt }) {

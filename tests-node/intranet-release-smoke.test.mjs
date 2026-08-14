@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertReleaseSmokeCrossLayerBinding,
+  assertReleaseSmokeTraceHasNoMcpFailures,
   compileReleaseSmokeOpenCode,
   createReleaseSmokeProcessEvidence,
   createReleaseSmokeRuntimeEnvironment,
@@ -425,7 +426,7 @@ test("release smoke rejects a generation-shaped stage outside its private stagin
     "bin",
     "playwright-mcp-launcher.mjs",
   );
-  const escapedOutputRoot = path.join(escapedStage, ".playwright-mcp-output");
+  const escapedOutputRoot = path.join(escapedStage, ".playwright-mcp");
   const escapedConfigPath = path.join(escapedStage, "opencode.json");
   await writeFile(escapedConfigPath, `${JSON.stringify({
     mcp: {
@@ -471,7 +472,7 @@ test("release smoke rejects reparse-point staging roots and generation stages", 
       "bin",
       "playwright-mcp-launcher.mjs",
     );
-    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp-output");
+    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp");
     const junctionConfigPath = path.join(junctionStage, "opencode.json");
     await writeFile(junctionConfigPath, `${JSON.stringify({
       mcp: {
@@ -514,7 +515,7 @@ test("release smoke rejects reparse-point staging roots and generation stages", 
       "bin",
       "playwright-mcp-launcher.mjs",
     );
-    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp-output");
+    const junctionOutputRoot = path.join(junctionStage, ".playwright-mcp");
     const junctionConfigPath = path.join(junctionStage, "opencode.json");
     await writeFile(junctionConfigPath, `${JSON.stringify({
       mcp: {
@@ -564,7 +565,7 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
     ),
     installedLauncherSha256: "1".repeat(64),
     launcherSha256: "1".repeat(64),
-    mcpOutputPath: path.join(stageDirectory, ".playwright-mcp-output"),
+    mcpOutputPath: path.join(stageDirectory, ".playwright-mcp"),
     ownerDigest,
     ownerPid,
     ownerValid: true,
@@ -627,6 +628,34 @@ test("release smoke trace rejects checkout and other-root generation paths", asy
       expectedStagingRoot: stagingRoot,
       installedReleaseRoot,
     }),
+    (error) => error?.code === "RELEASE_SMOKE_MCP_INCOMPLETE",
+  );
+});
+
+test("release smoke rejects an MCP failure even when the trace also contains every success connection", () => {
+  const completeSuccessConnections = [
+    "planner",
+    "generator",
+    "healer",
+    "planner",
+    "generator",
+    "healer",
+  ].map((phase) => ({
+    schemaVersion: "intranet-release-smoke-trace.v1",
+    event: "mcp-connected",
+    phase,
+  }));
+  assert.doesNotThrow(() => assertReleaseSmokeTraceHasNoMcpFailures(completeSuccessConnections));
+  assert.throws(
+    () => assertReleaseSmokeTraceHasNoMcpFailures([
+      ...completeSuccessConnections,
+      {
+        schemaVersion: "intranet-release-smoke-trace.v1",
+        event: "mcp-failed",
+        phase: "planner",
+        failureDigest: "1".repeat(64),
+      },
+    ]),
     (error) => error?.code === "RELEASE_SMOKE_MCP_INCOMPLETE",
   );
 });
@@ -978,7 +1007,7 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     "generation-fixture123",
   );
   const stateRoot = path.join(temporaryRoot, "state");
-  const outputRoot = path.join(stage, ".playwright-mcp-output");
+  const outputRoot = path.join(stage, ".playwright-mcp");
   const stageRuntimeTemp = path.join(stage, ".aiautotest-runtime", "temp");
   const installedReleaseRoot = path.join(temporaryRoot, "installed-release");
   const installedNodePath = path.join(installedReleaseRoot, "runtime", "node", "node.exe");
@@ -1239,14 +1268,17 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   );
   const generatedArtifact = trace.filter(({ event }) => event === "mcp-artifact");
   const generatedSpecPath = path.join(stage, "tests", "generated", "AUT-000001.spec.ts");
+  const generatedSpecSource = await readFile(generatedSpecPath, "utf8");
+  assert.match(generatedSpecSource, /\.fill\(rec\.data\.value\)/u);
+  assert.doesNotMatch(generatedSpecSource, /\.fill\(String\(/u);
   assert.deepEqual(generatedArtifact, [{
     schemaVersion: "intranet-release-smoke-trace.v1",
     event: "mcp-artifact",
     phase: "generator",
     artifact: "generated-spec",
     path: "tests/generated/AUT-000001.spec.ts",
-    bytes: Buffer.byteLength(await readFile(generatedSpecPath)),
-    sha256: createHash("sha256").update(await readFile(generatedSpecPath)).digest("hex"),
+    bytes: Buffer.byteLength(generatedSpecSource),
+    sha256: createHash("sha256").update(generatedSpecSource).digest("hex"),
   }]);
   assert.deepEqual(trace.filter(({ event }) => event === "mcp-test-run").map((event) => ({
     location: event.location,
@@ -1461,7 +1493,7 @@ async function createStagedMcpBindingFixture(t) {
     "bin",
     "playwright-mcp-launcher.mjs",
   );
-  const outputRoot = path.join(stage, ".playwright-mcp-output");
+  const outputRoot = path.join(stage, ".playwright-mcp");
   const configPath = path.join(stage, "opencode.json");
   const ownerPath = path.join(stage, ".aiautotest-stage-owner.json");
   const manifestPath = path.join(installedReleaseRoot, "release", "payload-manifest.json");

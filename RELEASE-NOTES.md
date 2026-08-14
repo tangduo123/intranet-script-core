@@ -1,3 +1,103 @@
+# intranet-script-core 0.1.0-rc.31
+
+`0.1.0-rc.31` is the fix-forward successor to the immutable unpublished failed
+rc.30 candidate. Rc.30 passed its formal repository gate and produced two
+byte-identical clean builds, but its first actual artifact smoke was a
+release-blocking failure. Later diagnostic runs against that unchanged rc.30
+artifact established that the product was correct and that two canary oracles
+were wrong; those later diagnostics do not change rc.30's failed disposition
+and do not authorize its promotion or publication.
+
+What changed in rc.31:
+
+- The artifact canary now observes Playwright MCP output in the product's real
+  request-private `stage/.playwright-mcp` directory instead of expecting the
+  nonexistent `stage/.playwright-mcp-output` directory. The same observation
+  remains fail closed: discovery of the exact `mcp-failed` trace event makes
+  the canary fail closed rather than accepting other happy-path evidence.
+- The canary's generated-script fixture no longer asks the product to emit the
+  statically invalid `fill(String(rec.data.value))` expression. It supplies a
+  compliant data-driven value so the artifact smoke tests product execution,
+  rather than deliberately triggering the product's hardcoded-data blocker.
+- The production repository guard advances separately by fix-forward identity
+  to rc.31. The GitHub publication verifier likewise admits only rc.31, binds
+  its sole parent to the exact failed rc.30 commit, and rejects any rc.30 tag or
+  GitHub Release by reusing the existing tag and Release inventories. The rc.28
+  and rc.29 publication tombstones remain enforced and the anonymous API budget
+  remains at most 60 requests.
+- These changes correct release-smoke and publication-governance evidence.
+  They do not change the rc.30 artifact or the product's fail-closed generation
+  behavior.
+
+## rc.30 immutable unpublished failed candidate
+
+Rc.30 has final audit status `LOCAL_FAILED_POST_BUILD_RELEASE_SMOKE`. Its
+immutable source identity is commit
+`69b16d9bb80c3291c48199d9d5c4359f6f4ee37d`, tree
+`f9b2b51b510738f3493d1754e78273316d1707e9`, and sole parent
+`705bd35e44fdb9a0a7d00c62249472fc91fe2535` (the frozen failed rc.29 commit).
+The candidate-mirror annotated tag object
+`6ff387d546b8131ae93be6ca79a5946b650b6068` and the 26 commits in that
+candidate history are immutable audit evidence.
+The candidate-mirror object is not an authoritative tag ref and must not be
+recreated, moved, or promoted.
+
+The committed rc.30 formal `npm run gate` returned PASS after 4,529.6 seconds.
+Its complete formal-gate log has SHA-256
+`3219da45fb89a5fde843d3281c70646f61239cffa0b21fbda5a91570dfc84daa`.
+Candidate preparation then bound source closure
+`bd6f044036c046dfe8116d3e2a141d797aa840e4c064dc08f24ef8b6f7bbe108`,
+runtime closure
+`7d519af9bb08fe0af97214046f08b005526919d538e141e64d8009f33f5ce7fb`,
+and the 51-input release plan
+`c08cf11020498a41bd19b4e2219a4e83d3f6e6cb92832e48be9eabed15a25314`.
+Both clean builds produced release digest
+`4bb4771ebc7c077d360eb13e5a175e84c000419c34e8499be9122dbdf58da066`.
+Their three byte-identical custom assets were:
+
+- ZIP: 397,072,262 bytes, SHA-256
+  `ae378a5bb0acd5edf6257233e36f7817a2b8ff25f2518689836b76ed57476200`.
+- Build receipt: SHA-256
+  `f391f9026f88d79c5379ecfa9668be3bcaccc178d758df0d35b3f7624ad15369`.
+- Checksum sidecar: SHA-256
+  `fb6476b54f1b60e4118afbcc5e5578cae786c7e0115b5ba46fd4a3ed3ab4539c`.
+
+The first actual artifact smoke was the release-blocking result. Generation
+returned HTTP `502` with `GENERATION_PROCESS_EXIT_NONZERO` at the Planner and
+failure digest
+`fc2e93558cb773f9de1f1020e0956b43b90c5dbecbc5a3893571405c37b3cf03`.
+The product used its correct request-private `stage/.playwright-mcp` directory,
+while the canary expected `stage/.playwright-mcp-output`; that false oracle
+caused the candidate to stop.
+
+After the directory oracle was corrected, a diagnostic run reached all three
+MCP connections and happy-path generation, then returned HTTP `409` with
+`GENERATION_SPEC_STATIC_VALIDATION_FAILED` and blocker
+`HARDCODED_DATA_VALUE`. This was the product correctly rejecting the canary
+fixture's `fill(String(rec.data.value))`, not an artifact failure. The second
+canary oracle fix replaced that invalid fixture while preserving the rule that
+the exact `mcp-failed` trace event must fail closed.
+
+Only after both oracle fixes did the final unchanged rc.30 artifact diagnostic
+PASS result arrive, with receipt digest
+`a536956abbd2ff97678e98397990d66784a713c977d0d55d945ed15d158981d0`.
+That later diagnostic is explanatory evidence only: it does not erase the first
+release-blocking smoke result, reopen rc.30, or authorize publication. Rc.30
+remains unpublished, untagged, and unpromoted. There is no authoritative local
+or remote rc.30 tag, no push of rc.30, and no GitHub Release. Rc.31 is the
+single direct child of the failed rc.30 commit and preserves the complete rc.30
+record byte-for-byte below.
+
+If rc.31 is later published, its three custom asset names will be:
+
+- `intranet-script-core-0.1.0-rc.31.zip`
+- `intranet-script-core-0.1.0-rc.31.zip.sha256`
+- `intranet-script-core-0.1.0-rc.31.build-receipt.json`
+
+No rc.31 publication claim is made here. Publication requires the repository's
+full candidate, clean-tag build, artifact canary, lifecycle, verification, and
+explicit GitHub release process to complete successfully.
+
 # intranet-script-core 0.1.0-rc.30
 
 `0.1.0-rc.30` is the fix-forward successor to the immutable unpublished failed
