@@ -72,9 +72,12 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.33";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.34";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-15T05:51:46Z";
+const EXPECTED_SBOM_CREATED = "2026-08-15T10:01:18Z";
+const FROZEN_RC33_NOTES_BYTES = 84661;
+const FROZEN_RC33_NOTES_SHA256 =
+  "7edc4f5b4464a058e7fbb13d0d88129e529f13e0e150abdbc5fe141a18fbaf0f";
 const FROZEN_RC32_NOTES_BYTES = 80206;
 const FROZEN_RC32_NOTES_SHA256 =
   "277555e49b769dde78d785ec77652a50a7eb298f1e022f858a0ddd4fd44ccd05";
@@ -95,7 +98,7 @@ test("the rc.28 notes block preserves the immutable published rc.27 suffix and d
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.33",
+    "# intranet-script-core 0.1.0-rc.34",
   );
 
   const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
@@ -334,6 +337,56 @@ test("the rc.33 release notes preserve the published rc.32 suffix and document t
     rc33Notes,
     /source block itself does not authorize publication.*actual publication state.*exact annotated tag.*GitHub Release.*three custom assets.*publication verifier/iu,
   );
+});
+
+test("the rc.34 release notes freeze the failed rc.33 candidate and preserve its exact suffix", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc33Heading = Buffer.from("# intranet-script-core 0.1.0-rc.33", "utf8");
+  const rc33Offset = releaseNotes.indexOf(rc33Heading);
+  assert.notEqual(rc33Offset, -1);
+
+  const frozenRc33Suffix = releaseNotes.subarray(rc33Offset);
+  assert.equal(frozenRc33Suffix.byteLength, FROZEN_RC33_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc33Suffix).digest("hex"),
+    FROZEN_RC33_NOTES_SHA256,
+  );
+
+  const rc34Notes = releaseNotes.subarray(0, rc33Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(
+    rc34Notes,
+    /Rc\.33 tombstone status: `LOCAL_FAILED_CLEAN_TAGGED_NPM_GATE`\./u,
+  );
+  assert.match(
+    rc34Notes,
+    /commit `773b6c730a6a98f2eef5e9b41ad2947c6c9f17b6`.*tree `e5763992f85a7399f82505fa3afaabdf88ce4ae2`.*sole parent `205a085568c511e3d127b84a3e9ed110d4bc925e`.*29-commit history.*isolated candidate annotated tag object `728362710b3b580e3ec80b6a67b1825cd3ce78bc`/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /actual-repository.*hard-coded `pre-candidate`.*actual lifecycle stage was `candidate-sealed`/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /completed clean tagged full gate.*`tests=1349`.*`pass=1348`.*`fail=1`.*`cancelled=0`.*`skipped=0`.*`todo=0`.*`duration_ms=5139941\.1713`.*process exit `1`/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /tests-node\/intranet-publication-repository-guard\.test\.mjs:2005.*`the current production repository is the frozen rc\.32 pre-candidate for rc\.33`.*actual `candidate-sealed`.*expected `pre-candidate`/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /retained gate log is 237,624 bytes; its SHA-256 is\s*`989e18e38600e4f3e5c78449ede5358851204042bfdd8b68d4a5b700beec2c9f`/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /no authoritative rc\.33 tag.*no push.*no GitHub Release/isu,
+  );
+  assert.match(
+    rc34Notes,
+    /rc\.34 is the single direct child of the failed rc\.33 commit.*unique 30th commit/isu,
+  );
+  assert.match(rc34Notes, /58.*59.*60 GitHub Core API requests/isu);
+  assert.match(rc34Notes, /No rc\.34 publication claim is made here/iu);
 });
 
 test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
@@ -631,8 +684,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.33 candidate declares one product identity and preserves frozen rc.32 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.33";
+test("the rc.34 candidate declares one product identity and preserves frozen rc.33 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.34";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -676,7 +729,7 @@ test("the rc.33 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.33",
+    "# intranet-script-core 0.1.0-rc.34",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -849,7 +902,7 @@ test("the rc.33 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.33 product identity", async () => {
+test("the source and distributable metadata declare one rc.34 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -895,7 +948,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.33");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.34");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);

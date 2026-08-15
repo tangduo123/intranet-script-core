@@ -1,3 +1,77 @@
+# intranet-script-core 0.1.0-rc.34
+
+`0.1.0-rc.34` is the fix-forward successor to the immutable failed rc.33
+candidate. Rc.33 reached an isolated clean tagged gate, but that gate exposed a
+lifecycle-sensitive repository-policy test-oracle mismatch before any authoritative
+publication operation was authorized.
+
+Rc.33 tombstone status: `LOCAL_FAILED_CLEAN_TAGGED_NPM_GATE`.
+
+What changed in rc.34:
+
+- The actual-repository regression test now derives its expected lifecycle
+  stage from the frozen predecessor, current commit, and exact current tag. It
+  accepts only `pre-candidate`, `candidate-draft`, or `candidate-sealed` as
+  dictated by those public repository facts, instead of hard-coding the stage
+  that existed before the candidate commit was created.
+- Repository governance freezes rc.33 as a failed tombstone, requires rc.34 to
+  be its single direct child and the unique 30th commit, and forbids every
+  authoritative rc.33 tag ref. Candidate-draft and candidate-sealed rc.34
+  states remain separately checked, including exact annotated-tag identity.
+- The publication verifier binds rc.34 to the frozen rc.33 parent and rejects
+  any authoritative rc.33 tag or GitHub Release by reusing the already fetched
+  tag and Release inventories. The anonymous happy path remains 58 GitHub Core
+  API requests; one bounded verified resume remains 59, both within the strict
+  maximum of 60 GitHub Core API requests.
+- Versioned source and distributable metadata advance together to rc.34. The
+  complete rc.33 release-notes suffix remains byte-for-byte frozen.
+
+## rc.33 immutable failed tombstone
+
+Rc.33 is frozen at commit
+`773b6c730a6a98f2eef5e9b41ad2947c6c9f17b6`, tree
+`e5763992f85a7399f82505fa3afaabdf88ce4ae2`, and sole parent
+`205a085568c511e3d127b84a3e9ed110d4bc925e` in the 29-commit history. Its
+isolated candidate annotated tag object
+`728362710b3b580e3ec80b6a67b1825cd3ce78bc` is not an
+authoritative repository tag ref.
+
+The clean tagged `npm run gate` failed because the actual-repository test
+hard-coded `pre-candidate` while the actual lifecycle stage was
+`candidate-sealed`. The guard itself correctly reported the sealed candidate;
+the failing assertion described the earlier checkout state rather than the
+repository state in which the gate ran.
+
+The completed clean tagged full gate reported `tests=1349`, `pass=1348`,
+`fail=1`, `cancelled=0`, `skipped=0`, `todo=0`, and
+`duration_ms=5139941.1713`; process exit `1`. Its sole failure was
+`tests-node/intranet-publication-repository-guard.test.mjs:2005`,
+`the current production repository is the frozen rc.32 pre-candidate for
+rc.33`: actual `candidate-sealed`, expected `pre-candidate`.
+
+The retained gate log is 237,624 bytes; its SHA-256 is
+`989e18e38600e4f3e5c78449ede5358851204042bfdd8b68d4a5b700beec2c9f`.
+
+Rc.33 therefore remains failed and non-publishable. There is no authoritative
+rc.33 tag, no push of an rc.33 identity, and no GitHub Release for rc.33. Its
+commit, tree, parent, isolated tag-object evidence, and complete 84,661-byte
+release-notes body with SHA-256
+`7edc4f5b4464a058e7fbb13d0d88129e529f13e0e150abdbc5fe141a18fbaf0f`
+are audit facts, not permission to recreate or publish rc.33.
+
+Rc.34 is the single direct child of the failed rc.33 commit and must remain the
+unique 30th commit. If a clean exact-tag build, required canaries, lifecycle
+gates, publication verification, exact branch-and-tag push, or explicit GitHub
+Release step has not completed, rc.34 must not be published.
+
+Expected rc.34 release asset names are:
+
+- `intranet-script-core-0.1.0-rc.34.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.34.zip`
+- `intranet-script-core-0.1.0-rc.34.zip.sha256`
+
+No rc.34 publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.33
 
 `0.1.0-rc.33` is the fix-forward successor to the immutable published rc.32
