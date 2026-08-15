@@ -12,6 +12,7 @@ import {
   digestGenerationCombination,
   readOfficialPlaywrightRoleDefinitions,
   resolveDoctorCapabilityBindingDigest,
+  validateGenerationTranscriptReceipt,
 } from "../scripts/lib/intranet-opencode-generation.mjs";
 import {
   computeOfficialRoleHarnessBindingDigest,
@@ -550,6 +551,137 @@ test("a v2 transcript receipt is sanitized, persisted, digest-bound, and revalid
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   assert.deepEqual(validationReceipts, [output.transcriptReceipt]);
   assert.equal(approved.body.reviewDecision.validation.outputDigest, canonicalDigest(output));
+});
+
+test("strict transcript validation accepts exact legacy v2 and rejects v3 count or provisional tampering", () => {
+  const output = fixtureRoleOutputV2Base();
+  const legacy = fixtureTranscriptReceipt({ output });
+  assert.deepEqual(
+    validateGenerationTranscriptReceipt(legacy, {
+      expectedEnabledRecordCount: 1,
+      output: { ...output, transcriptReceipt: legacy },
+    }),
+    legacy,
+  );
+
+  const current = fixtureTranscriptReceipt({
+    output,
+    roleCounts: { generator: { observed: 2, provisional: 2 } },
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  assert.deepEqual(
+    validateGenerationTranscriptReceipt(current, {
+      expectedEnabledRecordCount: 1,
+      output: { ...output, transcriptReceipt: current },
+    }),
+    current,
+  );
+
+  const assertTamperRejected = (mutate) => {
+    const receipt = structuredClone(current);
+    mutate(receipt);
+    const { digest: _oldDigest, ...payload } = receipt;
+    receipt.digest = canonicalDigest(payload);
+    assert.throws(
+      () => validateGenerationTranscriptReceipt(receipt, {
+        expectedEnabledRecordCount: 1,
+        output: { ...output, transcriptReceipt: receipt },
+      }),
+      (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    );
+  };
+  assertTamperRejected((receipt) => {
+    receipt.roles[1].observedErrorToolPartCount = -1;
+  });
+  assertTamperRejected((receipt) => {
+    receipt.roles[1].observedErrorToolPartCount = Number.MAX_SAFE_INTEGER + 1;
+  });
+  assertTamperRejected((receipt) => {
+    receipt.roles[1].provisionalErrorToolPartCount = 3;
+  });
+  assertTamperRejected((receipt) => {
+    receipt.roles[0].observedErrorToolPartCount = 1;
+    receipt.roles[0].provisionalErrorToolPartCount = 1;
+  });
+  assertTamperRejected((receipt) => {
+    receipt.generationEvidence.healer.officialValidation.status = "non-executing";
+  });
+  assertTamperRejected((receipt) => {
+    receipt.generationEvidence.healer.officialValidation.disposition = "non-executing";
+  });
+
+  const changedCheckpoint = output.spec.content.replace(
+    "frozen neutral behavior",
+    "prior checkpoint neutral behavior",
+  );
+  const crossBindingTamper = fixtureTranscriptReceipt({
+    checkpointSpecContent: changedCheckpoint,
+    output,
+    roleCounts: { generator: { observed: 1, provisional: 1 } },
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  assert.throws(
+    () => validateGenerationTranscriptReceipt(crossBindingTamper, {
+      expectedEnabledRecordCount: 1,
+      output: { ...output, transcriptReceipt: crossBindingTamper },
+    }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+});
+
+test("successful HTTP generation exposes only safe v3 ToolPart error counts", async (t) => {
+  const combination = fixtureCombination();
+  const baseOutput = fixtureRoleOutputV2Base();
+  const transcriptReceipt = fixtureTranscriptReceipt({
+    output: baseOutput,
+    roleCounts: {
+      planner: { observed: 1, provisional: 0 },
+      generator: { observed: 2, provisional: 2 },
+      healer: { observed: 1, provisional: 0 },
+    },
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  const output = fixtureRoleOutputV2({ transcriptReceipt });
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: { async run() { return structuredClone(output); } },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url, undefined, "v3-safe-counts");
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-v3-safe-counts-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+
+  assert.equal(generated.status, 201, JSON.stringify(generated.body));
+  const roles = generated.body.scriptVersion.provenance.transcriptReceipt.roles;
+  assert.deepEqual(roles, transcriptReceipt.roles);
+  for (const role of roles) {
+    assert.deepEqual(Object.keys(role).sort(), [
+      "observedErrorToolPartCount",
+      "provisionalErrorToolPartCount",
+      "role",
+      "status",
+    ]);
+    for (const forbidden of ["tool", "toolName", "input", "output", "error", "errorText"]) {
+      assert.equal(Object.hasOwn(role, forbidden), false);
+    }
+  }
+  assert.equal(
+    /playwright-test_browser|TOP-SECRET|"(?:tool|input|output|error|errorText)":/u.test(JSON.stringify(roles)),
+    false,
+  );
 });
 
 test("v2 approval replays the exact persisted generation request identity for semantic receipt validation", async (t) => {
@@ -5354,6 +5486,21 @@ test("target-bootstrap role-tool diagnostics retain only reviewed metadata acros
         error.code = "GENERATION_TARGET_BOOTSTRAP_FAILED";
         error.details = {
           attemptCount: 3,
+          attempts: [
+            {
+              attempt: 1,
+              errorClass: "target-bootstrap",
+              role: "planner",
+              secret: "TOP-SECRET-FIRST-ATTEMPT",
+              toolClass: "setup",
+            },
+            {
+              attempt: 2,
+              errorClass: "target-bootstrap",
+              role: "planner",
+              toolClass: "setup",
+            },
+          ],
           downstreamRolesStarted: 0,
           errorClass: "target-bootstrap",
           eventIndex: 0,
@@ -5394,6 +5541,20 @@ test("target-bootstrap role-tool diagnostics retain only reviewed metadata acros
 
   const expectedDetails = {
     attemptCount: 3,
+    attempts: [
+      {
+        attempt: 1,
+        errorClass: "target-bootstrap",
+        role: "planner",
+        toolClass: "setup",
+      },
+      {
+        attempt: 2,
+        errorClass: "target-bootstrap",
+        role: "planner",
+        toolClass: "setup",
+      },
+    ],
     downstreamRolesStarted: 0,
     errorClass: "target-bootstrap",
     eventIndex: 0,
@@ -5826,6 +5987,8 @@ function fixtureTranscriptReceipt({
   debugCount = checkpointSpecContent === output.spec.content ? 0 : 1,
   editCount = checkpointSpecContent === output.spec.content ? 0 : 1,
   enabledRecordCount = 1,
+  roleCounts = {},
+  schemaVersion = "intranet-opencode-transcript-receipt.v2",
 } = {}) {
   const planDigest = rawDigest(output.plan.content);
   const changedSpec = checkpointSpecContent !== output.spec.content;
@@ -5880,7 +6043,7 @@ function fixtureTranscriptReceipt({
     }),
   };
   const payload = {
-    schemaVersion: "intranet-opencode-transcript-receipt.v2",
+    schemaVersion,
     status: "passed",
     protocols: {
       events: "opencode-event-json-v1",
@@ -5898,11 +6061,14 @@ function fixtureTranscriptReceipt({
       promptSetDigest: "7".repeat(64),
       roleContractDigest: "8".repeat(64),
     },
-    roles: [
-      { role: "playwright-test-planner", status: "passed" },
-      { role: "playwright-test-generator", status: "passed" },
-      { role: "playwright-test-healer", status: "passed" },
-    ],
+    roles: ["planner", "generator", "healer"].map((role) => ({
+      role: `playwright-test-${role}`,
+      status: "passed",
+      ...(schemaVersion === "intranet-opencode-transcript-receipt.v3" ? {
+        observedErrorToolPartCount: roleCounts[role]?.observed ?? 0,
+        provisionalErrorToolPartCount: roleCounts[role]?.provisional ?? 0,
+      } : {}),
+    })),
     generationEvidence: {
       schemaVersion: "intranet-opencode-generation-evidence.v3",
       planner: {

@@ -1,3 +1,83 @@
+# intranet-script-core 0.1.0-rc.33
+
+`0.1.0-rc.33` is the fix-forward successor to the immutable published rc.32
+release. It addresses `AUD-000036`, whose A/B evidence established that
+OpenCode can drive Playwright directly while the product's integration policy
+could select a semantically wrong assertion tool and terminate before Healer
+and final script validation.
+
+What changed in rc.33:
+
+- Generator policy now treats a negative assertion as a standard Playwright
+  negative expectation backed by a non-throwing observation. It explicitly
+  rejects using a positive `browser_verify_*` operation to prove that text or
+  an element is absent, hidden, unequal, or zero-count; users do not have to
+  rewrite the original business case to accommodate an assertion-tool limit.
+- A recoverable role failure carries its safe failure classification, including
+  the allowlisted `toolClass` and `errorClass`, into the fresh isolated stage.
+  The recovery policy can therefore prohibit repetition of the failed semantic
+  class without exposing a URL, selector, tool name, tool input/output, prompt,
+  model transcript, authentication material, or test data.
+- Browser assertion failure receives governed adjudication: structural,
+  authorization, identity, and transcript failures remain immediately
+  fail-closed, while eligible assertion evidence with a complete checkpoint can
+  proceed through Healer and final Playwright spec verification. A missing or
+  failing final spec remains fail-closed and cannot produce a false-green
+  script.
+- The v3 transcript receipt persists, for every role, the same generate
+  request's error-tool-part count across all fresh stages as
+  `observedErrorToolPartCount`, together with the final governed subset as
+  `provisionalErrorToolPartCount`. The receipt exposes counts only; legacy v2
+  receipts remain accepted unchanged and without reinterpretation.
+- Deterministic regression coverage retains the isolated-recovery and
+  redaction contracts. Release acceptance additionally requires the original
+  test case unchanged, with no user-supplied tool workaround, to pass five
+  consecutive real runs through Planner, Generator, Healer, and the final
+  Playwright spec verification, with both error-tool-part counts equal to zero
+  in every run. Those real runs are external release evidence, not something
+  the model-off test suite can simulate.
+
+## rc.32 immutable published baseline
+
+Rc.32 remains immutable at commit
+`205a085568c511e3d127b84a3e9ed110d4bc925e`, tree
+`0fd0a0fe8c7650d6a761472d429e8cd0b46a4b51`, and sole parent
+`dffc954474db4ec050760b83a2a990a93d5149a9`. Its annotated tag object is
+`f2775946490380c5252cbd362d5350f56b2c70cb`.
+
+GitHub Release `370808275` targets `main`, is a non-draft prerelease, was
+created at `2026-08-14T19:57:46Z`, and was published at
+`2026-08-14T20:30:21Z`. Its LF-normalized published body is 79,518 characters
+and 80,206 UTF-8 bytes with SHA-256
+`277555e49b769dde78d785ec77652a50a7eb298f1e022f858a0ddd4fd44ccd05`;
+the historical ASCII-canonical fingerprint is 79,518 bytes with SHA-256
+`9fa6995ddd6c20ebcbb9900ffb6f4f9e808313cedffe18405949d27c4d645677`.
+The installable release digest is
+`95ec81d413c14c5acb6b16c1d92df53ec35c24560af71d160e5f498f7586bd66`,
+the archive SHA-256 is
+`a0ca256a05006d6221bf71d6db095ef575683204716177b094d440c2008a96ba`,
+and the purity digest is
+`b5c27c12772b3161ce90e97b9dd3669757fddc9f392d7d263c63d4ee5064b7fa`.
+The three immutable custom assets are:
+
+- Build receipt asset `514885245`: 1,151 bytes, SHA-256
+  `8f8bdccf882d7b0c9381788dda654c3eaf578d45cff02b26f21ba0c9b201f988`;
+  created and updated at `2026-08-14T20:29:10Z`.
+- ZIP asset `514885244`: 397,083,091 bytes, SHA-256
+  `a0ca256a05006d6221bf71d6db095ef575683204716177b094d440c2008a96ba`;
+  created at `2026-08-14T20:29:10Z` and updated at
+  `2026-08-14T20:30:19Z`.
+- Checksum sidecar asset `514885250`: 103 bytes, SHA-256
+  `75c47b78febcf99d9740d6cba1f9ad332a0b4ee1ebb8fae713dccd9bb5537660`;
+  created and updated at `2026-08-14T20:29:10Z`.
+
+This source block itself does not authorize publication. Actual publication
+state is established only by the exact annotated tag, GitHub Release, three
+custom assets, and publication verifier evidence. If the unchanged original
+case's five-run acceptance or any repository candidate, clean-tag build,
+artifact canary, lifecycle, verification, exact-push, or explicit GitHub
+release gate is not satisfied, the candidate must not be published.
+
 # intranet-script-core 0.1.0-rc.32
 
 `0.1.0-rc.32` is the fix-forward successor to the immutable published rc.31

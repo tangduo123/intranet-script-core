@@ -129,9 +129,14 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 验证是脚本放行依据；MCP 阶段可能存在的 `test-results/.last-run.json` 不是产品最终权威
 结果，也不要求它必须存在。
 
-每个角色完成后，产品立即导出并审计它的 child transcript；审计通过后才启动下游角色。
-合法 ToolPart `error` 会使当前隔离 stage 在确认清理后被丢弃，并使用全新隔离 stage 为每个
+每个角色完成后，产品立即导出并审计它的 child transcript；审计结论决定是否启动下游角色。
+唯一可继续的 ToolPart `error` 是 Generator 的
+`browser-assertion` / `assertion-not-satisfied` 已发生在完整 checkpoint 之前，且完整生命周期、
+零 debug/edit/change 的 Healer 与最终独立 Playwright JSON 验证共同证明原 checkpoint 通过。
+其他合法 ToolPart `error` 会使当前隔离 stage 在确认清理后被丢弃，并使用全新隔离 stage 为每个
 失败角色最多恢复一次。恢复不会复用 session、plan 或 spec，并与首次尝试共享原始请求截止时间。
+新生成结果的 v3 transcript receipt 只按角色保存跨全部隔离 stage 的 observed/provisional error
+计数；旧 v2 receipt 缺少计数表示“未记录”，不能当作零。
 
 doctor 状态只需在点击生成、流程开始时保持新鲜。流程开始后，即使生成时间较长，也不会仅
 因为 doctor 回执自然到期而中断。

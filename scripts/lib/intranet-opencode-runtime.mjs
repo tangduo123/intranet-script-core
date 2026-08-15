@@ -127,6 +127,8 @@ const ROLE_EXPORT_SETTLE_ATTEMPTS = 5;
 const ROLE_EXPORT_SETTLE_DELAY_MS = 250;
 const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
 const ROLE_TOOL_FAILURE_RECOVERY = new WeakMap();
+const ROLE_TOOL_FAILURE_ATTEMPT_LIMIT = 6;
+const GENERATION_ROLE_PHASES = Object.freeze(["planner", "generator", "healer"]);
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
@@ -573,16 +575,29 @@ export async function createInstalledOpenCodeRuntime({
           spec: `tests/generated/${taskId}.spec.ts`,
         };
         const recoveryContext = recoveryState
-          ? { role: recoveryState.activeRole }
+          ? {
+              role: recoveryState.activeRole,
+              toolClass: recoveryState.toolClass,
+              errorClass: recoveryState.errorClass,
+            }
           : null;
         const generationDeadline = recoveryState?.generationDeadline ?? (Date.now() + 900_000);
         const roleExecutionCounts = Object.fromEntries(
-          ["planner", "generator", "healer"].map((role) => [
+          GENERATION_ROLE_PHASES.map((role) => [
             role,
             Number.isSafeInteger(recoveryState?.roleExecutionCounts?.[role])
               ? recoveryState.roleExecutionCounts[role]
               : 0,
           ]),
+        );
+        const priorObservedErrorToolPartCounts = Object.fromEntries(
+          GENERATION_ROLE_PHASES.map((role) => [
+            role,
+            nonNegativeSafeInteger(recoveryState?.observedErrorToolPartCounts?.[role]),
+          ]),
+        );
+        const stageObservedErrorToolPartCounts = Object.fromEntries(
+          GENERATION_ROLE_PHASES.map((role) => [role, 0]),
         );
         const roleTasks = governedRoleTasks({ request, paths, recoveryContext });
         if (roleTasks.some(({ prompt }) => (
@@ -616,9 +631,9 @@ export async function createInstalledOpenCodeRuntime({
         let primaryError = null;
         let retryIsolationConfirmed = false;
         let resultValue = null;
+        const conclusions = [];
         try {
           const roleRefs = [];
-          const conclusions = [];
           let plannerPlanDigest = null;
           for (const roleTask of roleTasks) {
             let result;
@@ -709,7 +724,7 @@ export async function createInstalledOpenCodeRuntime({
               paths,
               phase: roleTask.phase,
             });
-            conclusions.push(verifyExportedRoleSession({
+            const roleConclusion = verifyExportedRoleSession({
               allowedTools: assets.allowedToolsByRole[roleRef.role],
               output: roleOutput,
               parentSessionId: sessions.parent,
@@ -717,7 +732,13 @@ export async function createInstalledOpenCodeRuntime({
               profile,
               roleRef,
               stdout: roleTranscriptStdout,
-            }));
+            });
+            conclusions.push(roleConclusion);
+            addRoleErrorToolPartCount(
+              stageObservedErrorToolPartCounts,
+              exportedRoleCategory(roleConclusion.role),
+              roleConclusion.observedErrorToolPartCount,
+            );
           }
           await verifyStageManifest(stage);
           const materialized = await materializeStagedOutput({
@@ -742,6 +763,29 @@ export async function createInstalledOpenCodeRuntime({
             stageDirectory: stage.directory,
           });
           const healerEvidence = transcript.roleEvidence.healer;
+          const provisionalBrowserAssertionCount = conclusions.reduce((count, conclusion) => (
+            count + (conclusion.provisionalBrowserAssertionCount || 0)
+          ), 0);
+          if (
+            provisionalBrowserAssertionCount > 0
+            && (
+              healerEvidence.changedSpec
+              || healerEvidence.debugCount > 0
+              || healerEvidence.editCount > 0
+            )
+          ) {
+            const error = runtimeError(
+              502,
+              "GENERATION_OPENCODE_PROVISIONAL_ASSERTION_NOT_PROVEN",
+              "A provisional browser assertion was not proven by an unchanged passing script.",
+            );
+            error.details = {
+              errorClass: "assertion-not-satisfied",
+              role: "generator",
+              toolClass: "browser-assertion",
+            };
+            throw error;
+          }
           const executionDisposition = classifyGenerationSpecExecution(output.spec.content, {
             healerCompleted: true,
             healerFixmeProvenance: Boolean(
@@ -784,7 +828,7 @@ export async function createInstalledOpenCodeRuntime({
             roleContractDigest: assets.roleContractDigest,
           };
           const receiptPayload = {
-            schemaVersion: "intranet-opencode-transcript-receipt.v2",
+            schemaVersion: "intranet-opencode-transcript-receipt.v3",
             status: "passed",
             protocols: {
               events: supported.cliContractVersion,
@@ -792,7 +836,20 @@ export async function createInstalledOpenCodeRuntime({
               output: supported.generationOutputProtocolVersion,
               roles: supported.roleContractVersion,
             },
-            roles: transcript.conclusions.map(({ role }) => ({ role, status: "passed" })),
+            roles: transcript.conclusions.map(({ role }) => {
+              const phase = exportedRoleCategory(role);
+              return {
+                role,
+                status: "passed",
+                observedErrorToolPartCount: addSafeIntegers(
+                  priorObservedErrorToolPartCounts[phase],
+                  stageObservedErrorToolPartCounts[phase],
+                ),
+                provisionalErrorToolPartCount: phase === "generator"
+                  ? provisionalBrowserAssertionCount
+                  : 0,
+              };
+            }),
             bindings,
             generationEvidence,
             transcriptDigest: digest({
@@ -810,6 +867,11 @@ export async function createInstalledOpenCodeRuntime({
             transcriptReceipt: { ...receiptPayload, digest: digest(receiptPayload) },
           };
         } catch (error) {
+          addRoleErrorToolPartCount(
+            stageObservedErrorToolPartCounts,
+            error?.details?.role,
+            error?.details?.errorToolPartCount,
+          );
           primaryError = error;
         } finally {
           const cleanupError = await cleanupRun({
@@ -835,7 +897,30 @@ export async function createInstalledOpenCodeRuntime({
           const attemptedRoles = Array.isArray(recoveryState?.attemptedRoles)
             ? recoveryState.attemptedRoles
             : [];
+          const priorFailureAttempts = Array.isArray(recoveryState?.attempts)
+            ? recoveryState.attempts
+            : [];
           const roleRecoveryAttempted = attemptedRoles.includes(failedRole);
+          const currentFailureAttempt = isRecoverableRoleToolFailure(primaryError)
+            ? {
+                attempt: roleExecutionCounts[failedRole] || (roleRecoveryAttempted ? 2 : 1),
+                errorClass: primaryError.details?.errorClass,
+                role: failedRole,
+                toolClass: primaryError.details?.toolClass,
+              }
+            : null;
+          const failureAttempts = currentFailureAttempt
+            ? [...priorFailureAttempts, currentFailureAttempt].slice(-ROLE_TOOL_FAILURE_ATTEMPT_LIMIT)
+            : priorFailureAttempts;
+          const observedErrorToolPartCounts = Object.fromEntries(
+            GENERATION_ROLE_PHASES.map((role) => [
+              role,
+              addSafeIntegers(
+                priorObservedErrorToolPartCounts[role],
+                stageObservedErrorToolPartCounts[role],
+              ),
+            ]),
+          );
           if (
             isRecoverableRoleToolFailure(primaryError)
             && retryIsolationConfirmed
@@ -846,8 +931,12 @@ export async function createInstalledOpenCodeRuntime({
             ROLE_TOOL_FAILURE_RECOVERY.set(request, {
               activeRole: failedRole,
               attemptedRoles: [...attemptedRoles, failedRole],
+              attempts: failureAttempts,
+              errorClass: primaryError.details?.errorClass,
               generationDeadline,
+              observedErrorToolPartCounts,
               roleExecutionCounts: { ...roleExecutionCounts },
+              toolClass: primaryError.details?.toolClass,
             });
             try {
               return await generationHarness.run(request, generationRecoveryToken);
@@ -858,6 +947,7 @@ export async function createInstalledOpenCodeRuntime({
           if (isRecoverableRoleToolFailure(primaryError)) {
             primaryError.details = {
               ...primaryError.details,
+              attempts: failureAttempts,
               downstreamRolesStarted: 0,
               recoveryAttempted: roleRecoveryAttempted,
               roleAttempt: roleExecutionCounts[failedRole] || (roleRecoveryAttempted ? 2 : 1),
@@ -5164,6 +5254,22 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
     task: request.frozenInput.task,
     dataset: request.frozenInput.dataset,
   });
+  const recoveryClassification = recoveryContext
+    ? canonicalJson({
+        errorClass: recoveryContext.errorClass,
+        role: recoveryContext.role,
+        toolClass: recoveryContext.toolClass,
+      })
+    : null;
+  const generatorAssertionPolicy = [
+    "Separate live MCP observation from the assertion written into the generated spec. Never intentionally call a tool that is expected to return an error.",
+    "For negative expectations, never use a positive visibility verifier to prove that an element or text is absent or hidden.",
+    "When, and only when, one specific text must disappear or become hidden, use browser_wait_for with textGone set to that exact text. Do not use textGone to prove every matching element is absent or a collection count is zero.",
+    "For general element absence or hidden state, use browser_snapshot only for locator and current-state observation, then write toBeHidden() for hidden-or-detached semantics or toHaveCount(0) for zero matching elements in the generated spec.",
+    "For not-equal text, value, or state, use browser_snapshot for observation and write the corresponding Playwright matcher such as not.toHaveText() or not.toHaveValue() in the generated spec, keeping expected data record-derived.",
+    "Do not use browser_evaluate as a generation strategy because the Generator journal can turn it into forbidden page.evaluate code.",
+    "The product-owned final Playwright run is the pass/fail authority when no non-throwing live verifier exists; an expected MCP ToolPart error is never assertion evidence.",
+  ];
   return [
     {
       phase: "planner",
@@ -5178,6 +5284,7 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
         `Save only to \"${paths.plan}\" with planner_save_plan.`,
         ...(recoveryContext?.role === "planner" ? [
           "This is the single fresh recovery attempt. Do not repeat an operation that is intended to return an error; use non-failing observation before saving the plan.",
+          `RECOVERY_FAILURE_CLASSIFICATION_JSON:${recoveryClassification}`,
         ] : []),
         `GOVERNED_INPUT_JSON:${governedInput}`,
       ].join(" "),
@@ -5193,9 +5300,14 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
         `Write only \"${paths.spec}\".`,
         `Import loadTestRecords from \"../../src/data/testData\", call loadTestRecords(\"${datasetId}\"), and iterate the returned frozen records for exactly one scenario.`,
         "Do not hardcode dataset records, credentials, target URLs, or environment values.",
-        "For negative expectations, never use a positive visibility verifier to prove that an element or text is absent or hidden. Use browser_evaluate with a non-throwing boolean result or browser_snapshot for observation, then emit the standard Playwright negative expect in the generated spec.",
+        ...generatorAssertionPolicy,
         ...(recoveryContext?.role === "generator" ? [
           "This is the single fresh recovery attempt. Avoid any tool call expected to fail and rebuild the spec only from completed observations.",
+          `RECOVERY_FAILURE_CLASSIFICATION_JSON:${recoveryClassification}`,
+          ...(recoveryContext.toolClass === "browser-assertion"
+            && recoveryContext.errorClass === "assertion-not-satisfied" ? [
+              "The prior browser assertion was not satisfied. On this recovery attempt, do not call any browser_verify_* tool. For disappearing text, use browser_wait_for with textGone; otherwise use browser_snapshot or a positive replacement state, and put the business assertion in the generated Playwright spec. Do not use browser_evaluate.",
+            ] : []),
         ] : []),
         `GOVERNED_INPUT_JSON:${governedInput}`,
       ].join(" "),
@@ -5212,6 +5324,7 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
         "If repair is needed, follow the official run-debug-edit-run lifecycle; the final lifecycle event must be test_run.",
         ...(recoveryContext?.role === "healer" ? [
           "This is the single fresh recovery attempt. Re-run from the clean staged spec and keep only a fully completed debug-edit-run lifecycle.",
+          `RECOVERY_FAILURE_CLASSIFICATION_JSON:${recoveryClassification}`,
         ] : []),
       ].join(" "),
     },
@@ -6331,8 +6444,20 @@ function verifyExportedRoleSession({
     current: validatedToolEvents,
     previous: previousToolSnapshot,
   });
-  const failedEvent = validatedToolEvents.find(({ status }) => status === "error");
-  if (failedEvent) {
+  const failedEvents = validatedToolEvents.filter(({ status }) => status === "error");
+  const failedEvent = failedEvents[0];
+  const completedGeneratorWrite = validatedToolEvents.findLast(({ status, tool }) => (
+    status === "completed" && tool === "playwright-test_generator_write_test"
+  ));
+  const recoveredBrowserAssertions = exportedRoleCategory(roleRef.role) === "generator"
+    && completedGeneratorWrite
+    && failedEvents.length > 0
+    && failedEvents.every((event) => (
+      event.toolClass === "browser-assertion"
+      && event.errorClass === "assertion-not-satisfied"
+      && event.eventIndex < completedGeneratorWrite.eventIndex
+    ));
+  if (failedEvent && !recoveredBrowserAssertions) {
     const targetBootstrapFailed = failedEvent.toolClass === "setup";
     const error = runtimeError(
       502,
@@ -6345,6 +6470,7 @@ function verifyExportedRoleSession({
     );
     error.details = {
       errorClass: failedEvent.errorClass,
+      errorToolPartCount: failedEvents.length,
       eventIndex: failedEvent.eventIndex,
       predicate: "TOOL_STATE_ERROR",
       role: exportedRoleCategory(roleRef.role),
@@ -6374,6 +6500,8 @@ function verifyExportedRoleSession({
   const lifecycleEvidence = verifyToolLifecycle({ role: roleRef.role, toolEvents, output, paths });
   return {
     lifecycleEvidence,
+    observedErrorToolPartCount: failedEvents.length,
+    provisionalBrowserAssertionCount: recoveredBrowserAssertions ? failedEvents.length : 0,
     role: roleRef.role,
     sessionDigest: digest({
       role: roleRef.role,
@@ -6428,6 +6556,27 @@ function roleToolSnapshotMismatch() {
 
 function exportedRoleCategory(role) {
   return GENERATION_COMMAND_CONTRACTS.find((contract) => contract.role === role)?.phase;
+}
+
+function nonNegativeSafeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function addSafeIntegers(left, right) {
+  const sum = nonNegativeSafeInteger(left) + nonNegativeSafeInteger(right);
+  if (!Number.isSafeInteger(sum)) {
+    throw runtimeError(
+      502,
+      "GENERATION_OPENCODE_TRANSCRIPT_COUNT_INVALID",
+      "OpenCode transcript evidence exceeded a safe count boundary.",
+    );
+  }
+  return sum;
+}
+
+function addRoleErrorToolPartCount(counts, role, count) {
+  if (!GENERATION_ROLE_PHASES.includes(role) || !Number.isSafeInteger(count) || count <= 0) return;
+  counts[role] = addSafeIntegers(counts[role], count);
 }
 
 function isRecoverableRoleToolFailure(error) {
@@ -7012,7 +7161,10 @@ function validateTranscriptReceipt({
     !hasExactKeys(receipt, [
       "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
     ])
-    || receipt.schemaVersion !== "intranet-opencode-transcript-receipt.v2"
+    || ![
+      "intranet-opencode-transcript-receipt.v2",
+      "intranet-opencode-transcript-receipt.v3",
+    ].includes(receipt.schemaVersion)
     || receipt.status !== "passed"
     || !hasExactKeys(receipt.protocols, ["events", "export", "output", "roles"])
     || receipt.protocols.events !== supported.cliContractVersion
@@ -7025,14 +7177,9 @@ function validateTranscriptReceipt({
     ])
     || !Object.values(receipt.bindings).every((value) => SHA256_PATTERN.test(String(value || "")))
     || canonicalJson(receipt.bindings) !== canonicalJson(expectedBindings)
-    || !Array.isArray(receipt.roles)
-    || receipt.roles.length !== expectedRoles.length
-    || receipt.roles.some((conclusion, index) => (
-      !hasExactKeys(conclusion, ["role", "status"])
-      || conclusion.role !== expectedRoles[index]
-      || conclusion.status !== "passed"
-    ))
+    || !validTranscriptReceiptRoles(receipt, expectedRoles)
     || !validReceiptGenerationEvidence(receipt.generationEvidence, outputWithoutReceipt, request)
+    || !validV3ProvisionalReceiptBinding(receipt)
     || !SHA256_PATTERN.test(String(receipt.transcriptDigest || ""))
     || !SHA256_PATTERN.test(String(receipt.digest || ""))
   ) throw runtimeError(409, "GENERATION_TRANSCRIPT_RECEIPT_INVALID", "The OpenCode transcript receipt is invalid.");
@@ -7041,6 +7188,47 @@ function validateTranscriptReceipt({
     throw runtimeError(409, "GENERATION_TRANSCRIPT_RECEIPT_INVALID", "The OpenCode transcript receipt digest is invalid.");
   }
   return clone(receipt);
+}
+
+function validTranscriptReceiptRoles(receipt, expectedRoles) {
+  if (!Array.isArray(receipt?.roles) || receipt.roles.length !== expectedRoles.length) return false;
+  const legacy = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v2";
+  const current = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v3";
+  if (!legacy && !current) return false;
+  return receipt.roles.every((conclusion, index) => {
+    if (
+      !hasExactKeys(conclusion, legacy
+        ? ["role", "status"]
+        : [
+            "observedErrorToolPartCount", "provisionalErrorToolPartCount", "role", "status",
+          ])
+      || conclusion.role !== expectedRoles[index]
+      || conclusion.status !== "passed"
+    ) return false;
+    if (legacy) return true;
+    return Number.isSafeInteger(conclusion.observedErrorToolPartCount)
+      && conclusion.observedErrorToolPartCount >= 0
+      && Number.isSafeInteger(conclusion.provisionalErrorToolPartCount)
+      && conclusion.provisionalErrorToolPartCount >= 0
+      && conclusion.provisionalErrorToolPartCount <= conclusion.observedErrorToolPartCount
+      && (index === 1 || conclusion.provisionalErrorToolPartCount === 0);
+  });
+}
+
+function validV3ProvisionalReceiptBinding(receipt) {
+  if (receipt?.schemaVersion !== "intranet-opencode-transcript-receipt.v3") return true;
+  const generatorConclusion = receipt.roles?.[1];
+  if (generatorConclusion?.provisionalErrorToolPartCount === 0) return true;
+  const checkpoint = receipt.generationEvidence?.generator?.checkpoint;
+  const healer = receipt.generationEvidence?.healer;
+  const officialValidation = healer?.officialValidation;
+  return checkpoint?.sha256 === healer?.finalSpecDigest
+    && healer?.finalSpecDigest === officialValidation?.specDigest
+    && healer?.changedSpec === false
+    && healer?.debugCount === 0
+    && healer?.editCount === 0
+    && officialValidation?.status === "passed"
+    && officialValidation?.disposition === "executable";
 }
 
 function validReceiptGenerationEvidence(evidence, output, request) {

@@ -461,7 +461,27 @@ test("production factory preserves official Planner Generator Healer evidence th
   const candidate = generated.scriptVersion;
   const transcript = candidate.provenance.transcriptReceipt;
   assert.equal(candidate.protocolVersion, "playwright-role-output.v2");
-  assert.equal(transcript.schemaVersion, "intranet-opencode-transcript-receipt.v2");
+  assert.equal(transcript.schemaVersion, "intranet-opencode-transcript-receipt.v3");
+  assert.deepEqual(transcript.roles, [
+    {
+      role: "playwright-test-planner",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-generator",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-healer",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+  ]);
   assert.deepEqual(candidate.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
   assert.equal(candidate.plan.content, officialFixturePlanContent());
   assert.equal(transcript.generationEvidence.planner.planDigest, rawFixtureDigest(candidate.plan.content));

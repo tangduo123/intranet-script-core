@@ -42,7 +42,9 @@ OpenCode、模型或被测系统。生成问题优先按页面“设置”中的
 - URL 无效：在页面修改被测系统 URL；
 - 用例或生成错误：草稿会保留，修复后再次点击生成。
 
-角色工具错误会在相应角色结束后立即审计，并在下游角色启动前停止。页面与
+角色工具错误会在相应角色结束后立即审计。除受控的 Generator browser-assertion provisional
+路径外，错误会在下游角色启动前停止；该 provisional 路径也只有在完整 checkpoint、Healer
+零 debug/edit/change 和最终独立 Playwright JSON 验证共同通过时才能交付。页面与
 `GET /api/intranet/governance` 中的 `role`、`eventIndex`、`toolClass`、`errorClass`、
 `roleAttempt`、`recoveryAttempted` 可用于判断失败阶段和是否已用完一次隔离恢复；这些字段
 都是脱敏枚举或计数，不应尝试从中恢复 URL、selector、工具输入输出或模型错误原文。

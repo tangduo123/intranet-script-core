@@ -16,7 +16,7 @@
       "agentToolContractDigest": "da5d173356eb88e8e616be81fae2d9d8dbcc5850be944e2d2260b02cf1683ca7",
       "dataLoaderDigest": "51778e893ee12b6dcfd4aeb202ca665ab6251aa31529352f237c25bcec115831",
       "mcpLauncherDigest": "4226245079ff520ae22b7d5761b504a7ee016673647a460166dd80ac31d4e80f",
-      "promptPolicyVersion": "target-independent-official-v5",
+      "promptPolicyVersion": "target-independent-official-v6",
       "configDigest": "6d7092b31d6d1c8ad9b47a897e513139d5fa4eba3bc3c595c18ab9dac8a3bc4f",
       "promptSetDigest": "35e120ae204d58fe9a89dfbaa85dd55557e4e1005d90d98acae27159cda6948e",
       "roleContractDigest": "64a41b49c83aedb289ee64d5699e1ab35f8f3a094b7f3d5dee990f90e8aa0352"

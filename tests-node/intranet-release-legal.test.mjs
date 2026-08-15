@@ -72,9 +72,15 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.32";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.33";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-14T14:36:08Z";
+const EXPECTED_SBOM_CREATED = "2026-08-15T05:51:46Z";
+const FROZEN_RC32_NOTES_BYTES = 80206;
+const FROZEN_RC32_NOTES_SHA256 =
+  "277555e49b769dde78d785ec77652a50a7eb298f1e022f858a0ddd4fd44ccd05";
+const FROZEN_RC32_NOTES_ASCII_BYTES = 79518;
+const FROZEN_RC32_NOTES_ASCII_SHA256 =
+  "9fa6995ddd6c20ebcbb9900ffb6f4f9e808313cedffe18405949d27c4d645677";
 const FROZEN_RC31_NOTES_BYTES = 75714;
 const FROZEN_RC31_NOTES_SHA256 =
   "29c564c4fc3aad141a3865293c44e18ed1abae7be0b867d323397e0d5dffe47a";
@@ -89,7 +95,7 @@ test("the rc.28 notes block preserves the immutable published rc.27 suffix and d
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.32",
+    "# intranet-script-core 0.1.0-rc.33",
   );
 
   const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
@@ -275,6 +281,59 @@ test("the rc.32 release notes preserve the published rc.31 suffix and document t
     /release digest (?:is )?`2a9f7feaa66969e60d20a064541e5e9b7da7d0c7eb74b2b69ca8735bb934bde8`.*archive SHA-256 (?:is )?`c7fd0403156d2f40da2e7c30c34f084b65b1775a9a3f1af394d9772180f14aca`.*purity digest (?:is )?`28c7a2f1e4a3a52d05d59965ce02549f1324f5a9dd11a6c48c122f70369b2e38`/isu,
   );
   assert.match(rc32Notes, /No rc\.32 publication claim is made here/iu);
+});
+
+test("the rc.33 release notes preserve the published rc.32 suffix and document the governed assertion recovery candidate", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc32Heading = Buffer.from("# intranet-script-core 0.1.0-rc.32", "utf8");
+  const rc32Offset = releaseNotes.indexOf(rc32Heading);
+  assert.notEqual(rc32Offset, -1);
+
+  const frozenRc32Suffix = releaseNotes.subarray(rc32Offset);
+  assert.equal(frozenRc32Suffix.byteLength, FROZEN_RC32_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc32Suffix).digest("hex"),
+    FROZEN_RC32_NOTES_SHA256,
+  );
+  const frozenRc32Ascii = Buffer.from(
+    frozenRc32Suffix.toString("utf8").replace(/[^\x00-\x7f]/gu, "?"),
+    "ascii",
+  );
+  assert.equal(frozenRc32Ascii.byteLength, FROZEN_RC32_NOTES_ASCII_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc32Ascii).digest("hex"),
+    FROZEN_RC32_NOTES_ASCII_SHA256,
+  );
+
+  const rc33Notes = releaseNotes.subarray(0, rc32Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc33Notes, /AUD-000036.*OpenCode.*Playwright/iu);
+  assert.match(rc33Notes, /negative assertion.*positive `browser_verify_\*`/iu);
+  assert.match(rc33Notes, /safe failure classification.*`toolClass`.*`errorClass`.*fresh isolated stage/iu);
+  assert.match(
+    rc33Notes,
+    /v3 transcript receipt.*same generate request.*`observedErrorToolPartCount`.*final governed subset.*`provisionalErrorToolPartCount`.*counts only.*legacy v2.*accepted unchanged/iu,
+  );
+  assert.match(rc33Notes, /browser assertion.*Healer.*final Playwright spec verification/iu);
+  assert.match(
+    rc33Notes,
+    /original test case unchanged.*five consecutive real runs.*both error-tool-part counts equal to zero/iu,
+  );
+  assert.match(
+    rc33Notes,
+    /commit `205a085568c511e3d127b84a3e9ed110d4bc925e`.*tree `0fd0a0fe8c7650d6a761472d429e8cd0b46a4b51`.*sole parent `dffc954474db4ec050760b83a2a990a93d5149a9`.*annotated tag object (?:is )?`f2775946490380c5252cbd362d5350f56b2c70cb`/isu,
+  );
+  assert.match(
+    rc33Notes,
+    /GitHub Release `370808275`.*published at `2026-08-14T20:30:21Z`.*79,518 characters.*80,206 UTF-8 bytes.*`277555e49b769dde78d785ec77652a50a7eb298f1e022f858a0ddd4fd44ccd05`.*ASCII-canonical fingerprint.*79,518 bytes.*`9fa6995ddd6c20ebcbb9900ffb6f4f9e808313cedffe18405949d27c4d645677`/isu,
+  );
+  assert.match(
+    rc33Notes,
+    /release digest (?:is )?`95ec81d413c14c5acb6b16c1d92df53ec35c24560af71d160e5f498f7586bd66`.*archive SHA-256 (?:is )?`a0ca256a05006d6221bf71d6db095ef575683204716177b094d440c2008a96ba`.*purity digest (?:is )?`b5c27c12772b3161ce90e97b9dd3669757fddc9f392d7d263c63d4ee5064b7fa`/isu,
+  );
+  assert.match(
+    rc33Notes,
+    /source block itself does not authorize publication.*actual publication state.*exact annotated tag.*GitHub Release.*three custom assets.*publication verifier/iu,
+  );
 });
 
 test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
@@ -572,8 +631,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.32 candidate declares one product identity and preserves frozen rc.31 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.32";
+test("the rc.33 candidate declares one product identity and preserves frozen rc.32 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.33";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -617,7 +676,7 @@ test("the rc.32 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.32",
+    "# intranet-script-core 0.1.0-rc.33",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -790,7 +849,7 @@ test("the rc.32 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.32 product identity", async () => {
+test("the source and distributable metadata declare one rc.33 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -836,7 +895,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.32");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.33");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);

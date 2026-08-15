@@ -205,7 +205,7 @@ export function validateGenerationTranscriptReceipt(receipt, {
     throw generationError(
       409,
       "GENERATION_TRANSCRIPT_RECEIPT_MISSING",
-      "The v2 generation output is missing its transcript receipt.",
+      "The generation output is missing its transcript receipt.",
     );
   }
   const expectedRoles = [
@@ -221,7 +221,10 @@ export function validateGenerationTranscriptReceipt(receipt, {
     !hasExactKeys(receipt, [
       "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
     ])
-    || receipt.schemaVersion !== "intranet-opencode-transcript-receipt.v2"
+    || ![
+      "intranet-opencode-transcript-receipt.v2",
+      "intranet-opencode-transcript-receipt.v3",
+    ].includes(receipt.schemaVersion)
     || receipt.status !== "passed"
     || !hasExactKeys(receipt.protocols, ["events", "export", "output", "roles"])
     || !Object.values(receipt.protocols).every((value) => contractIdentifier.test(String(value || "")))
@@ -238,25 +241,20 @@ export function validateGenerationTranscriptReceipt(receipt, {
     ])
     || !Object.values(receipt.bindings).every((value) => /^[a-f0-9]{64}$/.test(String(value || "")))
     || (output !== undefined && receipt.bindings.outputDigest !== digest(outputWithoutReceipt))
-    || !Array.isArray(receipt.roles)
-    || receipt.roles.length !== expectedRoles.length
-    || receipt.roles.some((conclusion, index) => (
-      !hasExactKeys(conclusion, ["role", "status"])
-      || conclusion.role !== expectedRoles[index]
-      || conclusion.status !== "passed"
-    ))
+    || !validTranscriptReceiptRoles(receipt, expectedRoles)
     || !validTranscriptGenerationEvidence(
       receipt.generationEvidence,
       outputWithoutReceipt,
       expectedEnabledRecordCount,
     )
+    || !validV3ProvisionalReceiptBinding(receipt)
     || !/^[a-f0-9]{64}$/.test(String(receipt.transcriptDigest || ""))
     || !/^[a-f0-9]{64}$/.test(String(receipt.digest || ""))
   ) {
     throw generationError(
       409,
       "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
-      "The v2 generation transcript receipt is invalid.",
+      "The generation transcript receipt is invalid.",
     );
   }
   const { digest: claimedDigest, ...payload } = receipt;
@@ -264,10 +262,51 @@ export function validateGenerationTranscriptReceipt(receipt, {
     throw generationError(
       409,
       "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
-      "The v2 generation transcript receipt digest is invalid.",
+      "The generation transcript receipt digest is invalid.",
     );
   }
   return structuredClone(receipt);
+}
+
+function validTranscriptReceiptRoles(receipt, expectedRoles) {
+  if (!Array.isArray(receipt?.roles) || receipt.roles.length !== expectedRoles.length) return false;
+  const legacy = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v2";
+  const current = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v3";
+  if (!legacy && !current) return false;
+  return receipt.roles.every((conclusion, index) => {
+    if (
+      !hasExactKeys(conclusion, legacy
+        ? ["role", "status"]
+        : [
+            "observedErrorToolPartCount", "provisionalErrorToolPartCount", "role", "status",
+          ])
+      || conclusion.role !== expectedRoles[index]
+      || conclusion.status !== "passed"
+    ) return false;
+    if (legacy) return true;
+    return Number.isSafeInteger(conclusion.observedErrorToolPartCount)
+      && conclusion.observedErrorToolPartCount >= 0
+      && Number.isSafeInteger(conclusion.provisionalErrorToolPartCount)
+      && conclusion.provisionalErrorToolPartCount >= 0
+      && conclusion.provisionalErrorToolPartCount <= conclusion.observedErrorToolPartCount
+      && (index === 1 || conclusion.provisionalErrorToolPartCount === 0);
+  });
+}
+
+function validV3ProvisionalReceiptBinding(receipt) {
+  if (receipt?.schemaVersion !== "intranet-opencode-transcript-receipt.v3") return true;
+  const generatorConclusion = receipt.roles?.[1];
+  if (generatorConclusion?.provisionalErrorToolPartCount === 0) return true;
+  const checkpoint = receipt.generationEvidence?.generator?.checkpoint;
+  const healer = receipt.generationEvidence?.healer;
+  const officialValidation = healer?.officialValidation;
+  return checkpoint?.sha256 === healer?.finalSpecDigest
+    && healer?.finalSpecDigest === officialValidation?.specDigest
+    && healer?.changedSpec === false
+    && healer?.debugCount === 0
+    && healer?.editCount === 0
+    && officialValidation?.status === "passed"
+    && officialValidation?.disposition === "executable";
 }
 
 function validTranscriptGenerationEvidence(evidence, output, expectedEnabledRecordCount) {

@@ -210,7 +210,7 @@ test("the support matrix identifies the exact Playwright 1.61 official OpenCode 
   assert.doesNotMatch(combination.id, /loopback|(?:^|-)pg(?:-|$)/);
   assert.match(combination.roleContractVersion, /official-pgh/);
   assert.doesNotMatch(combination.roleContractVersion, /loopback/);
-  assert.equal(combination.promptPolicyVersion, "target-independent-official-v5");
+  assert.equal(combination.promptPolicyVersion, "target-independent-official-v6");
   assert.doesNotMatch(combination.promptPolicyVersion, /loopback|no-secret/);
   assert.equal(
     combination.agentToolContractVersion,
@@ -505,7 +505,7 @@ test("public docs give people and OpenCode one short use-case to Playwright-scri
   );
 });
 
-test("public generation docs describe immediate role audit and redacted failure diagnostics", async () => {
+test("public generation docs describe the audited provisional assertion exception and redacted failure diagnostics", async () => {
   const [rootReadme, configuration, operations] = await Promise.all([
     fs.readFile(path.join(root, "README.md"), "utf8"),
     fs.readFile(path.join(root, "release", "docs", "CONFIGURATION.zh-CN.md"), "utf8"),
@@ -513,7 +513,11 @@ test("public generation docs describe immediate role audit and redacted failure 
   ]);
   const documentation = `${rootReadme}\n${configuration}\n${operations}`;
 
-  assert.match(documentation, /每个角色完成后[\s\S]{0,160}立即[\s\S]{0,160}transcript[\s\S]{0,160}下游角色/iu);
+  assert.match(rootReadme, /唯一例外[\s\S]{0,160}Generator[\s\S]{0,160}browser-assertion[\s\S]{0,160}assertion-not-satisfied[\s\S]{0,200}完整[\s\S]{0,80}checkpoint[\s\S]{0,160}provisional/iu);
+  assert.match(rootReadme, /provisional[\s\S]{0,240}Healer[\s\S]{0,120}(?:不得|不能)[\s\S]{0,80}debug[\s\S]{0,80}edit[\s\S]{0,80}change/iu);
+  assert.match(rootReadme, /最终[\s\S]{0,120}独立[\s\S]{0,120}Playwright[\s\S]{0,80}JSON[\s\S]{0,160}原[\s\S]{0,80}checkpoint[\s\S]{0,120}通过[\s\S]{0,80}交付/iu);
+  assert.match(rootReadme, /其他[\s\S]{0,80}error[\s\S]{0,160}全新[\s\S]{0,80}隔离 stage[\s\S]{0,160}恢复[\s\S]{0,160}失败关闭/iu);
+  assert.doesNotMatch(rootReadme, /每个角色完成后[\s\S]{0,160}只有审计通过才会启动下游角色/iu);
   assert.match(documentation, /全新[\s\S]{0,160}隔离 stage[\s\S]{0,200}每个\s*失败角色[\s\S]{0,160}最多[\s\S]{0,80}一次[\s\S]{0,200}原始[\s\S]{0,80}截止时间/iu);
   assert.match(documentation, /role[\s\S]{0,80}eventIndex[\s\S]{0,80}toolClass[\s\S]{0,80}errorClass[\s\S]{0,80}roleAttempt[\s\S]{0,80}recoveryAttempted/iu);
   assert.match(documentation, /不(?:包含|记录)[\s\S]{0,160}工具名[\s\S]{0,80}输入[\s\S]{0,80}输出[\s\S]{0,80}URL[\s\S]{0,80}错误原文/iu);

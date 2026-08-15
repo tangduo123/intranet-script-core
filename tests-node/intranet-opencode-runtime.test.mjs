@@ -2295,8 +2295,338 @@ test("generation recovers from one expected-failure-style negative assertion wit
     .filter(({ kind, generationRole }) => kind === "generation" && generationRole === "generator")
     .map(({ options }) => options.stdin);
   assert.match(generatorPrompts[0], /never use a positive visibility verifier/u);
+  assert.match(generatorPrompts[0], /browser_wait_for with textGone/u);
+  assert.match(generatorPrompts[0], /toBeHidden\(\)/u);
+  assert.match(generatorPrompts[0], /toHaveCount\(0\)/u);
+  assert.match(generatorPrompts[0], /not\.toHaveText\(\)/u);
+  assert.match(generatorPrompts[0], /final Playwright run.*pass\/fail authority/u);
+  assert.match(generatorPrompts[0], /Do not use browser_evaluate/u);
   assert.match(generatorPrompts[1], /single fresh recovery attempt/u);
+  assert.match(generatorPrompts[1], /browser-assertion/u);
+  assert.match(generatorPrompts[1], /assertion-not-satisfied/u);
+  assert.match(generatorPrompts[1], /do not call any browser_verify_/u);
+  assert.match(generatorPrompts[1], /Do not use browser_evaluate/u);
+  assert.deepEqual(output.transcriptReceipt.roles, [
+    {
+      role: "playwright-test-planner",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-generator",
+      status: "passed",
+      observedErrorToolPartCount: 1,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-healer",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+  ]);
   assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation lets a recovered browser assertion reach Healer and final Playwright validation", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      const readLogIndex = message.parts.findIndex(
+        (candidate) => candidate.tool === "playwright-test_generator_read_log",
+      );
+      message.parts.splice(readLogIndex, 0, {
+        id: "prt_fixture_recovered_negative_assertion_error_1",
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: "call_fixture_recovered_negative_assertion_error_1",
+        tool: "playwright-test_browser_verify_text_visible",
+        state: {
+          status: "error",
+          input: { text: "TOP-SECRET-EXPECTED-ABSENCE-1" },
+          error: "TOP-SECRET-TEXT-NOT-FOUND-1",
+          time: { start: 1, end: 2 },
+        },
+      }, {
+        id: "prt_fixture_recovered_negative_assertion_error_2",
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: "call_fixture_recovered_negative_assertion_error_2",
+        tool: "playwright-test_browser_verify_text_visible",
+        state: {
+          status: "error",
+          input: { text: "TOP-SECRET-EXPECTED-ABSENCE-2" },
+          error: "TOP-SECRET-TEXT-NOT-FOUND-2",
+          time: { start: 3, end: 4 },
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(generatorExportCount, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    true,
+  );
+  assert.deepEqual(output.transcriptReceipt.roles, [
+    {
+      role: "playwright-test-planner",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-generator",
+      status: "passed",
+      observedErrorToolPartCount: 2,
+      provisionalErrorToolPartCount: 2,
+    },
+    {
+      role: "playwright-test-healer",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+  ]);
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.checkpoint.sha256,
+    output.transcriptReceipt.generationEvidence.healer.finalSpecDigest,
+  );
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.healer.finalSpecDigest,
+    output.transcriptReceipt.generationEvidence.healer.officialValidation.specDigest,
+  );
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation retains prior-stage provisional errors as observed after a Healer fresh-stage recovery", async (t) => {
+  let generatorExportCount = 0;
+  let healerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export") return result;
+      if (sessionId === "ses_fixture_generator") {
+        generatorExportCount += 1;
+        if (generatorExportCount !== 1) return result;
+        const exported = JSON.parse(result.stdout);
+        const message = exported.messages[0];
+        const readLogIndex = message.parts.findIndex(
+          (candidate) => candidate.tool === "playwright-test_generator_read_log",
+        );
+        message.parts.splice(readLogIndex, 0, {
+          id: "prt_fixture_prior_stage_provisional_error",
+          sessionID: sessionId,
+          messageID: message.info.id,
+          type: "tool",
+          callID: "call_fixture_prior_stage_provisional_error",
+          tool: "playwright-test_browser_verify_text_visible",
+          state: {
+            status: "error",
+            input: { text: "TOP-SECRET-EXPECTED-ABSENCE" },
+            error: "TOP-SECRET-TEXT-NOT-FOUND",
+            time: { start: 1, end: 2 },
+          },
+        });
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (sessionId === "ses_fixture_healer") {
+        healerExportCount += 1;
+        if (healerExportCount !== 1) return result;
+        const exported = JSON.parse(result.stdout);
+        const message = exported.messages[0];
+        message.parts.push({
+          id: "prt_fixture_first_stage_healer_error",
+          sessionID: sessionId,
+          messageID: message.info.id,
+          type: "tool",
+          callID: "call_fixture_first_stage_healer_error",
+          tool: "playwright-test_browser_snapshot",
+          state: {
+            status: "error",
+            input: {},
+            error: "TOP-SECRET-HEALER-OBSERVATION-FAILED",
+            time: { start: 1, end: 2 },
+          },
+        });
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(generatorExportCount, 2);
+  assert.equal(healerExportCount, 2);
+  assert.deepEqual(output.transcriptReceipt.roles, [
+    {
+      role: "playwright-test-planner",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-generator",
+      status: "passed",
+      observedErrorToolPartCount: 1,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-healer",
+      status: "passed",
+      observedErrorToolPartCount: 1,
+      provisionalErrorToolPartCount: 0,
+    },
+  ]);
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation fails closed when Healer rewrites a checkpoint after a provisional browser assertion", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = 'test("frozen neutral behavior " + rec.name';
+  const after = 'test("healed neutral behavior " + rec.name';
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        const source = await readFile(stagedSpecPath, "utf8");
+        await writeFile(stagedSpecPath, source.replace(before, after), "utf8");
+        return result;
+      }
+      if (kind !== "export") return result;
+      if (sessionId === "ses_fixture_generator") {
+        const exported = JSON.parse(result.stdout);
+        const message = exported.messages[0];
+        const readLogIndex = message.parts.findIndex(
+          (candidate) => candidate.tool === "playwright-test_generator_read_log",
+        );
+        message.parts.splice(readLogIndex, 0, {
+          id: "prt_fixture_provisional_assertion_error",
+          sessionID: sessionId,
+          messageID: message.info.id,
+          type: "tool",
+          callID: "call_fixture_provisional_assertion_error",
+          tool: "playwright-test_browser_verify_text_visible",
+          state: {
+            status: "error",
+            input: { text: "TOP-SECRET-EXPECTED-ABSENCE" },
+            error: "TOP-SECRET-TEXT-NOT-FOUND",
+            time: { start: 1, end: 2 },
+          },
+        });
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (sessionId === "ses_fixture_healer") {
+        return replaceExportedTools(result, [
+          run,
+          ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }],
+          ["playwright-test_browser_snapshot", {}],
+          ["edit", { filePath: specPath, oldString: before, newString: after }],
+          run,
+        ]);
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => (
+      error?.code === "GENERATION_OPENCODE_PROVISIONAL_ASSERTION_NOT_PROVEN"
+      && JSON.stringify(error).includes("TOP-SECRET") === false
+    ),
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
+});
+
+test("generation reports both safe browser assertion attempts after recovery is exhausted", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      message.parts.push({
+        id: `prt_fixture_negative_assertion_error_${generatorExportCount}`,
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: `call_fixture_negative_assertion_error_${generatorExportCount}`,
+        tool: "playwright-test_browser_verify_text_visible",
+        state: {
+          status: "error",
+          input: { text: "TOP-SECRET-EXPECTED-ABSENCE" },
+          error: "TOP-SECRET-TEXT-NOT-FOUND",
+          time: { start: 1, end: 2 },
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.deepEqual(error?.details?.attempts, [
+        {
+          attempt: 1,
+          errorClass: "assertion-not-satisfied",
+          role: "generator",
+          toolClass: "browser-assertion",
+        },
+        {
+          attempt: 2,
+          errorClass: "assertion-not-satisfied",
+          role: "generator",
+          toolClass: "browser-assertion",
+        },
+      ]);
+      assert.equal(JSON.stringify(error).includes("TOP-SECRET"), false);
+      return true;
+    },
+  );
+  assert.equal(generatorExportCount, 2);
 });
 
 test("generation reports repeated target bootstrap failures with safe classified diagnostics", async (t) => {
@@ -2327,8 +2657,23 @@ test("generation reports repeated target bootstrap failures with safe classified
     (error) => {
       assert.equal(error?.code, "GENERATION_TARGET_BOOTSTRAP_FAILED");
       assert.deepEqual(error?.details, {
+        attempts: [
+          {
+            attempt: 1,
+            errorClass: "target-bootstrap",
+            role: "planner",
+            toolClass: "setup",
+          },
+          {
+            attempt: 2,
+            errorClass: "target-bootstrap",
+            role: "planner",
+            toolClass: "setup",
+          },
+        ],
         downstreamRolesStarted: 0,
         errorClass: "target-bootstrap",
+        errorToolPartCount: 1,
         eventIndex: 0,
         predicate: "TOOL_STATE_ERROR",
         recoveryAttempted: true,
@@ -4250,10 +4595,29 @@ test("ordinary initial generation always executes official Planner Generator Hea
   assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
   assert.deepEqual(output.logSummary.map(({ role }) => role), ["planner", "generator", "healer"]);
   assert.deepEqual(output.transcriptReceipt.roles, [
-    { role: "playwright-test-planner", status: "passed" },
-    { role: "playwright-test-generator", status: "passed" },
-    { role: "playwright-test-healer", status: "passed" },
+    {
+      role: "playwright-test-planner",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-generator",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
+    {
+      role: "playwright-test-healer",
+      status: "passed",
+      observedErrorToolPartCount: 0,
+      provisionalErrorToolPartCount: 0,
+    },
   ]);
+  assert.equal(
+    output.transcriptReceipt.schemaVersion,
+    "intranet-opencode-transcript-receipt.v3",
+  );
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
     ["ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer", "ses_fixture_parent"],
@@ -4266,7 +4630,7 @@ test("ordinary initial generation always executes official Planner Generator Hea
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("generation sends business input only over bounded stdin and returns the exact v2 receipt binding", async (t) => {
+test("generation sends business input only over bounded stdin and returns the exact v3 receipt binding", async (t) => {
   const prepared = await prepareRuntime(t);
   prepared.harness.reset();
   const request = fixtureGenerationRequest(prepared.profile.generationProfile);
@@ -4276,7 +4640,7 @@ test("generation sends business input only over bounded stdin and returns the ex
   assert.deepEqual(Object.keys(output.transcriptReceipt).sort(), [
     "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
   ]);
-  assert.equal(output.transcriptReceipt.schemaVersion, "intranet-opencode-transcript-receipt.v2");
+  assert.equal(output.transcriptReceipt.schemaVersion, "intranet-opencode-transcript-receipt.v3");
   assert.deepEqual(Object.keys(output.transcriptReceipt.bindings).sort(), [
     "combinationDigest", "configDigest", "generationRequestDigest", "inputDigest",
     "outputDigest", "profileDigest", "promptSetDigest", "roleContractDigest",
@@ -4344,6 +4708,18 @@ test("generation sends business input only over bounded stdin and returns the ex
 
   const validated = await prepared.runtime.scriptDevelopment.validate({ request, output });
   assert.deepEqual(validated.transcriptReceipt, output.transcriptReceipt);
+
+  const legacy = structuredClone(output);
+  legacy.transcriptReceipt.schemaVersion = "intranet-opencode-transcript-receipt.v2";
+  legacy.transcriptReceipt.roles = legacy.transcriptReceipt.roles.map(({ role, status }) => ({
+    role,
+    status,
+  }));
+  legacy.transcriptReceipt.digest = digest(Object.fromEntries(
+    Object.entries(legacy.transcriptReceipt).filter(([key]) => key !== "digest"),
+  ));
+  const validatedLegacy = await prepared.runtime.scriptDevelopment.validate({ request, output: legacy });
+  assert.deepEqual(validatedLegacy.transcriptReceipt, legacy.transcriptReceipt);
 
   const rebound = structuredClone(output);
   rebound.transcriptReceipt.bindings.outputDigest = "f".repeat(64);

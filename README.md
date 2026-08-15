@@ -35,10 +35,20 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 child session export 和最终的 Playwright 官方 JSON reporter 才是权威证据。产品不会改写
 Playwright 官方 prompts、tools 或 MCP 配置。
 
-每个角色完成后，宿主立即导出并审计该角色的 child transcript；只有审计通过才会启动下游角色。
-若合法 ToolPart 报告 `error`，本次隔离 stage 会在确认清理后丢弃，并以全新隔离 stage 为每个
-失败角色最多恢复一次。所有恢复共享原始生成请求的截止时间和流程开始时已验证的 doctor 租约，
-不会延长整次请求的时间预算；新的生成请求仍必须重新满足 doctor 新鲜度检查。
+宿主在每个角色完成后立即导出并审计该角色的 child transcript；审计结论决定是否启动下游角色。
+唯一例外是 Generator 的合法 ToolPart 仅报告 `browser-assertion` / `assertion-not-satisfied`，且
+其后仍完成完整、可审计的 Generator checkpoint：该错误可标记为 `provisional` 并允许进入
+Healer。此时 Healer 不得执行 `debug`、`edit` 或 `change`，也不得改写该 checkpoint；只有
+最终独立的 Playwright JSON reporter 对原 Generator checkpoint 验证通过，产品才会交付脚本。
+其他 ToolPart `error` 均不适用该例外：本次隔离 stage 会在确认清理后丢弃，并以全新隔离 stage
+为每个失败角色最多恢复一次；恢复仍失败时失败关闭。所有恢复共享原始生成请求的截止时间和流程
+开始时已验证的 doctor 租约，不会延长整次请求的时间预算；新的生成请求仍必须重新满足 doctor
+新鲜度检查。
+
+新生成结果的 v3 transcript receipt 会按角色记录同一生成请求跨全部隔离 stage 观察到的
+`observedErrorToolPartCount`，以及最终受控接受的 `provisionalErrorToolPartCount`。两者都只是
+非负计数，不包含工具名、输入输出、URL、selector、用例、数据或模型转录。旧 v2 receipt 仍按
+原字节验证；缺少这些计数只表示“当时未记录”，不能解释为零。
 
 测试数据可使用页面中的友好字段表单，也可切换到“高级 JSON”。高级模式接受完整的
 `{"records":[...]}`，也兼容把一个普通 JSON 对象作为默认记录；每条已启用记录生成一个测试。

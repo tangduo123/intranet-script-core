@@ -5002,6 +5002,24 @@ function safeGenerationFailureDetails(error) {
   if (["pending", "running", "completed", "error", "invalid"].includes(source.statusCategory)) {
     details.statusCategory = source.statusCategory;
   }
+  if (Array.isArray(source.attempts)) {
+    const attempts = source.attempts.slice(0, 6).flatMap((attempt) => (
+      isPlainObject(attempt)
+      && Number.isSafeInteger(attempt.attempt)
+      && attempt.attempt >= 1
+      && ["planner", "generator", "healer"].includes(attempt.role)
+      && SAFE_GENERATION_TOOL_CLASSES.has(attempt.toolClass)
+      && SAFE_GENERATION_ERROR_CLASSES.has(attempt.errorClass)
+        ? [{
+            attempt: attempt.attempt,
+            errorClass: attempt.errorClass,
+            role: attempt.role,
+            toolClass: attempt.toolClass,
+          }]
+        : []
+    ));
+    if (attempts.length > 0) details.attempts = attempts;
+  }
   if (["stdout", "stderr"].includes(source.stream)) details.stream = source.stream;
   if (["failed", "interrupted", "timedout"].includes(source.validationStatus)) {
     details.validationStatus = source.validationStatus;
