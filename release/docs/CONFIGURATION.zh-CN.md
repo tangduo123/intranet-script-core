@@ -135,8 +135,15 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 零 debug/edit/change 的 Healer 与最终独立 Playwright JSON 验证共同证明原 checkpoint 通过。
 其他合法 ToolPart `error` 会使当前隔离 stage 在确认清理后被丢弃，并使用全新隔离 stage 为每个
 失败角色最多恢复一次。恢复不会复用 session、plan 或 spec，并与首次尝试共享原始请求截止时间。
-新生成结果的 v3 transcript receipt 只按角色保存跨全部隔离 stage 的 observed/provisional error
-计数；旧 v2 receipt 缺少计数表示“未记录”，不能当作零。
+Generator 启动时，产品只给该角色传入六项受控绑定：角色、计划路径、计划摘要、seed 路径、
+seed 摘要和 project。受信任 launcher 稳定读取并校验这些 stage 文件，只在
+`generator_setup_page` 的 wire 参数处替换模型提交的短占位；六项绑定不会进入 Playwright child，
+官方 tool schema、`tools/list`、prompts 和 MCP 配置不变。
+
+新生成结果的 v4 transcript receipt 只按角色保存跨全部隔离 stage 的 observed/provisional error
+计数，并通过 `setupBinding` 绑定 launcher、Windows Job Runner manifest、plan、seed 和 project。当前 v7 策略拒绝把它改名
+为 v3 后重算摘要的降级；旧 v2/v3 receipt 只作为历史记录兼容，缺少新计数或绑定表示“当时未
+记录”，不能当作零。
 
 doctor 状态只需在点击生成、流程开始时保持新鲜。流程开始后，即使生成时间较长，也不会仅
 因为 doctor 回执自然到期而中断。

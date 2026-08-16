@@ -7,7 +7,9 @@ import {
 import fs from "node:fs";
 import {
   copyFile,
+  cp,
   link,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -27,6 +29,7 @@ import {
   createInstalledOpenCodeRuntime,
   validateOfficialPlaywrightJsonReport,
 } from "../scripts/lib/intranet-opencode-runtime.mjs";
+import { MANAGED_PROCESS_COMPLETE } from "../scripts/lib/intranet-managed-process.mjs";
 import {
   planGenerationOnboarding,
   sealGenerationOnboarding,
@@ -35,6 +38,16 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fakeCli = path.join(root, "tests-node", "fixtures", "intranet-opencode-runtime-fake-cli.mjs");
 const mcpLauncher = path.join(root, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs");
+const windowsJobRunnerManifest = path.join(
+  root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json",
+);
+const windowsJobRunnerExecutable = path.join(
+  root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe",
+);
+const windowsJobRunnerManifestSource = await readFile(windowsJobRunnerManifest, "utf8");
+const windowsJobRunnerManifestContract = JSON.parse(windowsJobRunnerManifestSource);
+const windowsJobRunnerManifestDigest = rawDigest(windowsJobRunnerManifestSource);
+const windowsJobRunnerExecutableDigest = windowsJobRunnerManifestContract.executable.sha256;
 const playwrightSpecParserSourcePath = path.join(
   root, "node_modules", "playwright", "lib", "transform", "babelBundle.js",
 );
@@ -539,6 +552,55 @@ test("the default runtime leaves the provider-specific variant optional", async 
     "another-provider/another-model",
   );
   assert.equal(generationCall.options.args.includes("--variant"), false);
+});
+
+test("the simple doctor binds an exact content-free seed bundle inventory", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    simpleRuntime: true,
+    runPreflight: false,
+  });
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  const binding = diagnosis.doctorReceipt.capabilityBinding;
+  assert.equal(binding.schemaVersion, "intranet-opencode-capability-binding.simple.v3");
+  assert.deepEqual(binding.windowsJobRunner, {
+    contractVersion: "intranet-windows-job-runner.v1",
+    executableDigest: windowsJobRunnerExecutableDigest,
+    manifestDigest: windowsJobRunnerManifestDigest,
+  });
+  assert.deepEqual(binding.seedBundle, {
+    id: neutralSeedBundle.id,
+    entry: neutralSeedBundle.entry,
+    manifestDigest: neutralSeedBundle.manifest.sha256,
+    bundleDigest: neutralSeedBundle.digest,
+    files: neutralSeedBundle.files.map(({ path: filePath, sha256 }) => ({
+      path: filePath,
+      sha256,
+    })),
+  });
+  assert.equal(diagnosis.doctorReceipt.capabilityBindingDigest, digest(binding));
+  assert.deepEqual(Object.keys(binding.seedBundle).sort(), [
+    "bundleDigest", "entry", "files", "id", "manifestDigest",
+  ]);
+  for (const file of binding.seedBundle.files) {
+    assert.deepEqual(Object.keys(file).sort(), ["path", "sha256"]);
+  }
+  assert.doesNotMatch(JSON.stringify(binding), /example\.com|generate code here/u);
+
+  const request = fixtureGenerationRequest(prepared.profile.generationProfile);
+  request.frozenInput.doctorReceipt.capabilityBinding.seedBundle.entry = "tests/unreviewed.spec.ts";
+  request.frozenInput.doctorReceipt.capabilityBindingDigest = digest(
+    request.frozenInput.doctorReceipt.capabilityBinding,
+  );
+  request.frozenInput.doctorReceipt.digest = digest(withoutDigest(request.frozenInput.doctorReceipt));
+  request.inputDigest = digest(request.frozenInput);
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(request),
+    (error) => error?.code === "GENERATION_TARGET_SNAPSHOT_CHANGED",
+  );
+  assert.deepEqual(prepared.harness.calls, []);
 });
 
 test("the default runtime passes unfamiliar safe model and variant identifiers without a product whitelist", async (t) => {
@@ -1181,6 +1243,53 @@ test("runtime startup and local doctor are model-off until explicit preflight", 
   const callCount = prepared.harness.calls.length;
   assert.deepEqual(await prepared.runtime.scriptDevelopment.preflight(), preflight);
   assert.equal(prepared.harness.calls.length, callCount);
+});
+
+test("Windows doctor rejects an unsupported Job Object host before any model-backed process", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const prepared = await prepareRuntime(t, {
+    getWindowsBuild: () => 14_392,
+    runPreflight: false,
+  });
+
+  assert.equal(prepared.harness.calls.length, 0);
+  const local = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(local.ready, false);
+  assert.deepEqual(local.blockers, ["GENERATION_WINDOWS_JOB_RUNNER_UNSUPPORTED"]);
+  assert.equal(prepared.harness.calls.length, 0);
+
+  const preflight = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(preflight.ready, false);
+  assert.deepEqual(preflight.blockers, ["GENERATION_WINDOWS_JOB_RUNNER_UNSUPPORTED"]);
+  assert.equal(prepared.harness.calls.length, 0);
+});
+
+test("doctor revalidates the frozen Windows Job Runner identity before any model-backed process", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    runPreflight: false,
+    simpleRuntime: true,
+  });
+  const executablePath = path.join(
+    prepared.workspaceRoot,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "intranet-windows-job-runner.exe",
+  );
+  await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
+  await writeFile(executablePath, "identity drift", "utf8");
+
+  const local = await prepared.runtime.scriptDevelopment.doctor();
+  assert.equal(local.ready, false);
+  assert.deepEqual(local.blockers, ["GENERATION_WINDOWS_JOB_RUNNER_IDENTITY_CHANGED"]);
+  assert.equal(prepared.harness.calls.length, 0);
+
+  const preflight = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(preflight.ready, false);
+  assert.deepEqual(preflight.blockers, ["GENERATION_WINDOWS_JOB_RUNNER_IDENTITY_CHANGED"]);
+  assert.equal(prepared.harness.calls.length, 0);
 });
 
 test("runtime readiness payloads do not expose or pin an OpenCode version", async (t) => {
@@ -1865,11 +1974,13 @@ test("generation retries a later terminal role tool error before settling an ear
   );
 });
 
-test("generation role exports remain inside the original generation deadline", async (t) => {
+test("generation role exports remain inside the original three-hour request deadline", async (t) => {
   let currentTime = Date.now();
   const prepared = await prepareRuntime(t, {
     mutate({ generationRole, kind, result }) {
-      if (kind === "generation" && generationRole === "healer") currentTime += 900_001;
+      if (kind === "generation" && generationRole === "healer") {
+        currentTime += (180 * 60 * 1_000) + 1;
+      }
       return result;
     },
   });
@@ -1880,11 +1991,161 @@ test("generation role exports remain inside the original generation deadline", a
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_PROCESS_TIMEOUT",
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        role: "healer",
+        stage: "role-transcript-export",
+      });
+      return true;
+    },
   );
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
     ["ses_fixture_planner", "ses_fixture_generator"],
+  );
+});
+
+test("each generation role keeps an independent thirty-minute run budget after a slow Planner", async (t) => {
+  const originalDateNow = Date.now;
+  let currentTimeMs = 1_000;
+  Date.now = () => currentTimeMs;
+  t.after(() => { Date.now = originalDateNow; });
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, result }) {
+      if (kind === "generation" && generationRole === "planner") {
+        currentTimeMs += 16 * 60 * 1_000;
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole, options }) => [generationRole, options.timeoutMs]),
+    [
+      ["planner", 30 * 60 * 1_000],
+      ["generator", 30 * 60 * 1_000],
+      ["healer", 30 * 60 * 1_000],
+    ],
+  );
+});
+
+test("a Generator managed-process timeout reports only its safe role-run boundary", async (t) => {
+  const secret = "TOP-SECRET-GENERATOR-TIMEOUT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, result }) {
+      if (kind !== "generation" || generationRole !== "generator") return result;
+      const error = new Error(secret);
+      error.code = "PROCESS_TIMEOUT";
+      error.stdout = secret;
+      error.stderr = secret;
+      error.stdoutBytes = 321;
+      error.stderrBytes = 123;
+      error.details = {
+        role: "planner",
+        stage: "role-transcript-settle",
+        transcript: secret,
+      };
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        role: "generator",
+        stage: "role-run",
+        stderrBytes: 123,
+        stdoutBytes: 321,
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator"],
+  );
+});
+
+test("request budget exhaustion before the sentinel parent export names that boundary", async (t) => {
+  const originalDateNow = Date.now;
+  let currentTimeMs = 1_000;
+  Date.now = () => currentTimeMs;
+  t.after(() => { Date.now = originalDateNow; });
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "planner") return result;
+      const completed = governedInspectorExitResult(options, result);
+      currentTimeMs += (180 * 60 * 1_000) + 1;
+      return completed;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        role: "planner",
+        stage: "parent-continuity-export",
+      });
+      return true;
+    },
+  );
+});
+
+test("request budget exhaustion while a role transcript settles names the settle boundary", async (t) => {
+  const originalDateNow = Date.now;
+  let currentTimeMs = 1_000;
+  Date.now = () => currentTimeMs;
+  t.after(() => { Date.now = originalDateNow; });
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      const exported = JSON.parse(result.stdout);
+      const [part] = exported.messages[0].parts;
+      part.state = {
+        status: "pending",
+        input: part.state.input,
+        raw: "fixture pending input",
+      };
+      currentTimeMs += (180 * 60 * 1_000) + 1;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        role: "planner",
+        stage: "role-transcript-settle",
+      });
+      return true;
+    },
   );
 });
 
@@ -2163,7 +2424,7 @@ test("generation reports the real role execution count across another role recov
   );
 });
 
-test("generation keeps the original deadline across a fresh-stage recovery", async (t) => {
+test("generation keeps the original three-hour deadline across a fresh-stage recovery", async (t) => {
   const originalDateNow = Date.now;
   let currentTimeMs = 1_000;
   let plannerExportCount = 0;
@@ -2187,7 +2448,7 @@ test("generation keeps the original deadline across a fresh-stage recovery", asy
         return outputResult(`${JSON.stringify(exported)}\n`);
       }
       if (kind === "delete" && sessionId === "ses_fixture_planner") {
-        currentTimeMs = 901_001;
+        currentTimeMs = 10_801_001;
       }
       return result;
     },
@@ -2198,13 +2459,88 @@ test("generation keeps the original deadline across a fresh-stage recovery", asy
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_PROCESS_TIMEOUT",
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        attempts: [{
+          attempt: 1,
+          errorClass: "target-bootstrap",
+          role: "planner",
+          toolClass: "setup",
+        }],
+        role: "planner",
+        stage: "next-role-budget",
+      });
+      return true;
+    },
   );
   assert.deepEqual(
     prepared.harness.calls
       .filter(({ kind }) => kind === "generation")
       .map(({ generationRole }) => generationRole),
     ["planner"],
+  );
+});
+
+test("a recovery-stage timeout retains the safe Generator failure that triggered recovery", async (t) => {
+  let plannerRunCount = 0;
+  let generatorExportCount = 0;
+  const secret = "TOP-SECRET-RECOVERY-SENTINEL";
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, result, sessionId }) {
+      if (kind === "generation" && generationRole === "planner") {
+        plannerRunCount += 1;
+        if (plannerRunCount === 2) {
+          const error = new Error(secret);
+          error.code = "PROCESS_TIMEOUT";
+          error.stdout = secret;
+          error.stderr = secret;
+          throw error;
+        }
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const part = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_setup_page",
+      );
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: secret,
+        time: { start: 1, end: 2 },
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        attempts: [{
+          attempt: 1,
+          errorClass: "target-bootstrap",
+          role: "generator",
+          toolClass: "setup",
+        }],
+        role: "planner",
+        stage: "role-run",
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner"],
   );
 });
 
@@ -3458,6 +3794,42 @@ test("profile v2 proves a value-free neutral capability and a resolvable officia
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("doctor stages the exact Windows Job Runner manifest and executable beside the MCP launcher", async (t) => {
+  let observed = null;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result }) {
+      if (kind !== "debug-config") return result;
+      const assetDirectory = path.dirname(options.env.AIAUTOTEST_MCP_LAUNCHER_PATH);
+      const manifestPath = path.join(assetDirectory, "intranet-windows-job-runner.manifest.json");
+      const executablePath = path.join(assetDirectory, "intranet-windows-job-runner.exe");
+      observed = {
+        manifest: await readFile(manifestPath).catch(() => null),
+        executable: await readFile(executablePath).catch(() => null),
+        manifestInfo: await lstat(manifestPath).catch(() => null),
+        executableInfo: await lstat(executablePath).catch(() => null),
+        environmentKeys: Object.keys(options.env),
+      };
+      return result;
+    },
+  });
+
+  assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
+  assert.ok(observed);
+  assert.deepEqual(observed.manifest, await readFile(windowsJobRunnerManifest));
+  assert.deepEqual(observed.executable, await readFile(windowsJobRunnerExecutable));
+  assert.equal(observed.manifestInfo?.isFile(), true);
+  assert.equal(observed.manifestInfo?.isSymbolicLink(), false);
+  assert.equal(observed.manifestInfo?.nlink, 1);
+  assert.equal(observed.executableInfo?.isFile(), true);
+  assert.equal(observed.executableInfo?.isSymbolicLink(), false);
+  assert.equal(observed.executableInfo?.nlink, 1);
+  assert.equal(
+    observed.environmentKeys.some((key) => /JOB_RUNNER_(?:EXE|MANIFEST|PATH)/u.test(key)),
+    false,
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("runtime captures environment once and tracks nested provider secret leaves for exfiltration", async (t) => {
   const authContent = JSON.stringify({
     fixtureProvider: {
@@ -4311,6 +4683,43 @@ test("post-Healer validation requires the official JSON reporter output file", a
   );
 });
 
+test("post-Healer validation timeout exposes only its governed validation boundary", async (t) => {
+  const secret = "TOP-SECRET-PLAYWRIGHT-TIMEOUT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const error = new Error(secret);
+      error.code = "PROCESS_TIMEOUT";
+      error.stdout = secret;
+      error.stderr = secret;
+      error.details = {
+        role: "planner",
+        stage: "role-run",
+        path: `C:\\private\\${secret}.spec.ts`,
+        prompt: secret,
+      };
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        role: "healer",
+        stage: "final-playwright-validation",
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("post-Healer test failure returns a dedicated safe Playwright validation error", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result }) {
@@ -4436,6 +4845,715 @@ test("the host serially dispatches the official Playwright roles through OpenCod
   for (const call of runCalls) {
     assert.doesNotMatch(call.options.stdin, /generation-completion|finalResponse/i);
     assert.equal(call.options.args.some((value) => value.includes("AUT-000001")), false);
+  }
+});
+
+test("completed governed role boundaries survive the managed Windows sentinel exit code", async (t) => {
+  const completedRoles = [];
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation") return result;
+      const stdout = jsonl(governedGenerationBoundaryEvents(result.stdout));
+      const inspection = typeof options.inspectChunk === "function"
+        ? options.inspectChunk({ stream: "stdout", chunk: Buffer.from(stdout, "utf8") })
+        : null;
+      if (inspection === MANAGED_PROCESS_COMPLETE) completedRoles.push(generationRole);
+      return {
+        ...outputResult(stdout),
+        exitCode: 1,
+        ...(inspection === MANAGED_PROCESS_COMPLETE
+          ? { completionReason: "output-inspector" }
+          : {}),
+      };
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.deepEqual(completedRoles, ["planner", "generator", "healer"]);
+  assert.deepEqual(output.roles.map(({ role }) => role), ["planner", "generator", "healer"]);
+  assert.equal(output.transcriptReceipt.generationEvidence.healer.officialValidation.status, "passed");
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
+    [
+      "ses_fixture_parent", "ses_fixture_planner",
+      "ses_fixture_parent", "ses_fixture_generator",
+      "ses_fixture_parent", "ses_fixture_healer",
+      "ses_fixture_parent",
+    ],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("matching stdout cannot excuse an ordinary nonzero OpenCode exit", async (t) => {
+  let inspectorClaimedCompletion = false;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result }) {
+      if (kind !== "generation") return result;
+      const stdout = jsonl(governedGenerationBoundaryEvents(result.stdout));
+      const inspection = options.inspectChunk({
+        stream: "stdout",
+        chunk: Buffer.from(stdout, "utf8"),
+      });
+      if (inspection === MANAGED_PROCESS_COMPLETE) inspectorClaimedCompletion = true;
+      return { ...outputResult(stdout), exitCode: 1 };
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_PROCESS_FAILED",
+  );
+
+  assert.equal(inspectorClaimedCompletion, true);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("inspector proof cannot override timeout abort or process-tree cleanup rejection", async (t) => {
+  const cases = [
+    ["PROCESS_TIMEOUT", "GENERATION_PROCESS_TIMEOUT"],
+    ["PROCESS_ABORTED", "GENERATION_CANCELLED"],
+    ["PROCESS_TREE_CLEANUP_FAILED", "GENERATION_PROCESS_CLEANUP_FAILED"],
+  ];
+  for (const [processCode, expectedCode] of cases) {
+    await t.test(processCode, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result }) {
+          if (kind !== "generation") return result;
+          const stdout = jsonl(governedGenerationBoundaryEvents(result.stdout));
+          assert.equal(
+            options.inspectChunk({ stream: "stdout", chunk: Buffer.from(stdout, "utf8") }),
+            MANAGED_PROCESS_COMPLETE,
+          );
+          const error = new Error("managed process rejected after cleanup policy");
+          error.code = processCode;
+          error.stdout = stdout;
+          error.stderr = "";
+          throw error;
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("the governed completion boundary survives JSONL and multibyte UTF-8 chunk splits", async (t) => {
+  const completedRoles = [];
+  const prepared = await prepareRuntime(t, {
+    mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation") return result;
+      const events = governedGenerationBoundaryEvents(result.stdout);
+      events.find(({ type }) => type === "text").part.text = "角色完成 🚀";
+      const stdout = jsonl(events);
+      const bytes = Buffer.from(stdout, "utf8");
+      const emojiIndex = bytes.indexOf(Buffer.from("🚀", "utf8"));
+      assert.ok(emojiIndex > 13);
+      const chunks = [
+        bytes.subarray(0, 13),
+        bytes.subarray(13, emojiIndex + 2),
+        bytes.subarray(emojiIndex + 2),
+      ];
+      let inspection;
+      for (const chunk of chunks) {
+        const observed = options.inspectChunk({ stream: "stdout", chunk });
+        if (observed === MANAGED_PROCESS_COMPLETE) inspection = observed;
+      }
+      if (inspection === MANAGED_PROCESS_COMPLETE) completedRoles.push(generationRole);
+      return {
+        ...outputResult(stdout),
+        exitCode: 1,
+        ...(inspection === MANAGED_PROCESS_COMPLETE
+          ? { completionReason: "output-inspector" }
+          : {}),
+      };
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.deepEqual(completedRoles, ["planner", "generator", "healer"]);
+  assert.equal(output.transcriptReceipt.status, "passed");
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("the governed JSONL inspector rejects an unbounded incomplete line", async (t) => {
+  let inspectorClaimedCompletion = false;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result }) {
+      if (kind !== "generation") return result;
+      for (let index = 0; index < 9; index += 1) {
+        const inspection = options.inspectChunk({
+          stream: "stdout",
+          chunk: Buffer.alloc(1024 * 1024, "x"),
+        });
+        if (inspection === MANAGED_PROCESS_COMPLETE) inspectorClaimedCompletion = true;
+      }
+      return { ...result, exitCode: 1 };
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_PROCESS_FAILED",
+  );
+
+  assert.equal(inspectorClaimedCompletion, false);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("a checkpoint without a final stop cannot terminate a governed role", async (t) => {
+  let inspectorClaimedCompletion = false;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result }) {
+      if (kind !== "generation") return result;
+      const stdout = jsonl(governedGenerationBoundaryEvents(result.stdout, { includeFinalStop: false }));
+      const inspection = options.inspectChunk({ stream: "stdout", chunk: Buffer.from(stdout, "utf8") });
+      if (inspection === MANAGED_PROCESS_COMPLETE) inspectorClaimedCompletion = true;
+      return {
+        ...outputResult(stdout),
+        exitCode: 1,
+        ...(inspection === MANAGED_PROCESS_COMPLETE
+          ? { completionReason: "output-inspector" }
+          : {}),
+      };
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_PROCESS_FAILED",
+  );
+
+  assert.equal(inspectorClaimedCompletion, false);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("only the exact governed task and final parent stop boundary can terminate a role", async (t) => {
+  const cases = [
+    ["wrong model", (events) => {
+      events.find(({ type }) => type === "tool_use").part.state.metadata.model.modelID = "wrong-model";
+    }],
+    ["wrong role", (events) => {
+      events.find(({ type }) => type === "tool_use").part.state.input.subagent_type = "wrong-role";
+    }],
+    ["wrong prompt", (events) => {
+      events.find(({ type }) => type === "tool_use").part.state.input.prompt += " changed";
+    }],
+    ["wrong parent", (events) => {
+      events.find(({ type }) => type === "tool_use").part.state.metadata.parentSessionId = "ses_fixture_wrong_parent";
+    }],
+    ["tool-calls finish", (events) => {
+      events.at(-1).part.reason = "tool-calls";
+    }],
+    ["other finish reason", (events) => {
+      events.at(-1).part.reason = "length";
+    }],
+    ["error after final stop in the same chunk", (events) => {
+      events.push({ type: "error", sessionID: events[0].sessionID, part: { type: "error" } });
+    }],
+    ["second task after final stop in the same chunk", (events) => {
+      events.push(structuredClone(events.find(({ type }) => type === "tool_use")));
+    }],
+    ["non-task tool after final stop in the same chunk", (events) => {
+      const tool = structuredClone(events.find(({ type }) => type === "tool_use"));
+      tool.part.tool = "read";
+      events.push(tool);
+    }],
+    ["terminal part missing sessionID", (events) => {
+      delete events.at(-1).part.sessionID;
+    }],
+    ["terminal part missing messageID", (events) => {
+      delete events.at(-1).part.messageID;
+    }],
+    ["terminal part wrong session", (events) => {
+      events.at(-1).part.sessionID = "ses_fixture_wrong_parent";
+    }],
+  ];
+
+  for (const [name, mutateEvents] of cases) {
+    await t.test(name, async (subtest) => {
+      let inspectorClaimedCompletion = false;
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result }) {
+          if (kind !== "generation") return result;
+          const events = governedGenerationBoundaryEvents(result.stdout);
+          mutateEvents(events);
+          const stdout = jsonl(events);
+          const inspection = options.inspectChunk({ stream: "stdout", chunk: Buffer.from(stdout, "utf8") });
+          if (inspection === MANAGED_PROCESS_COMPLETE) inspectorClaimedCompletion = true;
+          return {
+            ...outputResult(stdout),
+            exitCode: 1,
+            ...(inspection === MANAGED_PROCESS_COMPLETE
+              ? { completionReason: "output-inspector" }
+              : {}),
+          };
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_PROCESS_FAILED",
+      );
+
+      assert.equal(inspectorClaimedCompletion, false);
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("inspector completion never bypasses settled child authorization or lifecycle gates", async (t) => {
+  const cases = [
+    ["pending child export", "GENERATION_OPENCODE_EXPORT_TOOL_NOT_SETTLED", (exported) => {
+      const part = exported.messages[0].parts[0];
+      part.state = {
+        status: "pending",
+        input: part.state.input,
+        raw: "fixture pending input",
+      };
+    }],
+    ["unauthorized child tool", "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED", (exported) => {
+      exported.messages[0].parts[0].tool = "unreviewed_tool";
+    }],
+    ["invalid child lifecycle", "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID", (exported) => {
+      exported.messages[0].parts.reverse();
+    }],
+  ];
+
+  for (const [name, expectedCode, mutateExport] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind === "generation") return governedInspectorExitResult(options, result);
+          if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+          const exported = JSON.parse(result.stdout);
+          mutateExport(exported);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("role assistant errors fail closed for ordinary and inspector-owned generation", async (t) => {
+  for (const [name, inspectorOwned] of [["ordinary", false], ["inspector-owned", true]]) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind === "generation" && inspectorOwned) {
+            return governedInspectorExitResult(options, result);
+          }
+          if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+          const exported = JSON.parse(result.stdout);
+          exported.messages[0].info.error = { name: "FixtureRoleError" };
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_SESSION_ERROR",
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("parent assistant errors remain distinct from parent identity drift", async (t) => {
+  const cases = [
+    ["ordinary orchestrator error", "GENERATION_OPENCODE_SESSION_ERROR", (exported) => {
+      const summary = exported.messages.find(({ info }) => (
+        info.agent === "intranet-script-core-orchestrator"
+      ));
+      summary.info.error = { name: "FixtureParentError" };
+    }],
+    ["wrong task-carrier agent", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].info.agent = "fixture-wrong-agent";
+    }],
+  ];
+
+  for (const [name, expectedCode, mutateParent] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+          const exported = JSON.parse(result.stdout);
+          mutateParent(exported);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner", "generator", "healer"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("inspector completion requires an exact settled parent task carrier", async (t) => {
+  const cases = [
+    ["wrong carrier message", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].info.id = "msg_fixture_wrong_carrier";
+    }],
+    ["wrong carrier finish", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].info.finish = "stop";
+    }],
+    ["missing carrier completion", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      delete exported.messages[0].info.time.completed;
+    }],
+    ["carrier error", "GENERATION_OPENCODE_SESSION_ERROR", (exported) => {
+      exported.messages[0].info.error = { name: "FixtureError" };
+    }],
+    ["extra carrier part", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].parts.push({
+        id: "prt_fixture_extra_parent_text",
+        sessionID: "ses_fixture_parent",
+        messageID: exported.messages[0].info.id,
+        type: "text",
+        text: "extra",
+      });
+    }],
+    ["wrong task part message", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].parts[0].messageID = "msg_fixture_wrong_task_part";
+    }],
+  ];
+
+  for (const [name, expectedCode, mutateParent] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind === "generation") return governedInspectorExitResult(options, result);
+          if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+          const exported = JSON.parse(result.stdout);
+          mutateParent(exported);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("inspector completion binds the unique current terminal part after its task carrier", async (t) => {
+  const cases = [
+    ["missing terminal message", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages = exported.messages.filter(({ info }) => info.agent !== "intranet-script-core-orchestrator");
+    }],
+    ["stale terminal before current task", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const index = exported.messages.findIndex(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      const [terminal] = exported.messages.splice(index, 1);
+      exported.messages.unshift(terminal);
+    }],
+    ["wrong terminal message id", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      terminal.info.id = "msg_fixture_wrong_terminal";
+    }],
+    ["drifted terminal part", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      const part = terminal.parts.find(({ type }) => type === "step-finish");
+      if (part) part.cost += 1;
+    }],
+    ["post-stop terminal suffix", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      terminal.parts.push({
+        id: "prt_fixture_post_stop_text",
+        sessionID: terminal.info.sessionID,
+        messageID: terminal.info.id,
+        type: "text",
+        text: "late suffix",
+      });
+    }],
+    ["terminal assistant error", "GENERATION_OPENCODE_SESSION_ERROR", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      terminal.info.error = { name: "FixtureTerminalError" };
+    }],
+    ["unbound orchestrator error", "GENERATION_OPENCODE_SESSION_ERROR", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      exported.messages.push({
+        info: {
+          ...terminal.info,
+          id: "msg_fixture_unbound_error",
+          error: { name: "FixtureError" },
+        },
+        parts: [],
+      });
+    }],
+    ["post-bound orchestrator summary", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      appendFixtureParentSummary(exported, {
+        messageId: "msg_fixture_post_bound_text",
+        part: { type: "text", text: "persisted after the claimed boundary" },
+      });
+    }],
+    ["second stop summary", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      appendFixtureParentSummary(exported, {
+        messageId: "msg_fixture_second_stop",
+        part: {
+          type: "step-finish",
+          reason: "stop",
+          cost: 0,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      });
+    }],
+  ];
+
+  for (const [name, expectedCode, mutateParent] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind === "generation") return governedInspectorExitResult(options, result);
+          if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+          const exported = JSON.parse(result.stdout);
+          mutateParent(exported);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("each inspector-owned parent export preserves the already verified task prefix", async (t) => {
+  let parentExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind === "generation") return governedInspectorExitResult(options, result);
+      if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+      parentExportCount += 1;
+      if (parentExportCount !== 2) return result;
+      const exported = JSON.parse(result.stdout);
+      exported.messages[0].info.time.created += 1;
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH",
+  );
+
+  assert.equal(parentExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+    ["planner", "generator"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("the final parent export preserves every immediately accepted carrier and terminal part", async (t) => {
+  const cases = [
+    ["carrier drift", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      exported.messages[0].info.time.created += 1;
+    }],
+    ["terminal deletion", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const index = exported.messages.findIndex(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      exported.messages.splice(index, 1);
+    }],
+    ["terminal part drift", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      const part = terminal.parts.find(({ type }) => type === "step-finish");
+      if (part) part.tokens.output += 1;
+    }],
+    ["terminal text drift", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      const part = terminal.parts.find(({ type }) => type === "text");
+      if (part) part.text = "drifted after immediate acceptance";
+    }],
+    ["unbound orchestrator error", "GENERATION_OPENCODE_SESSION_ERROR", (exported) => {
+      const terminal = exported.messages.find(({ info }) => info.agent === "intranet-script-core-orchestrator");
+      exported.messages.push({
+        info: {
+          ...terminal.info,
+          id: "msg_fixture_final_unbound_error",
+          error: { name: "FixtureError" },
+        },
+        parts: [],
+      });
+    }],
+    ["post-bound orchestrator summary", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      appendFixtureParentSummary(exported, {
+        messageId: "msg_fixture_final_post_bound_text",
+        part: { type: "text", text: "persisted after the accepted boundary" },
+      });
+    }],
+    ["second stop summary", "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", (exported) => {
+      appendFixtureParentSummary(exported, {
+        messageId: "msg_fixture_final_second_stop",
+        part: {
+          type: "step-finish",
+          reason: "stop",
+          cost: 0,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      });
+    }],
+  ];
+
+  for (const [name, expectedCode, mutateFinal] of cases) {
+    await t.test(name, async (subtest) => {
+      let parentExportCount = 0;
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind === "generation") return governedInspectorExitResult(options, result);
+          if (kind !== "export" || sessionId !== "ses_fixture_parent") return result;
+          parentExportCount += 1;
+          if (parentExportCount !== 4) return result;
+          const exported = JSON.parse(result.stdout);
+          mutateFinal(exported);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === expectedCode,
+      );
+
+      assert.equal(parentExportCount, 4);
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("parent prefix continuity supports mixed ordinary and inspector-owned role exits", async (t) => {
+  const cases = [
+    ["ordinary then inspector", new Set(["generator"])],
+    ["inspector then ordinary then inspector", new Set(["planner", "healer"])],
+  ];
+
+  for (const [name, inspectorRoles] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ generationRole, kind, options, result }) {
+          return kind === "generation" && inspectorRoles.has(generationRole)
+            ? governedInspectorExitResult(options, result)
+            : result;
+        },
+      });
+      prepared.harness.reset();
+
+      const output = await prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      );
+
+      assert.equal(output.transcriptReceipt.status, "passed");
+      assert.deepEqual(
+        prepared.harness.calls.filter(({ kind }) => kind === "generation").map(({ generationRole }) => generationRole),
+        ["planner", "generator", "healer"],
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
   }
 });
 
@@ -4616,7 +5734,7 @@ test("ordinary initial generation always executes official Planner Generator Hea
   ]);
   assert.equal(
     output.transcriptReceipt.schemaVersion,
-    "intranet-opencode-transcript-receipt.v3",
+    "intranet-opencode-transcript-receipt.v4",
   );
   assert.deepEqual(
     prepared.harness.calls.filter(({ kind }) => kind === "export").map(({ sessionId }) => sessionId),
@@ -4630,8 +5748,9 @@ test("ordinary initial generation always executes official Planner Generator Hea
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("generation sends business input only over bounded stdin and returns the exact v3 receipt binding", async (t) => {
+test("generation sends business input only over bounded stdin and returns the exact v4 receipt binding", async (t) => {
   const prepared = await prepareRuntime(t);
+  assert.equal(prepared.runtime.diagnosis.supportedCombination.mcpLauncherDigest, undefined);
   prepared.harness.reset();
   const request = fixtureGenerationRequest(prepared.profile.generationProfile);
   const output = await prepared.runtime.scriptDevelopment.develop(request);
@@ -4640,7 +5759,37 @@ test("generation sends business input only over bounded stdin and returns the ex
   assert.deepEqual(Object.keys(output.transcriptReceipt).sort(), [
     "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
   ]);
-  assert.equal(output.transcriptReceipt.schemaVersion, "intranet-opencode-transcript-receipt.v3");
+  assert.equal(output.transcriptReceipt.schemaVersion, "intranet-opencode-transcript-receipt.v4");
+  assert.equal(
+    prepared.runtime.diagnosis.doctorReceipt.windowsJobRunnerContractVersion,
+    "intranet-windows-job-runner.v1",
+  );
+  assert.equal(
+    prepared.runtime.diagnosis.doctorReceipt.windowsJobRunnerManifestDigest,
+    windowsJobRunnerManifestDigest,
+  );
+  assert.equal(
+    prepared.runtime.diagnosis.doctorReceipt.windowsJobRunnerExecutableDigest,
+    windowsJobRunnerExecutableDigest,
+  );
+  assert.deepEqual(
+    Object.keys(prepared.runtime.diagnosis.doctorReceipt)
+      .filter((key) => key.startsWith("windowsJobRunner"))
+      .sort(),
+    [
+      "windowsJobRunnerContractVersion",
+      "windowsJobRunnerExecutableDigest",
+      "windowsJobRunnerManifestDigest",
+    ],
+  );
+  assert.deepEqual(
+    prepared.runtime.diagnosis.doctorReceipt.capabilityBinding.windowsJobRunner,
+    {
+      contractVersion: "intranet-windows-job-runner.v1",
+      executableDigest: windowsJobRunnerExecutableDigest,
+      manifestDigest: windowsJobRunnerManifestDigest,
+    },
+  );
   assert.deepEqual(Object.keys(output.transcriptReceipt.bindings).sort(), [
     "combinationDigest", "configDigest", "generationRequestDigest", "inputDigest",
     "outputDigest", "profileDigest", "promptSetDigest", "roleContractDigest",
@@ -4660,6 +5809,16 @@ test("generation sends business input only over bounded stdin and returns the ex
     output.transcriptReceipt.generationEvidence.generator.checkpoint.sha256,
     rawDigest(output.spec.content),
   );
+  assert.deepEqual(output.transcriptReceipt.generationEvidence.generator.setupBinding, {
+    schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+    source: "product-mcp-bridge",
+    launcherDigest: rawDigest(await readFile(mcpLauncher)),
+    planDigest: rawDigest(output.plan.content),
+    project: "chromium",
+    seedDigest: seedSha256,
+    seedPath: "tests/seed.spec.ts",
+    windowsJobRunnerManifestDigest,
+  });
   assert.equal(
     output.transcriptReceipt.generationEvidence.healer.lastMcpRunInputDigest,
     digest({
@@ -4669,7 +5828,7 @@ test("generation sends business input only over bounded stdin and returns the ex
   );
   assert.equal(
     output.transcriptReceipt.generationEvidence.schemaVersion,
-    "intranet-opencode-generation-evidence.v3",
+    "intranet-opencode-generation-evidence.v4",
   );
   assert.equal(output.transcriptReceipt.generationEvidence.healer.changedSpec, false);
   assert.equal(
@@ -4709,17 +5868,28 @@ test("generation sends business input only over bounded stdin and returns the ex
   const validated = await prepared.runtime.scriptDevelopment.validate({ request, output });
   assert.deepEqual(validated.transcriptReceipt, output.transcriptReceipt);
 
-  const legacy = structuredClone(output);
-  legacy.transcriptReceipt.schemaVersion = "intranet-opencode-transcript-receipt.v2";
-  legacy.transcriptReceipt.roles = legacy.transcriptReceipt.roles.map(({ role, status }) => ({
-    role,
-    status,
-  }));
-  legacy.transcriptReceipt.digest = digest(Object.fromEntries(
-    Object.entries(legacy.transcriptReceipt).filter(([key]) => key !== "digest"),
-  ));
-  const validatedLegacy = await prepared.runtime.scriptDevelopment.validate({ request, output: legacy });
-  assert.deepEqual(validatedLegacy.transcriptReceipt, legacy.transcriptReceipt);
+  for (const legacyVersion of [
+    "intranet-opencode-transcript-receipt.v2",
+    "intranet-opencode-transcript-receipt.v3",
+  ]) {
+    const downgraded = structuredClone(output);
+    downgraded.transcriptReceipt.schemaVersion = legacyVersion;
+    downgraded.transcriptReceipt.generationEvidence.schemaVersion = "intranet-opencode-generation-evidence.v3";
+    delete downgraded.transcriptReceipt.generationEvidence.generator.setupBinding;
+    if (legacyVersion.endsWith(".v2")) {
+      downgraded.transcriptReceipt.roles = downgraded.transcriptReceipt.roles.map(({ role, status }) => ({
+        role,
+        status,
+      }));
+    }
+    downgraded.transcriptReceipt.digest = digest(Object.fromEntries(
+      Object.entries(downgraded.transcriptReceipt).filter(([key]) => key !== "digest"),
+    ));
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.validate({ request, output: downgraded }),
+      (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    );
+  }
 
   const rebound = structuredClone(output);
   rebound.transcriptReceipt.bindings.outputDigest = "f".repeat(64);
@@ -4730,6 +5900,29 @@ test("generation sends business input only over bounded stdin and returns the ex
     prepared.runtime.scriptDevelopment.validate({ request, output: rebound }),
     (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
   );
+
+  const setupBindingMutations = [
+    (binding) => { binding.launcherDigest = "f".repeat(64); },
+    (binding) => { binding.planDigest = "f".repeat(64); },
+    (binding) => { binding.project = "unreviewed"; },
+    (binding) => { binding.seedDigest = "f".repeat(64); },
+    (binding) => { binding.seedPath = "tests/unreviewed.spec.ts"; },
+    (binding) => { binding.windowsJobRunnerManifestDigest = "f".repeat(64); },
+    (binding) => { binding.source = "model-tool-input"; },
+    (binding) => { binding.schemaVersion = "intranet-opencode-mcp-setup-binding.v0"; },
+    (binding) => { binding.unreviewed = true; },
+  ];
+  for (const mutateBinding of setupBindingMutations) {
+    const tampered = structuredClone(output);
+    mutateBinding(tampered.transcriptReceipt.generationEvidence.generator.setupBinding);
+    tampered.transcriptReceipt.digest = digest(Object.fromEntries(
+      Object.entries(tampered.transcriptReceipt).filter(([key]) => key !== "digest"),
+    ));
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.validate({ request, output: tampered }),
+      (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    );
+  }
 });
 
 test("a clean Healer may inspect before and after its exact-spec test_run", async (t) => {
@@ -4803,7 +5996,12 @@ test("Planner export must carry the exact official 1.61 save schema and rendered
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+    (error) => (
+      error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID"
+      && error?.details?.role === "planner"
+      && error?.details?.predicate === "PLANNER_LIFECYCLE_INVALID"
+      && error?.details?.statusCategory === "completed"
+    ),
   );
 });
 
@@ -4836,7 +6034,160 @@ test("Planner accepts an official plan with more than one hundred steps", async 
   assert.equal(output.plan.content, planContent);
 });
 
-test("Generator must read the exact saved plan before setup", async (t) => {
+test("Generator binds a completed setup to the verified staged plan when OpenCode exports malformed wrapper input", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const setup = exported.messages[0].parts.find(({ tool }) => (
+        tool === "playwright-test_generator_setup_page"
+      ));
+      setup.state.input = { value: '{"plan":"unterminated' };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.planDigest,
+    rawDigest(output.plan.content),
+  );
+  assert.deepEqual(output.transcriptReceipt.generationEvidence.generator.setupBinding, {
+    schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+    source: "product-mcp-bridge",
+    launcherDigest: rawDigest(await readFile(mcpLauncher)),
+    planDigest: rawDigest(output.plan.content),
+    project: "chromium",
+    seedDigest: seedSha256,
+    seedPath: "tests/seed.spec.ts",
+    windowsJobRunnerManifestDigest,
+  });
+  assert.equal(JSON.stringify(output.transcriptReceipt).includes("unterminated"), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator accepts the schema-valid product-bound setup placeholder as non-authoritative input", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const setup = exported.messages[0].parts.find(({ tool }) => (
+        tool === "playwright-test_generator_setup_page"
+      ));
+      setup.state.input = {
+        plan: "product-bound",
+        project: "chromium",
+        seedFile: "tests/seed.spec.ts",
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.setupBinding.planDigest,
+    rawDigest(output.plan.content),
+  );
+  assert.equal(JSON.stringify(output.transcriptReceipt).includes("product-bound"), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator rejects staged plan byte drift after the verified Planner checkpoint", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind === "generation" && generationRole === "generator") {
+        await writeFile(
+          path.join(options.cwd, "plans", "AUT-000001.plan.md"),
+          `${officialFixturePlanContent()}\n`,
+          "utf8",
+        );
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGED_OUTPUT_INVALID",
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator rejects a staged product MCP launcher identity change", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind === "generation" && generationRole === "generator") {
+        await writeFile(options.env.AIAUTOTEST_MCP_LAUNCHER_PATH, "changed launcher\n", "utf8");
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "GENERATION_OPENCODE_STAGE_IMMUTABLE_INPUT_CHANGED",
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("generation role runs expose the verified plan contract only at the product-owned MCP boundary", async (t) => {
+  const prepared = await prepareRuntime(t);
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  const roleCalls = prepared.harness.calls.filter(({ kind }) => kind === "generation");
+  assert.deepEqual(roleCalls.map(({ generationRole }) => generationRole), [
+    "planner", "generator", "healer",
+  ]);
+  for (const call of roleCalls) {
+    assert.equal(call.options.env.AIAUTOTEST_MCP_ROLE, call.generationRole);
+    if (call.generationRole === "generator") {
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_PATH, "plans/AUT-000001.plan.md");
+      assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_PATH, "tests/seed.spec.ts");
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PROJECT, "chromium");
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_SHA256, rawDigest(officialFixturePlanContent()));
+      assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_SHA256, seedSha256);
+      assert.match(call.options.stdin, /Call generator_setup_page exactly once with/u);
+      assert.match(call.options.stdin, /plan "product-bound"/u);
+      assert.match(call.options.stdin, /product-owned MCP boundary .*verified saved plan/u);
+      assert.doesNotMatch(call.options.stdin, /plan equal to the complete exact plan file contents/u);
+      assert.doesNotMatch(call.options.stdin, /official search\/read tools to read/u);
+    } else {
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_PATH, undefined);
+      assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_PATH, undefined);
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PROJECT, undefined);
+      assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_SHA256, undefined);
+      assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_SHA256, undefined);
+    }
+  }
+  for (const call of prepared.harness.calls.filter(({ kind }) => kind === "export")) {
+    assert.equal(call.options.env.AIAUTOTEST_MCP_ROLE, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_PATH, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_PATH, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_MCP_PROJECT, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_SHA256, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_SHA256, undefined);
+  }
+});
+
+test("Generator may rely on the product-owned MCP boundary without copying or reading the plan", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
       if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
@@ -4846,12 +6197,330 @@ test("Generator must read the exact saved plan before setup", async (t) => {
     },
   });
   prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(
+    output.transcriptReceipt.generationEvidence.generator.planDigest,
+    rawDigest(output.plan.content),
+  );
+});
+
+test("Generator lifecycle failures expose only bounded sequence evidence", async (t) => {
+  const planPath = "plans/AUT-000001.plan.md";
+  const seedPath = "tests/seed.spec.ts";
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const readPlan = ["read", { filePath: planPath }];
+  const setup = ["playwright-test_generator_setup_page", {
+    plan: officialFixturePlanContent(),
+    project: "chromium",
+    seedFile: seedPath,
+  }];
+  const readLog = ["playwright-test_generator_read_log", {}];
+  const write = ["playwright-test_generator_write_test", { code: "test('safe');", fileName: specPath }];
+  const cases = [
+    ["setup count", [readPlan, readLog, write], "SETUP_COUNT_INVALID", { setup: 0 }],
+    ["duplicate setup", [readPlan, setup, setup, readLog, write], "SETUP_COUNT_INVALID", { setup: 2 }],
+    ["setup order", [setup, readPlan, readLog, write], "SETUP_ORDER_INVALID"],
+    ["read_log count", [readPlan, setup, write], "READ_LOG_COUNT_INVALID", { readLog: 0 }],
+    ["read_log order", [readPlan, setup, readLog, ["read", { filePath: "README.md" }], write], "READ_LOG_ORDER_INVALID"],
+    ["write count", [readPlan, setup, readLog], "WRITE_COUNT_INVALID", { write: 0 }],
+    ["write not last", [readPlan, setup, readLog, write, ["read", { filePath: "README.md" }]], "WRITE_NOT_LAST"],
+    ["read_log input", [readPlan, setup, [readLog[0], { path: "C:\\private\\TOP-SECRET.log" }], write], "READ_LOG_INPUT_INVALID"],
+    ["read_log input before intervening order drift", [readPlan, setup,
+      [readLog[0], { path: "C:\\private\\TOP-SECRET.log" }],
+      ["read", { filePath: "README.md" }], write], "READ_LOG_INPUT_INVALID"],
+    ["write input", [readPlan, setup, readLog, [write[0], {
+      code: "TOP-SECRET-CONTENT",
+      fileName: "C:\\private\\TOP-SECRET.spec.ts",
+    }]], "WRITE_INPUT_INVALID"],
+    ["write input before trailing order drift", [readPlan, setup, readLog, [write[0], {
+      code: "TOP-SECRET-CONTENT",
+      fileName: "C:\\private\\TOP-SECRET.spec.ts",
+    }], ["read", { filePath: "README.md" }]], "WRITE_INPUT_INVALID"],
+  ];
+
+  for (const [name, tools, predicate, counts] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+          return replaceExportedTools(result, tools);
+        },
+      });
+      prepared.harness.reset();
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => {
+          assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID");
+          assert.equal(error?.details?.role, "generator");
+          assert.equal(error?.details?.predicate, predicate);
+          assert.equal(error?.details?.statusCategory, "completed");
+          if (counts) assert.deepEqual(error.details.counts, counts);
+          if (Object.hasOwn(error.details, "eventIndex")) {
+            assert.equal(Number.isSafeInteger(error.details.eventIndex), true);
+            assert.equal(error.details.eventIndex >= 0, true);
+          }
+          for (const value of Object.values(error.details.counts || {})) {
+            assert.equal(Number.isSafeInteger(value), true);
+            assert.equal(value >= 0, true);
+          }
+          assert.deepEqual(
+            Object.keys(error.details).filter((key) => (
+              !["counts", "eventIndex", "predicate", "role", "statusCategory"].includes(key)
+            )),
+            [],
+          );
+          const observable = JSON.stringify(error.details);
+          assert.equal(observable.includes("TOP-SECRET"), false);
+          assert.equal(observable.includes("private"), false);
+          assert.equal(observable.includes(planPath), false);
+          assert.equal(observable.includes(specPath), false);
+          return true;
+        },
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("Generator accepts the exact staged plan as an absolute OpenCode read path", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input = {
+        filePath: path.join(options.cwd, "plans", "AUT-000001.plan.md"),
+        offset: 1,
+        limit: 200,
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator accepts the exact staged plan as a canonical forward-slash absolute path", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input.filePath = path.join(
+        options.cwd,
+        "plans",
+        "AUT-000001.plan.md",
+      ).replaceAll("\\", "/");
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator accepts OpenCode's zero offset for the exact staged plan", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input = {
+        filePath: path.join(options.cwd, "plans", "AUT-000001.plan.md"),
+        offset: 0,
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator does not treat a non-reading plan slice as its required first-line anchor", async (t) => {
+  const cases = [
+    ["offset after the first line", { offset: 2 }],
+    ["zero-line limit", { limit: 0 }],
+  ];
+
+  for (const [name, slice] of cases) {
+    await t.test(name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+          const exported = JSON.parse(result.stdout);
+          const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+          planRead.state.input = { filePath: "plans/AUT-000001.plan.md", ...slice };
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+      );
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
+});
+
+test("Generator may make an exact sliced plan read in addition to its first-line anchor", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const [message] = exported.messages;
+      const slicedRead = structuredClone(message.parts.find(({ tool }) => tool === "read"));
+      slicedRead.id = "prt_fixture_sliced_plan_read";
+      slicedRead.callID = "call_fixture_sliced_plan_read";
+      slicedRead.state.input = { filePath: "plans/AUT-000001.plan.md", offset: 2, limit: 1 };
+      message.parts.splice(1, 0, slicedRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator rejects an absolute plan read path containing traversal", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, options, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input.filePath = [
+        options.cwd,
+        "plans",
+        "..",
+        "plans",
+        "AUT-000001.plan.md",
+      ].join(path.sep);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
   await assert.rejects(
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
     (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
   );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Generator confines absolute plan reads to the exact governed input contract", async (t) => {
+  const fixtures = [
+    {
+      name: "outside stage",
+      input: ({ cwd }) => ({ filePath: path.join(path.dirname(cwd), "outside.plan.md") }),
+    },
+    {
+      name: "different file in stage",
+      input: ({ cwd }) => ({ filePath: path.join(cwd, "plans", "OTHER.plan.md") }),
+    },
+    ...(process.platform === "win32" ? [{
+      name: "mixed path separators",
+      input: ({ cwd }) => ({
+        filePath: `${cwd}${path.sep}plans/AUT-000001.plan.md`,
+      }),
+    }] : []),
+    {
+      name: "explicit dot path segment",
+      input: ({ cwd }) => ({
+        filePath: [cwd, "plans", ".", "AUT-000001.plan.md"].join(path.sep),
+      }),
+    },
+    {
+      name: "wrong filePath type",
+      input: () => ({ filePath: 42 }),
+    },
+    {
+      name: "wrong slice option type",
+      input: ({ cwd }) => ({
+        filePath: path.join(cwd, "plans", "AUT-000001.plan.md"),
+        offset: "1",
+      }),
+    },
+    {
+      name: "negative limit",
+      input: ({ cwd }) => ({
+        filePath: path.join(cwd, "plans", "AUT-000001.plan.md"),
+        limit: -1,
+      }),
+    },
+    {
+      name: "unsafe integer limit",
+      input: ({ cwd }) => ({
+        filePath: path.join(cwd, "plans", "AUT-000001.plan.md"),
+        limit: Number.MAX_SAFE_INTEGER + 1,
+      }),
+    },
+    {
+      name: "unknown input key",
+      input: ({ cwd }) => ({
+        filePath: path.join(cwd, "plans", "AUT-000001.plan.md"),
+        unexpected: true,
+      }),
+    },
+  ];
+
+  for (const fixture of fixtures) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, options, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+          const exported = JSON.parse(result.stdout);
+          const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+          planRead.state.input = fixture.input(options);
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+      );
+      assert.equal(prepared.harness.sessions.size, 0);
+      assert.deepEqual(await readdir(prepared.stagingRoot), []);
+    });
+  }
 });
 
 test("Generator may reread the exact saved plan before setup", async (t) => {
@@ -5148,7 +6817,12 @@ test("Healer rejects unconfined edits and missing official validation milestones
         prepared.runtime.scriptDevelopment.develop(
           fixtureGenerationRequest(prepared.profile.generationProfile),
         ),
-        (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+        (error) => (
+          error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID"
+          && error?.details?.role === "healer"
+          && error?.details?.predicate === "HEALER_LIFECYCLE_INVALID"
+          && error?.details?.statusCategory === "completed"
+        ),
       );
       assert.equal(prepared.harness.sessions.size, 0);
       assert.deepEqual(await readdir(prepared.stagingRoot), []);
@@ -5513,6 +7187,26 @@ test("doctor fails closed on effective-config, model, MCP and auth preflight dri
             if (part.type === "text") part.text = "Probe ran, but the challenge is absent.";
           }
         }
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      },
+    },
+    {
+      name: "probe child reports an assistant error after the fresh nonce",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      mutate({ kind, result, sessionId }) {
+        if (kind !== "export" || sessionId !== "ses_fixture_probe") return result;
+        const exported = JSON.parse(result.stdout);
+        exported.messages[0].info.error = { name: "FixtureProbeError" };
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      },
+    },
+    {
+      name: "probe parent reports an orchestrator assistant error",
+      blocker: "GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED",
+      mutate({ kind, result, sessionId }) {
+        if (kind !== "export" || sessionId !== "ses_fixture_preflight") return result;
+        const exported = JSON.parse(result.stdout);
+        exported.messages.at(-1).info.error = { name: "FixtureProbeParentError" };
         return outputResult(`${JSON.stringify(exported)}\n`);
       },
     },
@@ -5928,6 +7622,85 @@ test("corrupt or missing manifest, shipped assets and profile inputs produce sta
   assert.deepEqual(corruptProfile.diagnosis.blockers, ["GENERATION_PROFILE_INVALID"]);
 });
 
+test("runtime loads the supported Windows Job Runner only from stable single-link x64 assets", async (t) => {
+  const cases = [
+    {
+      name: "hardlinked manifest",
+      async mutate(workspaceRoot) {
+        const asset = path.join(workspaceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json");
+        await link(asset, `${asset}.peer`);
+      },
+    },
+    {
+      name: "hardlinked source",
+      async mutate(workspaceRoot) {
+        const asset = path.join(workspaceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.cs");
+        await link(asset, `${asset}.peer`);
+      },
+    },
+    {
+      name: "hardlinked executable",
+      async mutate(workspaceRoot) {
+        const asset = path.join(workspaceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe");
+        await link(asset, `${asset}.peer`);
+      },
+    },
+    {
+      name: "support manifest digest mismatch",
+      async mutate(workspaceRoot) {
+        const supportPath = path.join(workspaceRoot, "config", "intranet-opencode-supported-combinations.json");
+        const support = JSON.parse(await readFile(supportPath, "utf8"));
+        support.combinations[0].windowsJobRunnerManifestDigest = "f".repeat(64);
+        await writeFile(supportPath, `${JSON.stringify(support, null, 2)}\n`, "utf8");
+      },
+    },
+    {
+      name: "support protocol mismatch",
+      async mutate(workspaceRoot) {
+        const supportPath = path.join(workspaceRoot, "config", "intranet-opencode-supported-combinations.json");
+        const support = JSON.parse(await readFile(supportPath, "utf8"));
+        support.combinations[0].windowsJobRunnerContractVersion = "intranet-windows-job-runner.v0";
+        await writeFile(supportPath, `${JSON.stringify(support, null, 2)}\n`, "utf8");
+      },
+    },
+    {
+      name: "digest-consistent non-x64 executable",
+      async mutate(workspaceRoot) {
+        const bin = path.join(workspaceRoot, "config", "intranet-opencode", "bin");
+        const executablePath = path.join(bin, "intranet-windows-job-runner.exe");
+        const manifestPath = path.join(bin, "intranet-windows-job-runner.manifest.json");
+        const supportPath = path.join(workspaceRoot, "config", "intranet-opencode-supported-combinations.json");
+        const executable = Buffer.from("not-a-pe32-plus-x64-executable", "utf8");
+        const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+        manifest.executable.bytes = executable.length;
+        manifest.executable.sha256 = rawDigest(executable);
+        const manifestSource = `${JSON.stringify(manifest, null, 2)}\n`;
+        const support = JSON.parse(await readFile(supportPath, "utf8"));
+        support.combinations[0].windowsJobRunnerManifestDigest = rawDigest(manifestSource);
+        await writeFile(executablePath, executable);
+        await writeFile(manifestPath, manifestSource, "utf8");
+        await writeFile(supportPath, `${JSON.stringify(support, null, 2)}\n`, "utf8");
+      },
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const prepared = await prepareRuntime(subtest, {
+        isolateWorkspace: true,
+        runPreflight: false,
+        simpleRuntime: true,
+        beforeRuntime: ({ workspaceRoot }) => fixture.mutate(workspaceRoot),
+      });
+      assert.deepEqual(
+        prepared.runtime.diagnosis.blockers,
+        ["GENERATION_WINDOWS_JOB_RUNNER_INVALID"],
+      );
+      assert.equal(prepared.harness.calls.length, 0);
+    });
+  }
+});
+
 test("missing governed Planner output fails before later roles and removes every session and stage", async (t) => {
   const prepared = await prepareRuntime(t, {
     async mutate({ generationRole, kind, options, result }) {
@@ -6051,6 +7824,37 @@ test("stage manifest rehashes immutable config, prompts, seed and Playwright con
   assert.equal(prepared.harness.sessions.size, 0);
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
+
+for (const immutableJobAsset of [
+  "intranet-windows-job-runner.manifest.json",
+  "intranet-windows-job-runner.exe",
+]) {
+  test(`stage manifest rehashes immutable Windows Job Runner asset ${immutableJobAsset}`, async (t) => {
+    const prepared = await prepareRuntime(t, {
+      mutate: async ({ kind, options, result }) => {
+        if (kind !== "generation") return result;
+        await writeFile(
+          path.join(
+            path.dirname(options.env.AIAUTOTEST_MCP_LAUNCHER_PATH),
+            immutableJobAsset,
+          ),
+          "drifted staged Job Runner asset",
+          "utf8",
+        );
+        return result;
+      },
+    });
+    prepared.harness.reset();
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => error?.code === "GENERATION_OPENCODE_STAGE_IMMUTABLE_INPUT_CHANGED",
+    );
+    assert.equal(prepared.harness.sessions.size, 0);
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
 
 test("stage manifest permits only the explicitly enumerated Playwright last-run state", async (t) => {
   const prepared = await prepareRuntime(t, {
@@ -6557,7 +8361,9 @@ async function prepareRuntime(t, {
   beforeInvoke,
   beforeRuntime,
   fakeOpenCodeVersion = "1.18.9",
+  getWindowsBuild,
   isProcessAlive,
+  isolateWorkspace = false,
   mutate,
   now,
   runPreflight = true,
@@ -6577,6 +8383,26 @@ async function prepareRuntime(t, {
   const playwrightSpecParserPath = path.join(playwrightRuntimeRoot, "lib", "transform", "babelBundle.js");
   const playwrightCliPath = path.join(playwrightPackageRoot, "cli.js");
   const stagingRoot = path.join(temporaryRoot, "staging");
+  const runtimeWorkspaceRoot = isolateWorkspace
+    ? path.join(temporaryRoot, "workspace")
+    : root;
+  if (isolateWorkspace) {
+    await mkdir(path.join(runtimeWorkspaceRoot, "config"), { recursive: true });
+    await mkdir(path.join(runtimeWorkspaceRoot, "src", "data"), { recursive: true });
+    await cp(
+      path.join(root, "config", "intranet-opencode"),
+      path.join(runtimeWorkspaceRoot, "config", "intranet-opencode"),
+      { recursive: true },
+    );
+    await copyFile(
+      path.join(root, "config", "intranet-opencode-supported-combinations.json"),
+      path.join(runtimeWorkspaceRoot, "config", "intranet-opencode-supported-combinations.json"),
+    );
+    await copyFile(
+      path.join(root, "src", "data", "testData.ts"),
+      path.join(runtimeWorkspaceRoot, "src", "data", "testData.ts"),
+    );
+  }
   let resolvedProfile = simpleRuntime
     ? null
     : (typeof profile === "function"
@@ -6694,15 +8520,22 @@ async function prepareRuntime(t, {
   }
   await mkdir(stagingRoot, { recursive: true });
   if (typeof beforeRuntime === "function") {
-    await beforeRuntime({ env, profile: resolvedProfile, stagingRoot, temporaryRoot });
+    await beforeRuntime({
+      env,
+      profile: resolvedProfile,
+      stagingRoot,
+      temporaryRoot,
+      workspaceRoot: runtimeWorkspaceRoot,
+    });
   }
   const harness = createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPath, mutate });
   const runtimeEnv = wrapEnv(env);
   const runtime = await createInstalledOpenCodeRuntime({
-    workspaceRoot: root,
+    workspaceRoot: runtimeWorkspaceRoot,
     env: runtimeEnv,
     ...(now ? { now } : {}),
     ...(isProcessAlive ? { isProcessAlive } : {}),
+    ...(getWindowsBuild ? { getWindowsBuild } : {}),
     ...(simpleRuntime && !useDefaultCliProbe ? {
       async probeCliIdentity() {
         const source = await readFile(cliPath);
@@ -6736,6 +8569,7 @@ async function prepareRuntime(t, {
     runtime,
     stagingRoot,
     temporaryRoot,
+    workspaceRoot: runtimeWorkspaceRoot,
   };
 }
 
@@ -7731,6 +9565,110 @@ function parseEvents(stdout) {
       return [];
     }
   });
+}
+
+function appendFixtureParentSummary(exported, { messageId, part }) {
+  const terminal = exported.messages.find(({ info }) => (
+    info.agent === "intranet-script-core-orchestrator"
+  ));
+  exported.messages.push({
+    info: {
+      ...terminal.info,
+      id: messageId,
+      time: { created: 99 },
+    },
+    parts: [{
+      id: `prt_${messageId}`,
+      sessionID: terminal.info.sessionID,
+      messageID: messageId,
+      ...part,
+    }],
+  });
+}
+
+function governedGenerationBoundaryEvents(stdout, { includeFinalStop = true } = {}) {
+  const sourceEvents = parseEvents(stdout);
+  const taskEvent = structuredClone(sourceEvents.find(({ type }) => type === "tool_use"));
+  const parentSessionId = taskEvent.sessionID;
+  const roleIndex = ["ses_fixture_planner", "ses_fixture_generator", "ses_fixture_healer"]
+    .indexOf(taskEvent.part.state.metadata.sessionId);
+  assert.notEqual(roleIndex, -1);
+  const terminalMessageId = `msg_fixture_parent_summary_${roleIndex}`;
+  taskEvent.part.id ||= "prt_fixture_governed_task";
+  taskEvent.part.messageID ||= "msg_fixture_governed_task";
+  taskEvent.part.callID ||= "call_fixture_governed_task";
+  const stepStart = {
+    type: "step_start",
+    sessionID: parentSessionId,
+    part: {
+      id: "prt_fixture_task_step_start",
+      sessionID: parentSessionId,
+      messageID: terminalMessageId,
+      type: "step-start",
+    },
+  };
+  const events = [
+    taskEvent,
+    stepStart,
+    {
+      type: "text",
+      sessionID: parentSessionId,
+      part: {
+        id: "prt_fixture_summary_text",
+        sessionID: parentSessionId,
+        messageID: terminalMessageId,
+        type: "text",
+        text: "governed role complete",
+      },
+    },
+  ];
+  if (!includeFinalStop) return events;
+  events.push(
+    fixtureStepFinishEvent({
+      id: `parent_summary_${roleIndex}`,
+      messageID: terminalMessageId,
+      parentSessionId,
+      reason: "stop",
+    }),
+  );
+  return events;
+}
+
+function fixtureStepFinishEvent({ id, messageID, parentSessionId, reason }) {
+  return {
+    type: "step_finish",
+    sessionID: parentSessionId,
+    part: {
+      id: `prt_fixture_${id}_step_finish`,
+      sessionID: parentSessionId,
+      messageID,
+      type: "step-finish",
+      reason,
+      cost: 0,
+      tokens: {
+        input: 1,
+        output: 1,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    },
+  };
+}
+
+function jsonl(events) {
+  return `${events.map(JSON.stringify).join("\n")}\n`;
+}
+
+function governedInspectorExitResult(options, result) {
+  const stdout = jsonl(governedGenerationBoundaryEvents(result.stdout));
+  const inspection = options.inspectChunk({ stream: "stdout", chunk: Buffer.from(stdout, "utf8") });
+  return {
+    ...outputResult(stdout),
+    exitCode: 1,
+    ...(inspection === MANAGED_PROCESS_COMPLETE
+      ? { completionReason: "output-inspector" }
+      : {}),
+  };
 }
 
 function expandIntoBalancedSteps(result) {

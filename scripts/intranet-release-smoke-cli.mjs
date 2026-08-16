@@ -40,6 +40,24 @@ const MCP_LAUNCHER_RELATIVE_PATH = path.join(
   "bin",
   "playwright-mcp-launcher.mjs",
 );
+const WINDOWS_JOB_RUNNER_SOURCE_RELATIVE_PATH = path.join(
+  "config",
+  "intranet-opencode",
+  "bin",
+  "intranet-windows-job-runner.cs",
+);
+const WINDOWS_JOB_RUNNER_EXECUTABLE_RELATIVE_PATH = path.join(
+  "config",
+  "intranet-opencode",
+  "bin",
+  "intranet-windows-job-runner.exe",
+);
+const WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH = path.join(
+  "config",
+  "intranet-opencode",
+  "bin",
+  "intranet-windows-job-runner.manifest.json",
+);
 const STAGE_OWNER_RELATIVE_PATH = ".aiautotest-stage-owner.json";
 const RELEASE_SMOKE_FULL_PHASES = Object.freeze(["planner", "generator", "healer"]);
 const RELEASE_SMOKE_FULL_EXPORT_STATES = freezeTracePairs([
@@ -643,7 +661,18 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     browserPath: path.join(releaseRoot, "runtime", "playwright-browsers"),
     configPath: path.join(stage, "opencode.json"),
     installedLauncherPath: path.join(releaseRoot, MCP_LAUNCHER_RELATIVE_PATH),
+    installedJobRunnerSourcePath: path.join(releaseRoot, WINDOWS_JOB_RUNNER_SOURCE_RELATIVE_PATH),
+    installedJobRunnerExecutablePath: path.join(
+      releaseRoot,
+      WINDOWS_JOB_RUNNER_EXECUTABLE_RELATIVE_PATH,
+    ),
+    installedJobRunnerManifestPath: path.join(
+      releaseRoot,
+      WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH,
+    ),
     launcherPath: path.join(stage, MCP_LAUNCHER_RELATIVE_PATH),
+    jobRunnerExecutablePath: path.join(stage, WINDOWS_JOB_RUNNER_EXECUTABLE_RELATIVE_PATH),
+    jobRunnerManifestPath: path.join(stage, WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH),
     mcpOutputPath: path.join(stage, ".playwright-mcp"),
     nodeModulesRoot: path.join(releaseRoot, "node_modules"),
     nodePath: path.join(releaseRoot, "runtime", "node", "node.exe"),
@@ -710,11 +739,31 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     );
   }
 
-  const installedLauncher = await readRegularNoLinkFile(expected.installedLauncherPath, {
-    code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
-    maxBytes: 1024 * 1024,
-  });
+  const [
+    installedLauncher,
+    installedJobRunnerSource,
+    installedJobRunnerExecutable,
+    installedJobRunnerManifest,
+  ] = await Promise.all([
+    readRegularNoLinkFile(expected.installedLauncherPath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.installedJobRunnerSourcePath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.installedJobRunnerExecutablePath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.installedJobRunnerManifestPath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 16 * 1024,
+    }),
+  ]);
   const installedLauncherSha256 = rawSha256(installedLauncher);
+  const installedJobRunnerManifestSha256 = rawSha256(installedJobRunnerManifest);
   const [manifestBytes, supportedBytes] = await Promise.all([
     readRegularNoLinkFile(path.join(releaseRoot, "release", "payload-manifest.json"), {
       code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
@@ -730,9 +779,11 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     }),
   ]);
   let manifest;
+  let jobRunnerManifest;
   let supported;
   try {
     manifest = JSON.parse(manifestBytes.toString("utf8"));
+    jobRunnerManifest = JSON.parse(installedJobRunnerManifest.toString("utf8"));
     supported = JSON.parse(supportedBytes.toString("utf8"));
   } catch (error) {
     throw smokeError(
@@ -742,31 +793,66 @@ export async function verifyReleaseSmokeStagedMcpBinding({
       error,
     );
   }
-  const manifestEntries = Array.isArray(manifest?.files)
-    ? manifest.files.filter(({ path: filePath }) => filePath === MCP_LAUNCHER_RELATIVE_PATH.replaceAll("\\", "/"))
-    : [];
+  const requiredInstalledFiles = [
+    [MCP_LAUNCHER_RELATIVE_PATH, installedLauncher],
+    [WINDOWS_JOB_RUNNER_SOURCE_RELATIVE_PATH, installedJobRunnerSource],
+    [WINDOWS_JOB_RUNNER_EXECUTABLE_RELATIVE_PATH, installedJobRunnerExecutable],
+    [WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH, installedJobRunnerManifest],
+  ];
+  const manifestEntries = requiredInstalledFiles.map(([relativePath, bytes]) => {
+    const matches = Array.isArray(manifest?.files)
+      ? manifest.files.filter(({ path: filePath }) => (
+        filePath === relativePath.replaceAll("\\", "/")
+      ))
+      : [];
+    return Object.freeze({ bytes, matches });
+  });
   const combination = supported?.combinations?.[0];
   if (manifest?.schemaVersion !== "intranet-release-payload-manifest.v1"
-    || manifestEntries.length !== 1
-    || !Number.isSafeInteger(manifestEntries[0]?.size)
-    || manifestEntries[0].size <= 0
-    || !/^[a-f0-9]{64}$/u.test(String(manifestEntries[0]?.sha256 || ""))
+    || manifestEntries.some(({ bytes, matches }) => (
+      matches.length !== 1
+      || !Number.isSafeInteger(matches[0]?.size)
+      || matches[0].size <= 0
+      || !/^[a-f0-9]{64}$/u.test(String(matches[0]?.sha256 || ""))
+      || bytes.length !== matches[0].size
+      || rawSha256(bytes) !== matches[0].sha256
+    ))
     || supported?.schemaVersion !== "intranet-opencode-supported-combinations.v1"
     || !Array.isArray(supported.combinations)
     || supported.combinations.length !== 1
     || !/^[a-f0-9]{64}$/u.test(String(combination?.mcpLauncherDigest || ""))
-    || installedLauncher.length !== manifestEntries[0].size
-    || installedLauncherSha256 !== manifestEntries[0].sha256
-    || installedLauncherSha256 !== combination.mcpLauncherDigest) {
+    || installedLauncherSha256 !== combination.mcpLauncherDigest
+    || !/^[a-f0-9]{64}$/u.test(String(combination?.windowsJobRunnerManifestDigest || ""))
+    || installedJobRunnerManifestSha256 !== combination.windowsJobRunnerManifestDigest
+    || combination.windowsJobRunnerContractVersion !== jobRunnerManifest?.protocolVersion
+    || !isValidWindowsJobRunnerManifest({
+      executableBytes: installedJobRunnerExecutable,
+      manifest: jobRunnerManifest,
+      manifestBytes: installedJobRunnerManifest,
+      sourceBytes: installedJobRunnerSource,
+    })) {
     throw smokeError(
       "RELEASE_SMOKE_MCP_BINDING_INVALID",
       "The installed MCP launcher does not match the release identity.",
     );
   }
-  const [stagedLauncher, configBytes] = await Promise.all([
+  const [
+    stagedLauncher,
+    stagedJobRunnerExecutable,
+    stagedJobRunnerManifest,
+    configBytes,
+  ] = await Promise.all([
     readRegularNoLinkFile(expected.launcherPath, {
       code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
       maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.jobRunnerExecutablePath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 1024 * 1024,
+    }),
+    readRegularNoLinkFile(expected.jobRunnerManifestPath, {
+      code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      maxBytes: 16 * 1024,
     }),
     readRegularNoLinkFile(expected.configPath, {
       code: "RELEASE_SMOKE_MCP_BINDING_INVALID",
@@ -775,7 +861,9 @@ export async function verifyReleaseSmokeStagedMcpBinding({
   ]);
   const stagedLauncherSha256 = rawSha256(stagedLauncher);
   if (stagedLauncher.length !== installedLauncher.length
-    || stagedLauncherSha256 !== installedLauncherSha256) {
+    || stagedLauncherSha256 !== installedLauncherSha256
+    || !stagedJobRunnerExecutable.equals(installedJobRunnerExecutable)
+    || !stagedJobRunnerManifest.equals(installedJobRunnerManifest)) {
     throw smokeError(
       "RELEASE_SMOKE_MCP_BINDING_INVALID",
       "The staged MCP launcher is not an exact copy of the installed release asset.",
@@ -820,7 +908,10 @@ export async function verifyReleaseSmokeStagedMcpBinding({
   }
   const launcherSource = stagedLauncher.toString("utf8");
   const headless = /\[trustedCli,\s*serverCommand,\s*"--headless"\]/u.test(launcherSource);
-  if (!headless) {
+  const launcherJobRunnerManifestDigest = launcherSource.match(
+    /const WINDOWS_JOB_MANIFEST_SHA256 = "([a-f0-9]{64})";/u,
+  )?.[1];
+  if (!headless || launcherJobRunnerManifestDigest !== rawSha256(installedJobRunnerManifest)) {
     throw smokeError(
       "RELEASE_SMOKE_MCP_BINDING_INVALID",
       "The staged MCP launcher is not headless-bound.",
@@ -831,6 +922,12 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     command: Object.freeze(expectedCommand),
     configPath: expected.configPath,
     headless,
+    installedJobRunnerExecutablePath: expected.installedJobRunnerExecutablePath,
+    installedJobRunnerExecutableSha256: rawSha256(installedJobRunnerExecutable),
+    installedJobRunnerManifestPath: expected.installedJobRunnerManifestPath,
+    installedJobRunnerManifestSha256,
+    installedJobRunnerSourcePath: expected.installedJobRunnerSourcePath,
+    installedJobRunnerSourceSha256: rawSha256(installedJobRunnerSource),
     installedLauncherBytes: installedLauncher.length,
     installedLauncherPath: expected.installedLauncherPath,
     installedLauncherSha256,
@@ -838,6 +935,10 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     launcherBytes: stagedLauncher.length,
     launcherPath: expected.launcherPath,
     launcherSha256: stagedLauncherSha256,
+    jobRunnerExecutablePath: expected.jobRunnerExecutablePath,
+    jobRunnerExecutableSha256: rawSha256(stagedJobRunnerExecutable),
+    jobRunnerManifestPath: expected.jobRunnerManifestPath,
+    jobRunnerManifestSha256: rawSha256(stagedJobRunnerManifest),
     mcpOutputPath: expected.mcpOutputPath,
     nodeModulesRoot: expected.nodeModulesRoot,
     nodePath: expected.nodePath,
@@ -849,6 +950,106 @@ export async function verifyReleaseSmokeStagedMcpBinding({
     stageDirectory: stage,
     supportedLauncherSha256: combination.mcpLauncherDigest,
   });
+}
+
+function isValidWindowsJobRunnerManifest({
+  executableBytes,
+  manifest,
+  manifestBytes,
+  sourceBytes,
+}) {
+  let source;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(sourceBytes);
+  } catch {
+    return false;
+  }
+  return Boolean(source)
+    && !sourceBytes.includes(0x0d)
+    && manifestBytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"))
+    && hasExactKeys(manifest, [
+      "compiler",
+      "executable",
+      "minimumWindows",
+      "normalizer",
+      "protocolVersion",
+      "schemaVersion",
+      "source",
+    ])
+    && manifest.schemaVersion === "intranet-windows-job-runner-manifest.v1"
+    && manifest.protocolVersion === "intranet-windows-job-runner.v1"
+    && hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
+    && manifest.minimumWindows.build === 14393
+    && manifest.minimumWindows.jobListAttribute === "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+    && hasExactKeys(manifest.source, ["bytes", "path", "sha256"])
+    && manifest.source.path === "intranet-windows-job-runner.cs"
+    && manifest.source.bytes === sourceBytes.length
+    && manifest.source.sha256 === rawSha256(sourceBytes)
+    && hasExactKeys(manifest.executable, [
+      "architecture",
+      "bytes",
+      "path",
+      "peMachine",
+      "runtime",
+      "sha256",
+    ])
+    && manifest.executable.path === "intranet-windows-job-runner.exe"
+    && manifest.executable.bytes === executableBytes.length
+    && manifest.executable.sha256 === rawSha256(executableBytes)
+    && manifest.executable.peMachine === "0x8664"
+    && manifest.executable.architecture === "x64"
+    && manifest.executable.runtime === "netfx4"
+    && isValidWindowsJobRunnerCompiler(manifest.compiler)
+    && hasExactKeys(manifest.normalizer, ["bytes", "path", "policy", "sha256"])
+    && manifest.normalizer.path === "scripts/intranet-windows-job-runner-build.mjs"
+    && Number.isSafeInteger(manifest.normalizer.bytes)
+    && manifest.normalizer.bytes > 0
+    && /^[a-f0-9]{64}$/u.test(String(manifest.normalizer.sha256 || ""))
+    && manifest.normalizer.policy === "pe-coff-timestamp-zero-and-module-mvid-zero.v1"
+    && isPe32PlusAmd64Executable(executableBytes);
+}
+
+function isValidWindowsJobRunnerCompiler(value) {
+  if (!hasExactKeys(value, ["arguments", "fileVersion", "path", "sha256"])
+    || value.path !== "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    || typeof value.fileVersion !== "string"
+    || value.fileVersion.length < 1
+    || value.fileVersion.length > 256
+    || /[\p{Cc}]/u.test(value.fileVersion)
+    || !/^[a-f0-9]{64}$/u.test(String(value.sha256 || ""))
+    || !Array.isArray(value.arguments)
+    || value.arguments.length < 1
+    || value.arguments.length > 32
+    || value.arguments.some((argument) => (
+      typeof argument !== "string"
+      || argument.length < 1
+      || Buffer.byteLength(argument, "utf8") > 1024
+      || /[\p{Cc}]/u.test(argument)
+      || /^(?:[a-zA-Z]:[\\/]|\\\\)/u.test(argument)
+    ))) return false;
+  const normalizedArguments = value.arguments.map((argument) => argument.toLowerCase());
+  return normalizedArguments.includes("/target:exe")
+    && normalizedArguments.includes("/platform:x64")
+    && value.arguments.filter((argument) => argument.includes("<source>")).length === 1
+    && value.arguments.filter((argument) => argument.includes("<build-root>")).length >= 1;
+}
+
+function isPe32PlusAmd64Executable(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 256
+    || bytes[0] !== 0x4d || bytes[1] !== 0x5a) return false;
+  const peOffset = bytes.readUInt32LE(0x3c);
+  return peOffset >= 0x40
+    && peOffset <= bytes.length - 26
+    && bytes[peOffset] === 0x50
+    && bytes[peOffset + 1] === 0x45
+    && bytes[peOffset + 2] === 0
+    && bytes[peOffset + 3] === 0
+    && bytes.readUInt16LE(peOffset + 4) === 0x8664
+    && bytes.readUInt16LE(peOffset + 6) >= 1
+    && bytes.readUInt32LE(peOffset + 8) === 0
+    && bytes.readUInt16LE(peOffset + 20) >= 0xf0
+    && (bytes.readUInt16LE(peOffset + 22) & 0x0002) !== 0
+    && bytes.readUInt16LE(peOffset + 24) === 0x20b;
 }
 
 export function verifyReleaseSmokeTraceStageBindings({

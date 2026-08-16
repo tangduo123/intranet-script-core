@@ -72,9 +72,12 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.34";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.35";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-15T10:01:18Z";
+const EXPECTED_SBOM_CREATED = "2026-08-16T05:49:13Z";
+const FROZEN_RC34_NOTES_BYTES = 88375;
+const FROZEN_RC34_NOTES_SHA256 =
+  "01f5200e8eeba8ca419fdaf88224fea585686490478684e326c48d439b843500";
 const FROZEN_RC33_NOTES_BYTES = 84661;
 const FROZEN_RC33_NOTES_SHA256 =
   "7edc4f5b4464a058e7fbb13d0d88129e529f13e0e150abdbc5fe141a18fbaf0f";
@@ -98,7 +101,7 @@ test("the rc.28 notes block preserves the immutable published rc.27 suffix and d
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.34",
+    "# intranet-script-core 0.1.0-rc.35",
   );
 
   const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
@@ -387,6 +390,81 @@ test("the rc.34 release notes freeze the failed rc.33 candidate and preserve its
   );
   assert.match(rc34Notes, /58.*59.*60 GitHub Core API requests/isu);
   assert.match(rc34Notes, /No rc\.34 publication claim is made here/iu);
+});
+
+test("the rc.35 release notes freeze the failed rc.34 canary and preserve its exact suffix", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc34Heading = Buffer.from("# intranet-script-core 0.1.0-rc.34", "utf8");
+  const rc34Offset = releaseNotes.indexOf(rc34Heading);
+  assert.notEqual(rc34Offset, -1);
+
+  const frozenRc34Suffix = releaseNotes.subarray(rc34Offset);
+  assert.equal(frozenRc34Suffix.byteLength, FROZEN_RC34_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc34Suffix).digest("hex"),
+    FROZEN_RC34_NOTES_SHA256,
+  );
+
+  const rc35Notes = releaseNotes.subarray(0, rc34Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(
+    rc35Notes,
+    /Rc\.34 tombstone status: `LOCAL_FAILED_POST_BUILD_REAL_GENERATION_CANARY`\./u,
+  );
+  assert.match(
+    rc35Notes,
+    /commit `c429bf69ea24a3a5325789701fca52faae9b0568`.*tree `49f81200864566686f01abf9a209671483aeff51`.*sole parent `773b6c730a6a98f2eef5e9b41ad2947c6c9f17b6`.*30-commit history.*isolated candidate annotated tag object `9475247804a232d4f7e5867f8cd01a2d77ef8a25`/isu,
+  );
+  assert.match(rc35Notes, /three.*full candidate gates.*`1358\/1358`.*deterministic builds/isu);
+  assert.match(
+    rc35Notes,
+    /user-selected external model.*caller-controlled proxy inheritance.*preflight.*PASS/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /formal run 1.*42,075 ms.*`AUD-000037`.*`AUT-000009`.*`GEN-2FE421F3F8E6BAAF1CFEF5AE`.*`GENERATION_OPENCODE_STAGE_MANIFEST_INVALID`.*`agent-flow`.*`failureDetails`.*`null`/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /no ScriptVersion.*runs 2 through 5 were not executed.*no standalone canary log or receipt/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /no authoritative rc\.34 tag.*no push.*no GitHub Release.*origin remained rc\.32/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /official OpenCode `read`.*absolute.*`filePath`.*optional.*`offset`.*`limit`.*rejected/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /legal slice.*does not.*satisfy.*plan-read anchor.*first line.*`offset`.*absent.*`0`.*`1`.*non-empty.*`limit`.*absent.*at least `1`.*`offset` greater than `1`.*`limit` of `0`.*cannot.*prove.*anchor/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /outer CLI.*idle.*completed governed task.*protocol events.*complete transcript export.*lifecycle verification.*final Playwright validation/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /five unique Generator setup errors.*`malformed-tool-input-json`.*model.*full Planner plan.*tool JSON.*direct MCP.*three.*PASS/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /product-owned MCP boundary.*`plan:"product-bound"`.*verified Planner plan.*seed.*project.*official `tools\/list`.*unchanged/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /v4 transcript receipt.*`setupBinding`.*launcher.*Job Runner manifest.*plan.*seed.*project.*schema downgrade.*v2\/v3.*historical/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /Windows Job Object.*first-party Job Runner.*Windows 10.*14393.*Server 2016.*process tree.*doctor.*before.*OpenCode.*model/isu,
+  );
+  assert.match(
+    rc35Notes,
+    /external prerequisite.*`PATH`.*caller.*provider\/model.*does not.*hard-code.*executable path.*OpenCode version.*provider.*model.*target.*proxy/isu,
+  );
+  assert.match(rc35Notes, /five consecutive real runs.*not yet/iu);
+  assert.match(rc35Notes, /No rc\.35 publication claim is made here/iu);
 });
 
 test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
@@ -684,8 +762,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.34 candidate declares one product identity and preserves frozen rc.33 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.34";
+test("the rc.35 candidate declares one product identity and preserves frozen rc.34 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.35";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -729,7 +807,7 @@ test("the rc.34 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.34",
+    "# intranet-script-core 0.1.0-rc.35",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -902,7 +980,7 @@ test("the rc.34 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.34 product identity", async () => {
+test("the source and distributable metadata declare one rc.35 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -948,7 +1026,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.34");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.35");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);
@@ -1079,6 +1157,18 @@ test("the public guides require a deployment-owned OpenCode selection and preser
   assert.match(configurationGuide, /只允许 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`/u);
   assert.match(configurationGuide, /Playwright 不继承上述四个变量/u);
   assert.match(securityGuide, /代理 URL.*userinfo.*敏感/isu);
+  assert.match(
+    rootReadme,
+    /官方.*prompts.*tools.*MCP 配置.*保持不变.*产品侧受信任的 MCP 边界.*`plan:"product-bound"`.*已验证的.*Planner 计划.*seed.*project/isu,
+  );
+  assert.match(
+    configurationGuide,
+    /v4 transcript receipt.*`setupBinding`.*launcher.*plan.*seed.*project.*旧 v2\/v3.*历史/isu,
+  );
+  assert.match(
+    configurationGuide,
+    /Generator.*六项.*角色.*计划路径.*计划摘要.*seed 路径.*seed 摘要.*project.*不会.*Playwright child/isu,
+  );
 
   for (const currentSurface of [
     rootReadme,

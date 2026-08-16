@@ -1,9 +1,40 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const MANAGED_PROCESS_COMPLETE = Symbol("MANAGED_PROCESS_COMPLETE");
 /** Hard memory and pipe budget for one frozen generation request (1 MiB). */
 export const MAX_MANAGED_PROCESS_STDIN_BYTES = 1024 * 1024;
+
+const WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH = path.join(
+  "config",
+  "intranet-opencode",
+  "bin",
+  "intranet-windows-job-runner.manifest.json",
+);
+// Replaced only when the canonical manifest and executable have been rebuilt
+// and independently reviewed as one immutable product asset pair.
+const WINDOWS_JOB_RUNNER_MANIFEST_SHA256 = "a77100b3fc0d7fb8c6a2756a369b107292510d71bf11177018138d7cdef52c70";
+const WINDOWS_JOB_RUNNER_SCHEMA = "intranet-windows-job-runner-manifest.v1";
+const WINDOWS_JOB_RUNNER_PROTOCOL = "intranet-windows-job-runner.v1";
+const WINDOWS_JOB_RUNNER_EXECUTABLE = "intranet-windows-job-runner.exe";
+const WINDOWS_JOB_RUNNER_PRELUDE_MAGIC = Buffer.from("INTRAJOBPRELUDE1", "ascii");
+const WINDOWS_JOB_RUNNER_PRELUDE_VERSION = 1;
+const WINDOWS_JOB_RUNNER_READY_PREFIX = "INTRAJOBREADY1 ";
+const WINDOWS_JOB_RUNNER_COMMIT_PREFIX = "INTRAJOBCOMMIT1 ";
+const WINDOWS_JOB_RUNNER_MAX_PRELUDE_PAYLOAD_BYTES = 1024 * 1024;
+const WINDOWS_JOB_RUNNER_MAX_STRING_BYTES = 256 * 1024;
+const WINDOWS_JOB_RUNNER_MAX_MANIFEST_BYTES = 16 * 1024;
+const WINDOWS_JOB_RUNNER_MAX_EXECUTABLE_BYTES = 1024 * 1024;
+const WINDOWS_JOB_RUNNER_MAX_ARGUMENTS = 1024;
+const WINDOWS_JOB_RUNNER_MAX_ENVIRONMENT_ENTRIES = 1024;
+const WINDOWS_JOB_RUNNER_INFRASTRUCTURE_EXIT_CODES = new Set(
+  Array.from({ length: 11 }, (_, index) => 240 + index),
+);
+const WINDOWS_ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_().-]*$/;
+const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export class ManagedProcessError extends Error {
   constructor(code, message, details = {}) {
@@ -100,15 +131,23 @@ export function runManagedProcess({
 
   return new Promise((resolve, reject) => {
     let child;
+    let windowsProtocol = null;
     try {
-      child = spawn(command, args, {
-        cwd,
-        env,
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        stdio: [stdinBytes === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      });
+      windowsProtocol = process.platform === "win32"
+        ? createWindowsJobRunnerProtocol({ command, args, cwd, env })
+        : null;
+      child = spawn(
+        windowsProtocol?.runnerPath ?? command,
+        windowsProtocol ? [] : args,
+        {
+          cwd: windowsProtocol?.runnerDirectory ?? cwd,
+          env: windowsProtocol ? windowsSupervisorEnvironment() : env,
+          shell: false,
+          windowsHide: true,
+          detached: windowsProtocol === null,
+          stdio: [windowsProtocol || stdinBytes !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+        },
+      );
     } catch (cause) {
       reject(new ManagedProcessError("PROCESS_SPAWN_FAILED", "Managed process could not be started.", { cause }));
       return;
@@ -123,10 +162,33 @@ export function runManagedProcess({
     let terminalClaimed = false;
     let acceptingOutput = true;
     let abortListener;
+    let readyComplete = windowsProtocol === null;
+    let readyOffset = 0;
+    let resolveReady;
+    let rejectReady;
+    const ready = windowsProtocol === null
+      ? Promise.resolve()
+      : new Promise((resolveReadyPromise, rejectReadyPromise) => {
+          resolveReady = resolveReadyPromise;
+          rejectReady = rejectReadyPromise;
+        });
+    // Attach a rejection path immediately; a supervisor that exits during its
+    // authenticated handshake must never create an unhandled promise rejection.
+    void ready.catch(() => {});
     const childClosed = new Promise((resolveClosed) => {
       child.once("close", (exitCode, exitSignal) => resolveClosed({ exitCode, exitSignal }));
     });
-    const stdinCompletion = stdinBytes === undefined
+    const stdinCompletion = windowsProtocol
+      ? writeWindowsManagedStdin(child.stdin, {
+          prelude: windowsProtocol.prelude,
+          ready,
+          commit: windowsProtocol.commit,
+          stdinBytes,
+        }).then(
+          () => ({ ok: true }),
+          (cause) => ({ ok: false, cause }),
+        )
+      : stdinBytes === undefined
       ? Promise.resolve({ ok: true })
       : writeManagedStdin(child.stdin, stdinBytes).then(
         () => ({ ok: true }),
@@ -188,8 +250,54 @@ export function runManagedProcess({
       }
     };
 
-    child.stdout.on("data", (chunk) => capture("stdout", chunk));
-    child.stderr.on("data", (chunk) => capture("stderr", chunk));
+    child.stdout.on("data", (chunk) => {
+      if (windowsProtocol && !readyComplete) {
+        const cause = new Error("Windows job runner emitted stdout before READY authentication.");
+        rejectReady(cause);
+        void stopAndReject(
+          "PROCESS_SPAWN_FAILED",
+          "Managed process supervisor violated its startup boundary.",
+          { cause },
+        );
+        return;
+      }
+      capture("stdout", chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      if (!windowsProtocol || readyComplete) {
+        capture("stderr", chunk);
+        return;
+      }
+      const bytes = Buffer.from(chunk);
+      const remaining = windowsProtocol.ready.length - readyOffset;
+      const compared = Math.min(bytes.length, remaining);
+      if (!bytes.subarray(0, compared).equals(
+        windowsProtocol.ready.subarray(readyOffset, readyOffset + compared),
+      )) {
+        const cause = new Error("Windows job runner READY authentication failed.");
+        rejectReady(cause);
+        void stopAndReject(
+          "PROCESS_SPAWN_FAILED",
+          "Managed process supervisor could not be authenticated.",
+          { cause },
+        );
+        return;
+      }
+      readyOffset += compared;
+      if (readyOffset !== windowsProtocol.ready.length) return;
+      if (bytes.length !== compared) {
+        const cause = new Error("Windows job runner emitted bytes before COMMIT authorization.");
+        rejectReady(cause);
+        void stopAndReject(
+          "PROCESS_SPAWN_FAILED",
+          "Managed process supervisor violated its startup boundary.",
+          { cause },
+        );
+        return;
+      }
+      readyComplete = true;
+      resolveReady();
+    });
 
     const timer = setTimeout(() => {
       void stopAndReject(
@@ -228,7 +336,23 @@ export function runManagedProcess({
       release();
       try {
         await terminateProcessTree(child, childClosed);
-        resolve(snapshot());
+        const stdinOutcome = await stdinCompletion;
+        if (!stdinOutcome.ok) {
+          reject(
+            new ManagedProcessError(
+              "PROCESS_STDIN_FAILED",
+              "Managed process stdin could not be written.",
+              {
+                ...snapshot(),
+                cause: stdinOutcome.cause,
+                stdinBytes: stdinBytes?.length ?? 0,
+                limitBytes: maxStdinBytes,
+              },
+            ),
+          );
+          return;
+        }
+        resolve({ ...snapshot(), completionReason: "output-inspector" });
       } catch (cause) {
         reject(
           new ManagedProcessError(
@@ -240,12 +364,19 @@ export function runManagedProcess({
       }
     }
 
-    void stdinCompletion.then((outcome) => {
+    void stdinCompletion.then(async (outcome) => {
       if (outcome.ok || terminalClaimed) return;
+      if (windowsProtocol) {
+        await Promise.race([
+          childClosed,
+          new Promise((resolveDelay) => setTimeout(resolveDelay, 50)),
+        ]);
+        if (terminalClaimed || child.exitCode !== null || child.signalCode !== null) return;
+      }
       void stopAndReject(
         "PROCESS_STDIN_FAILED",
         "Managed process stdin could not be written.",
-        { cause: outcome.cause, stdinBytes: stdinBytes.length, limitBytes: maxStdinBytes },
+        { cause: outcome.cause, stdinBytes: stdinBytes?.length ?? 0, limitBytes: maxStdinBytes },
       );
     });
 
@@ -260,9 +391,13 @@ export function runManagedProcess({
     }
 
     child.once("error", (cause) => {
+      if (!readyComplete && rejectReady) rejectReady(cause);
       void stopAndReject("PROCESS_SPAWN_FAILED", "Managed process could not be started.", { cause });
     });
     void childClosed.then(async ({ exitCode, exitSignal }) => {
+      if (!readyComplete && rejectReady) {
+        rejectReady(new Error("Windows job runner exited before READY authentication completed."));
+      }
       const stdinOutcome = await stdinCompletion;
       if (terminalClaimed) return;
       terminalClaimed = true;
@@ -280,6 +415,16 @@ export function runManagedProcess({
         );
         return;
       }
+      if (windowsProtocol && (!readyComplete || WINDOWS_JOB_RUNNER_INFRASTRUCTURE_EXIT_CODES.has(exitCode))) {
+        reject(
+          new ManagedProcessError(
+            "PROCESS_SPAWN_FAILED",
+            "Managed process supervisor failed before a trusted target result was available.",
+            result,
+          ),
+        );
+        return;
+      }
       if (!stdinOutcome.ok) {
         reject(
           new ManagedProcessError(
@@ -288,7 +433,7 @@ export function runManagedProcess({
             {
               ...result,
               cause: stdinOutcome.cause,
-              stdinBytes: stdinBytes.length,
+              stdinBytes: stdinBytes?.length ?? 0,
               limitBytes: maxStdinBytes,
             },
           ),
@@ -307,6 +452,287 @@ export function runManagedProcess({
         );
       }
     });
+  });
+}
+
+function createWindowsJobRunnerProtocol({ command, args, cwd, env }) {
+  if (!path.isAbsolute(command)) {
+    throw new TypeError("command must be an absolute path on Windows");
+  }
+  if (args.length > WINDOWS_JOB_RUNNER_MAX_ARGUMENTS) {
+    throw new RangeError(`args exceeds the Windows supervisor ${WINDOWS_JOB_RUNNER_MAX_ARGUMENTS} entry limit`);
+  }
+  const payloadParts = [encodeWindowsJobRunnerString(command), encodeWindowsJobRunnerString(cwd)];
+  payloadParts.push(encodeUnsigned32(args.length));
+  for (const argument of args) payloadParts.push(encodeWindowsJobRunnerString(argument));
+
+  const environment = Object.entries(env).map(([key, value]) => {
+    if (!WINDOWS_ENVIRONMENT_KEY_PATTERN.test(key)) {
+      throw new TypeError("env keys must be portable Windows environment names");
+    }
+    return { key, value, sortKey: key.toUpperCase() };
+  });
+  if (environment.length > WINDOWS_JOB_RUNNER_MAX_ENVIRONMENT_ENTRIES) {
+    throw new RangeError(
+      `env exceeds the Windows supervisor ${WINDOWS_JOB_RUNNER_MAX_ENVIRONMENT_ENTRIES} entry limit`,
+    );
+  }
+  const uniqueKeys = new Set();
+  for (const entry of environment) {
+    if (uniqueKeys.has(entry.sortKey)) {
+      throw new TypeError("env keys must be unique without regard to ASCII case on Windows");
+    }
+    uniqueKeys.add(entry.sortKey);
+  }
+  environment.sort((left, right) => Buffer.compare(
+    Buffer.from(left.sortKey, "ascii"),
+    Buffer.from(right.sortKey, "ascii"),
+  ));
+  payloadParts.push(encodeUnsigned32(environment.length));
+  for (const entry of environment) {
+    payloadParts.push(encodeWindowsJobRunnerString(entry.key));
+    payloadParts.push(encodeWindowsJobRunnerString(entry.value));
+  }
+
+  const payload = Buffer.concat(payloadParts);
+  if (payload.length > WINDOWS_JOB_RUNNER_MAX_PRELUDE_PAYLOAD_BYTES) {
+    throw new RangeError(
+      `managed process command boundary exceeds the ${WINDOWS_JOB_RUNNER_MAX_PRELUDE_PAYLOAD_BYTES} byte limit`,
+    );
+  }
+  const prelude = Buffer.alloc(56 + payload.length);
+  WINDOWS_JOB_RUNNER_PRELUDE_MAGIC.copy(prelude, 0);
+  prelude.writeUInt32LE(WINDOWS_JOB_RUNNER_PRELUDE_VERSION, 16);
+  prelude.writeUInt32LE(payload.length, 20);
+  sha256Bytes(payload).copy(prelude, 24);
+  payload.copy(prelude, 56);
+  const preludeDigest = sha256Hex(prelude);
+  const ready = Buffer.from(`${WINDOWS_JOB_RUNNER_READY_PREFIX}${preludeDigest}\n`, "ascii");
+  const commit = Buffer.from(`${WINDOWS_JOB_RUNNER_COMMIT_PREFIX}${preludeDigest}\n`, "ascii");
+  const runnerPath = verifyWindowsJobRunnerAsset();
+  return {
+    commit,
+    prelude,
+    ready,
+    runnerDirectory: path.dirname(runnerPath),
+    runnerPath,
+  };
+}
+
+function encodeWindowsJobRunnerString(value) {
+  if (value.includes("\0") || Buffer.from(value, "utf8").toString("utf8") !== value) {
+    throw new TypeError("managed process command boundary strings must be NUL-free well-formed UTF-8");
+  }
+  const bytes = Buffer.from(value, "utf8");
+  if (bytes.length > WINDOWS_JOB_RUNNER_MAX_STRING_BYTES) {
+    throw new RangeError(
+      `managed process command boundary string exceeds the ${WINDOWS_JOB_RUNNER_MAX_STRING_BYTES} byte limit`,
+    );
+  }
+  return Buffer.concat([encodeUnsigned32(bytes.length), bytes]);
+}
+
+function encodeUnsigned32(value) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new RangeError("managed process command boundary count exceeds uint32");
+  }
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32LE(value, 0);
+  return bytes;
+}
+
+function verifyWindowsJobRunnerAsset() {
+  const productRoot = realpathSync(PRODUCT_ROOT);
+  const manifestPath = path.join(productRoot, WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH);
+  const manifestBytes = readStableRegularFile(
+    manifestPath,
+    "Windows job runner manifest",
+    WINDOWS_JOB_RUNNER_MAX_MANIFEST_BYTES,
+  );
+  if (sha256Hex(manifestBytes) !== WINDOWS_JOB_RUNNER_MANIFEST_SHA256) {
+    throw new Error("Windows job runner manifest digest is unsupported.");
+  }
+  const manifest = parseStrictUtf8Json(manifestBytes, "Windows job runner manifest");
+  if (
+    !hasExactKeys(manifest, [
+      "schemaVersion", "protocolVersion", "minimumWindows", "source", "executable", "compiler", "normalizer",
+    ])
+    || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
+    || !hasExactKeys(manifest.source, ["path", "bytes", "sha256"])
+    || !hasExactKeys(manifest.executable, ["path", "bytes", "sha256", "peMachine", "architecture", "runtime"])
+    || !hasExactKeys(manifest.compiler, ["path", "fileVersion", "sha256", "arguments"])
+    || !hasExactKeys(manifest.normalizer, ["path", "bytes", "sha256", "policy"])
+    || manifest.schemaVersion !== WINDOWS_JOB_RUNNER_SCHEMA
+    || manifest.protocolVersion !== WINDOWS_JOB_RUNNER_PROTOCOL
+    || manifest.minimumWindows.build !== 14393
+    || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+    || manifest.executable.path !== WINDOWS_JOB_RUNNER_EXECUTABLE
+    || manifest.executable.peMachine !== "0x8664"
+    || manifest.executable.architecture !== "x64"
+    || manifest.executable.runtime !== "netfx4"
+    || !Number.isSafeInteger(manifest.executable.bytes)
+    || manifest.executable.bytes <= 0
+    || !/^[a-f0-9]{64}$/.test(manifest.executable.sha256)
+  ) {
+    throw new Error("Windows job runner manifest contract is invalid.");
+  }
+
+  const runnerPath = path.join(path.dirname(manifestPath), manifest.executable.path);
+  const runnerBytes = readStableRegularFile(
+    runnerPath,
+    "Windows job runner executable",
+    WINDOWS_JOB_RUNNER_MAX_EXECUTABLE_BYTES,
+  );
+  if (
+    runnerBytes.length !== manifest.executable.bytes
+    || sha256Hex(runnerBytes) !== manifest.executable.sha256
+  ) {
+    throw new Error("Windows job runner executable identity is invalid.");
+  }
+  return runnerPath;
+}
+
+function readStableRegularFile(file, label, maxBytes) {
+  const firstStat = assertRegularNonLinkFile(file, label, maxBytes);
+  const firstBytes = readFileSync(file);
+  const middleStat = assertRegularNonLinkFile(file, label, maxBytes);
+  const secondBytes = readFileSync(file);
+  const finalStat = assertRegularNonLinkFile(file, label, maxBytes);
+  if (
+    !sameFileSnapshot(firstStat, middleStat)
+    || !sameFileSnapshot(middleStat, finalStat)
+    || !firstBytes.equals(secondBytes)
+    || BigInt(secondBytes.length) !== finalStat.size
+  ) {
+    throw new Error(`${label} changed while its identity was being verified.`);
+  }
+  return secondBytes;
+}
+
+function assertRegularNonLinkFile(file, label, maxBytes) {
+  const stat = lstatSync(file, { bigint: true });
+  if (
+    !stat.isFile()
+    || stat.isSymbolicLink()
+    || stat.nlink !== 1n
+    || stat.size < 1n
+    || stat.size > BigInt(maxBytes)
+  ) {
+    throw new Error(`${label} must be a single-link regular file.`);
+  }
+  const actual = realpathSync(file);
+  if (!pathsEqual(actual, path.resolve(file))) throw new Error(`${label} resolved outside its product path.`);
+  return stat;
+}
+
+function sameFileSnapshot(left, right) {
+  return left.dev === right.dev
+    && left.ino === right.ino
+    && left.mode === right.mode
+    && left.nlink === right.nlink
+    && left.size === right.size
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs;
+}
+
+function pathsEqual(left, right) {
+  return process.platform === "win32"
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+function parseStrictUtf8Json(bytes, label) {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (cause) {
+    throw new Error(`${label} must be strict UTF-8.`, { cause });
+  }
+  if (!text.startsWith("{") || text.includes("\r")) throw new Error(`${label} is not canonical JSON.`);
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new Error(`${label} is not valid JSON.`, { cause });
+  }
+}
+
+function hasExactKeys(value, expected) {
+  return value !== null
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && Object.keys(value).length === expected.length
+    && expected.every((key) => Object.hasOwn(value, key));
+}
+
+function sha256Bytes(value) {
+  return createHash("sha256").update(value).digest();
+}
+
+function sha256Hex(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function windowsSupervisorEnvironment() {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR;
+  if (typeof systemRoot !== "string" || !path.win32.isAbsolute(systemRoot) || systemRoot.includes("\0")) {
+    throw new Error("A trusted Windows system root is unavailable for the managed process supervisor.");
+  }
+  const normalizedSystemRoot = path.win32.resolve(systemRoot);
+  const temp = [process.env.TEMP, process.env.TMP]
+    .find((candidate) => typeof candidate === "string" && path.win32.isAbsolute(candidate) && !candidate.includes("\0"));
+  if (!temp) throw new Error("A trusted Windows temporary directory is unavailable for the managed process supervisor.");
+  return {
+    SystemRoot: normalizedSystemRoot,
+    WINDIR: normalizedSystemRoot,
+    TEMP: path.win32.resolve(temp),
+    TMP: path.win32.resolve(temp),
+    ComSpec: path.win32.join(normalizedSystemRoot, "System32", "cmd.exe"),
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+  };
+}
+
+function writeWindowsManagedStdin(stream, { prelude, ready, commit, stdinBytes }) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      stream.removeListener("close", onClose);
+      resolve();
+    };
+    const fail = (cause) => {
+      if (settled) return;
+      settled = true;
+      stream.removeListener("close", onClose);
+      stream.removeListener("finish", finish);
+      reject(cause);
+    };
+    const onClose = () => fail(new Error("Managed process stdin closed before all input was flushed."));
+    // Retain the error listener after settlement to consume a late EPIPE from a
+    // supervisor or target that exits immediately after its trusted result.
+    stream.on("error", fail);
+    stream.once("close", onClose);
+    stream.once("finish", finish);
+
+    try {
+      stream.write(prelude);
+    } catch (cause) {
+      fail(cause);
+      return;
+    }
+    void ready.then(
+      () => {
+        if (settled) return;
+        try {
+          stream.end(stdinBytes === undefined
+            ? commit
+            : Buffer.concat([commit, stdinBytes]));
+        } catch (cause) {
+          fail(cause);
+        }
+      },
+      fail,
+    );
   });
 }
 
@@ -362,8 +788,13 @@ async function terminateProcessTree(child, childClosed) {
   if (!Number.isInteger(pid) || pid <= 0) return;
 
   if (process.platform === "win32") {
-    const taskkillExitCode = await runTaskkill(pid);
-    if (taskkillExitCode !== 0) await sweepOrphanedWindowsDescendants(pid);
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch (error) {
+        if (error?.code !== "ESRCH") throw error;
+      }
+    }
   } else {
     try {
       process.kill(-pid, "SIGKILL");
@@ -373,115 +804,21 @@ async function terminateProcessTree(child, childClosed) {
   }
 
   await waitForChildClose(childClosed, 5_000);
+  if (process.platform !== "win32") await waitForProcessGroupEmpty(pid, 5_000);
 }
 
-function runTaskkill(pid) {
-  return new Promise((resolve, reject) => {
-    let killer;
-    let settled = false;
+async function waitForProcessGroupEmpty(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
     try {
-      const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
-      killer = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], {
-        shell: false,
-        windowsHide: true,
-        stdio: "ignore",
-      });
+      process.kill(-pid, 0);
     } catch (error) {
-      reject(error);
-      return;
+      if (error?.code === "ESRCH") return;
+      throw error;
     }
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      killer.kill();
-      reject(new Error("taskkill exceeded its 5 second cleanup deadline"));
-    }, 5_000);
-    killer.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    });
-    // taskkill can report "not found" when the root exits between the policy
-    // decision and cleanup. The subsequent close barrier is authoritative.
-    killer.once("close", (exitCode) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(exitCode);
-    });
-  });
-}
-
-function sweepOrphanedWindowsDescendants(rootPid) {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `$rootProcessId = [uint32]${rootPid}`,
-    "$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)",
-    "$owned = New-Object 'System.Collections.Generic.HashSet[uint32]'",
-    "$frontier = @($rootProcessId)",
-    "while ($frontier.Count -gt 0) {",
-    "  $next = @()",
-    "  foreach ($row in $rows) {",
-    "    $processId = [uint32]$row.ProcessId",
-    "    if (($frontier -contains [uint32]$row.ParentProcessId) -and $owned.Add($processId)) { $next += $processId }",
-    "  }",
-    "  $frontier = $next",
-    "}",
-    "$targets = @($owned)",
-    "[array]::Reverse($targets)",
-    "foreach ($processId in $targets) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }",
-    "Start-Sleep -Milliseconds 50",
-    "foreach ($processId in $targets) { if (Get-Process -Id $processId -ErrorAction SilentlyContinue) { throw \"descendant survived cleanup\" } }",
-  ].join("\n");
-  const powershell = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-  return new Promise((resolve, reject) => {
-    let sweeper;
-    let settled = false;
-    try {
-      sweeper = spawn(powershell, [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-      ], {
-        shell: false,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      sweeper.kill();
-      reject(new Error("Windows descendant sweep exceeded its 5 second cleanup deadline"));
-    }, 5_000);
-    sweeper.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    });
-    sweeper.once("close", (exitCode) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (exitCode === 0) resolve();
-      else reject(new Error(`Windows descendant sweep failed with code ${exitCode ?? "null"}`));
-    });
-  });
+    if (Date.now() >= deadline) throw new Error("managed process group survived cleanup deadline");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 function waitForChildClose(childClosed, timeoutMs) {

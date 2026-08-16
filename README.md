@@ -32,8 +32,15 @@ powershell.exe -NoProfile -NonInteractive -File "<PAYLOAD_ROOT>\release\AIAutoTe
 
 宿主通过 OpenCode 官方的 command/subtask 契约串行调用 Planner、Generator 和 Healer，
 三个角色复用同一个 root session。root summary 只供交互展示，不作为产品输出；隔离 stage、
-child session export 和最终的 Playwright 官方 JSON reporter 才是权威证据。产品不会改写
-Playwright 官方 prompts、tools 或 MCP 配置。
+child session export 和最终的 Playwright 官方 JSON reporter 才是权威证据。Playwright 官方
+prompts、tools 和 MCP 配置保持不变；产品侧受信任的 MCP 边界只处理 Generator 的一次 setup：
+模型提交短占位 `plan:"product-bound"`，边界在调用 Playwright 前把它替换为 stage 中已验证的
+Planner 计划、seed 和 project。完整计划不再由模型重抄，桥接值不会进入 Playwright child 的环境。
+
+Windows 上所有受控子进程都经过产品随包提供且摘要固定的第一方 Job Runner，并由 Windows
+Job Object 收口整棵进程树；不再依赖 PID/父子链扫描。最低系统版本为 Windows 10 build 14393
+或 Windows Server 2016（x64）。doctor 会在调用 OpenCode 或模型前验证系统能力、runner manifest
+与可执行文件身份；缺失、篡改、错架构或不支持的系统会直接失败关闭。
 
 宿主在每个角色完成后立即导出并审计该角色的 child transcript；审计结论决定是否启动下游角色。
 唯一例外是 Generator 的合法 ToolPart 仅报告 `browser-assertion` / `assertion-not-satisfied`，且
@@ -45,10 +52,11 @@ Healer。此时 Healer 不得执行 `debug`、`edit` 或 `change`，也不得改
 开始时已验证的 doctor 租约，不会延长整次请求的时间预算；新的生成请求仍必须重新满足 doctor
 新鲜度检查。
 
-新生成结果的 v3 transcript receipt 会按角色记录同一生成请求跨全部隔离 stage 观察到的
+新生成结果的 v4 transcript receipt 会按角色记录同一生成请求跨全部隔离 stage 观察到的
 `observedErrorToolPartCount`，以及最终受控接受的 `provisionalErrorToolPartCount`。两者都只是
-非负计数，不包含工具名、输入输出、URL、selector、用例、数据或模型转录。旧 v2 receipt 仍按
-原字节验证；缺少这些计数只表示“当时未记录”，不能解释为零。
+非负计数，不包含工具名、输入输出、URL、selector、用例、数据或模型转录。v4 的
+`setupBinding` 还会绑定 launcher、Windows Job Runner manifest、Planner 计划、seed 和 project；当前策略不接受把 v4 降级
+改写成 v3。旧 v2/v3 receipt 仍按历史策略验证；缺少新字段只表示“当时未记录”，不能解释为零。
 
 测试数据可使用页面中的友好字段表单，也可切换到“高级 JSON”。高级模式接受完整的
 `{"records":[...]}`，也兼容把一个普通 JSON 对象作为默认记录；每条已启用记录生成一个测试。

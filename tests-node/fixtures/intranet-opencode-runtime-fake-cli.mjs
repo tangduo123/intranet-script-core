@@ -354,12 +354,23 @@ function emitCommandEvents({ commandContract, parentSessionId, task }) {
 
 function taskEvent(parentSessionId, role, sessionId, timestamp, task) {
   const { providerID, modelID } = fixtureModelIdentity();
+  const generationRoleIndex = [
+    "playwright-test-planner",
+    "playwright-test-generator",
+    "playwright-test-healer",
+  ].indexOf(role);
+  const messageSuffix = generationRoleIndex === -1
+    ? `probe_${String(timestamp).padStart(8, "0")}`
+    : `parent_task_${generationRoleIndex}`;
   return {
     type: "tool_use",
     timestamp,
     sessionID: parentSessionId,
     part: {
+      id: `prt_fixture_${messageSuffix}`,
+      messageID: `msg_fixture_${messageSuffix}`,
       type: "tool",
+      callID: `call_fixture_${messageSuffix}`,
       tool: "task",
       sessionID: parentSessionId,
       state: {
@@ -583,11 +594,19 @@ async function exportedCapabilityProbeChild({ modelID, providerID, sessionId, st
 
 async function exportedParentSession({ modelID, providerID, stage }) {
   const phases = ["planner", "generator", "healer"];
-  const tasks = await Promise.all(phases.map(async (phase) => JSON.parse(await readFile(
-    path.join(stage, ".aiautotest-runtime", `fixture-command-${phase}.json`),
-    "utf8",
-  ))));
-  const messages = tasks.map((entry, index) => ({
+  const tasks = [];
+  for (const phase of phases) {
+    try {
+      tasks.push(JSON.parse(await readFile(
+        path.join(stage, ".aiautotest-runtime", `fixture-command-${phase}.json`),
+        "utf8",
+      )));
+    } catch (error) {
+      if (error?.code === "ENOENT") break;
+      throw error;
+    }
+  }
+  const taskMessages = tasks.map((entry, index) => ({
     info: {
       id: `msg_fixture_parent_task_${index}`,
       sessionID: "ses_fixture_parent",
@@ -595,61 +614,73 @@ async function exportedParentSession({ modelID, providerID, stage }) {
       agent: entry.role,
       providerID,
       modelID,
+      finish: "tool-calls",
       time: { created: index * 3 + 1, completed: index * 3 + 3 },
     },
-    parts: [
-      {
-        id: `prt_fixture_parent_step_start_${index}`,
-        sessionID: "ses_fixture_parent",
-        messageID: `msg_fixture_parent_task_${index}`,
-        type: "step-start",
-      },
-      {
-        id: `prt_fixture_parent_task_${index}`,
-        sessionID: "ses_fixture_parent",
-        messageID: `msg_fixture_parent_task_${index}`,
-        type: "tool",
-        tool: "task",
-        callID: `call_fixture_parent_task_${index}`,
-        state: {
-          status: "completed",
-          input: entry.task,
-          output: `<task id="${entry.sessionId}" state="completed"><task_result>complete</task_result></task>`,
-          title: entry.description,
-          metadata: {
-            parentSessionId: "ses_fixture_parent",
-            sessionId: entry.sessionId,
-            model: { providerID, modelID },
-            harmlessMetadataField: "fixture-compatible-addition",
-          },
-          time: { start: index * 3 + 1, end: index * 3 + 2 },
-        },
-      },
-      {
-        id: `prt_fixture_parent_step_finish_${index}`,
-        sessionID: "ses_fixture_parent",
-        messageID: `msg_fixture_parent_task_${index}`,
-        type: "step-finish",
-      },
-    ],
-  }));
-  messages.push({
-    info: {
-      id: "msg_fixture_parent_summary",
-      sessionID: "ses_fixture_parent",
-      role: "assistant",
-      agent: "intranet-script-core-orchestrator",
-      providerID,
-      modelID,
-      time: { created: 10, completed: 11 },
-    },
     parts: [{
-      id: "prt_fixture_parent_summary",
+      id: `prt_fixture_parent_task_${index}`,
       sessionID: "ses_fixture_parent",
-      messageID: "msg_fixture_parent_summary",
-      type: "text",
-      text: "Fixture parent summary text is non-authoritative and may vary.",
+      messageID: `msg_fixture_parent_task_${index}`,
+      type: "tool",
+      tool: "task",
+      callID: `call_fixture_parent_task_${index}`,
+      state: {
+        status: "completed",
+        input: entry.task,
+        output: `<task id="${entry.sessionId}" state="completed"><task_result>complete</task_result></task>`,
+        title: entry.description,
+        metadata: {
+          parentSessionId: "ses_fixture_parent",
+          sessionId: entry.sessionId,
+          model: { providerID, modelID },
+          harmlessMetadataField: "fixture-compatible-addition",
+        },
+        time: { start: index * 3 + 1, end: index * 3 + 2 },
+      },
     }],
+  }));
+  const messages = taskMessages.flatMap((taskMessage, index) => {
+    const messageID = `msg_fixture_parent_summary_${index}`;
+    return [taskMessage, {
+      info: {
+        id: messageID,
+        sessionID: "ses_fixture_parent",
+        role: "assistant",
+        agent: "intranet-script-core-orchestrator",
+        providerID,
+        modelID,
+        time: { created: index * 3 + 3 },
+      },
+      parts: [
+        {
+          id: `prt_fixture_parent_summary_${index}_step_start`,
+          sessionID: "ses_fixture_parent",
+          messageID,
+          type: "step-start",
+        },
+        {
+          id: `prt_fixture_parent_summary_${index}_text`,
+          sessionID: "ses_fixture_parent",
+          messageID,
+          type: "text",
+          text: "governed role complete",
+        },
+        {
+          id: `prt_fixture_parent_summary_${index}_step_finish`,
+          sessionID: "ses_fixture_parent",
+          messageID,
+          type: "step-finish",
+          reason: "stop",
+          cost: 0,
+          tokens: {
+            input: 1,
+            output: 1,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+          },
+        },
+      ],
+    }];
   });
   return {
     info: {

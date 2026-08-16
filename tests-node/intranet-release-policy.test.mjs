@@ -12,7 +12,7 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
   assert.equal(policy.schemaVersion, "intranet-release-policy.v1");
   assert.equal(policy.productId, "intranet-script-core");
   assert.equal(policy.allowAdditionalInputs, false);
-  assert.equal(policy.requiredInputs.length, 51);
+  assert.equal(policy.requiredInputs.length, 54);
 
   const roleCounts = Object.fromEntries(
     Object.entries(Object.groupBy(policy.requiredInputs, (entry) => entry.role))
@@ -24,7 +24,7 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
     "dependency-manifest": 2,
     "lifecycle-bootstrap": 3,
     "operator-doc": 8,
-    "product-asset": 11,
+    "product-asset": 14,
     "product-entry": 1,
     "product-license": 1,
     "product-module": 8,
@@ -67,6 +67,9 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
     "release/AIAutoTest.ps1",
     "scripts/intranet-lifecycle-cli.mjs",
     "scripts/intranet-release-purity.mjs",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
     "runtime/node/node.exe",
     "node_modules/@playwright/test",
     "node_modules/playwright",
@@ -94,6 +97,24 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
       targetPath: "release/vendor-exceptions.json",
     },
   );
+  for (const [id, fileName] of [
+    ["asset-windows-job-runner-source", "intranet-windows-job-runner.cs"],
+    ["asset-windows-job-runner-binary", "intranet-windows-job-runner.exe"],
+    ["asset-windows-job-runner-manifest", "intranet-windows-job-runner.manifest.json"],
+  ]) {
+    const productPath = `config/intranet-opencode/bin/${fileName}`;
+    assert.deepEqual(
+      policy.requiredInputs.find((entry) => entry.id === id),
+      {
+        id,
+        role: "product-asset",
+        root: "source",
+        kind: "file",
+        sourcePath: productPath,
+        targetPath: productPath,
+      },
+    );
+  }
 
   for (const forbiddenSource of [
     "scripts/intranet-release-cli.mjs",

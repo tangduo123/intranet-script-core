@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "intranet-windows-job-runner-manifest.v1",
+  "protocolVersion": "intranet-windows-job-runner.v1",
+  "minimumWindows": {
+    "build": 14393,
+    "jobListAttribute": "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+  },
+  "source": {
+    "path": "intranet-windows-job-runner.cs",
+    "bytes": 45355,
+    "sha256": "dd7d630b16970caa342ae912572deaaab9b328aefe29e075481071b267b44e8c"
+  },
+  "executable": {
+    "path": "intranet-windows-job-runner.exe",
+    "bytes": 18944,
+    "sha256": "06a6352541469845a024e4d338f3a8b24ac5e14d16864466dbe2230fbde5c335",
+    "peMachine": "0x8664",
+    "architecture": "x64",
+    "runtime": "netfx4"
+  },
+  "compiler": {
+    "path": "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
+    "fileVersion": "4.8.9221.0 built by: NET481REL1LAST_25H2",
+    "sha256": "46809206887326d2d24db1eff1f3064de972c3451abe766b49111450a5e08e00",
+    "arguments": [
+      "/nologo",
+      "/target:exe",
+      "/platform:x64",
+      "/optimize+",
+      "/debug-",
+      "/checked+",
+      "/warn:4",
+      "/warnaserror+",
+      "/langversion:5",
+      "/filealign:512",
+      "/out:<build-root>/intranet-windows-job-runner.exe",
+      "<source>/intranet-windows-job-runner.cs"
+    ]
+  },
+  "normalizer": {
+    "path": "scripts/intranet-windows-job-runner-build.mjs",
+    "bytes": 11586,
+    "sha256": "4f2aa1f883abd49d3614b6f676074b5014a9ea95a7faec9c0ad421bd725f936d",
+    "policy": "pe-coff-timestamp-zero-and-module-mvid-zero.v1"
+  }
+}

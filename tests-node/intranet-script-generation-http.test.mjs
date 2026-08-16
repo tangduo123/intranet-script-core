@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   classifyGenerationSpecExecution,
   createOpenCodeGenerationAdapter as createRawOpenCodeGenerationAdapter,
+  deriveExpectedMcpSetupBinding,
   digestGenerationCombination,
   readOfficialPlaywrightRoleDefinitions,
   resolveDoctorCapabilityBindingDigest,
@@ -629,6 +630,231 @@ test("strict transcript validation accepts exact legacy v2 and rejects v3 count 
   );
 });
 
+test("strict transcript validation accepts a v4 receipt bound to the pinned MCP setup facts", () => {
+  const output = fixtureRoleOutputV2Base();
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding();
+  const receipt = fixtureTranscriptReceipt({
+    expectedMcpSetupBinding,
+    output,
+    schemaVersion: "intranet-opencode-transcript-receipt.v4",
+  });
+
+  assert.deepEqual(
+    validateGenerationTranscriptReceipt(receipt, {
+      expectedEnabledRecordCount: 1,
+      expectedMcpSetupBinding,
+      output: { ...output, transcriptReceipt: receipt },
+    }),
+    receipt,
+  );
+});
+
+test("the expected MCP setup binding is derived only from a digest-bound doctor target snapshot", () => {
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
+    profileDigest: "a".repeat(64),
+    targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  });
+  const payload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: "c".repeat(64),
+    seedDigest: "4".repeat(64),
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: "f".repeat(64),
+  };
+  const doctorReceipt = { ...payload, digest: canonicalDigest(payload) };
+
+  assert.deepEqual(deriveExpectedMcpSetupBinding({ doctorReceipt }), {
+    launcherDigest: "c".repeat(64),
+    project: "chromium",
+    seedDigest: "4".repeat(64),
+    seedPath: "tests/seed.spec.ts",
+    windowsJobRunnerManifestDigest: "f".repeat(64),
+  });
+});
+
+test("MCP setup binding derivation rejects unsealed or internally inconsistent doctor target facts", () => {
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
+    profileDigest: "a".repeat(64),
+    targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  });
+  const payload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: "c".repeat(64),
+    seedDigest: "4".repeat(64),
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: "f".repeat(64),
+  };
+  const current = { ...payload, digest: canonicalDigest(payload) };
+  const assertRejected = (mutate, { rebindCapability = false, reseal = true } = {}) => {
+    const doctorReceipt = structuredClone(current);
+    mutate(doctorReceipt);
+    if (rebindCapability) {
+      doctorReceipt.capabilityBindingDigest = canonicalDigest(doctorReceipt.capabilityBinding);
+    }
+    if (reseal) {
+      const { digest: _oldDigest, ...nextPayload } = doctorReceipt;
+      doctorReceipt.digest = canonicalDigest(nextPayload);
+    }
+    assert.throws(
+      () => deriveExpectedMcpSetupBinding({ doctorReceipt }),
+      (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    );
+  };
+
+  assertRejected((receipt) => { receipt.seedDigest = "5".repeat(64); }, { reseal: false });
+  assertRejected((receipt) => { receipt.capabilityBindingDigest = "5".repeat(64); });
+  assertRejected((receipt) => { receipt.seedDigest = "5".repeat(64); });
+  assertRejected((receipt) => { receipt.windowsJobRunnerManifestDigest = "5".repeat(64); });
+  assertRejected((receipt) => {
+    receipt.capabilityBinding.windowsJobRunner.manifestDigest = "5".repeat(64);
+  }, { rebindCapability: true });
+  assertRejected(
+    (receipt) => { receipt.capabilityBinding.seedBundle.entry = "tests/other.spec.ts"; },
+    { rebindCapability: true },
+  );
+  assertRejected((receipt) => {
+    receipt.capabilityBinding.seedBundle.files.push(
+      structuredClone(receipt.capabilityBinding.seedBundle.files[0]),
+    );
+  }, { rebindCapability: true });
+  assertRejected((receipt) => {
+    receipt.capabilityBinding.seedBundle.entry = "../seed.spec.ts";
+    receipt.capabilityBinding.seedBundle.files[0].path = "../seed.spec.ts";
+  }, { rebindCapability: true });
+});
+
+test("strict v4 transcript validation rejects missing, malformed, drifted, and cross-version setup evidence", () => {
+  const output = fixtureRoleOutputV2Base();
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding();
+  const current = fixtureTranscriptReceipt({
+    expectedMcpSetupBinding,
+    output,
+    schemaVersion: "intranet-opencode-transcript-receipt.v4",
+  });
+  const assertRejected = ({
+    expected = expectedMcpSetupBinding,
+    includeExpected = true,
+    mutate,
+    receipt = current,
+  }) => {
+    const candidate = structuredClone(receipt);
+    mutate?.(candidate);
+    const { digest: _oldDigest, ...payload } = candidate;
+    candidate.digest = canonicalDigest(payload);
+    assert.throws(
+      () => validateGenerationTranscriptReceipt(candidate, {
+        expectedEnabledRecordCount: 1,
+        ...(includeExpected ? { expectedMcpSetupBinding: expected } : {}),
+        output: { ...output, transcriptReceipt: candidate },
+      }),
+      (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    );
+  };
+
+  assertRejected({ includeExpected: false });
+  assertRejected({ mutate(receipt) { delete receipt.generationEvidence.generator.setupBinding; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.extra = true; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.schemaVersion = "wrong"; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.source = "model"; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.launcherDigest = "e".repeat(64); } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.planDigest = "e".repeat(64); } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.project = "firefox"; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.seedDigest = "e".repeat(64); } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.seedPath = "tests/other.spec.ts"; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.seedPath = "../seed.spec.ts"; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.seedPath = 42; } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.generator.setupBinding.windowsJobRunnerManifestDigest = "e".repeat(64); } });
+  assertRejected({ mutate(receipt) { receipt.generationEvidence.schemaVersion = "intranet-opencode-generation-evidence.v3"; } });
+  assertRejected({ mutate(receipt) { receipt.roles[1].provisionalErrorToolPartCount = 1; } });
+
+  const legacy = fixtureTranscriptReceipt({
+    output,
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  assertRejected({ receipt: legacy });
+  assertRejected({
+    receipt: legacy,
+    mutate(receipt) {
+      receipt.generationEvidence.generator.setupBinding = structuredClone(
+        current.generationEvidence.generator.setupBinding,
+      );
+    },
+  });
+
+  const changedCheckpoint = output.spec.content.replace(
+    "frozen neutral behavior",
+    "prior checkpoint neutral behavior",
+  );
+  const provisionalCrossBinding = fixtureTranscriptReceipt({
+    checkpointSpecContent: changedCheckpoint,
+    expectedMcpSetupBinding,
+    output,
+    roleCounts: { generator: { observed: 1, provisional: 1 } },
+    schemaVersion: "intranet-opencode-transcript-receipt.v4",
+  });
+  assertRejected({ receipt: provisionalCrossBinding });
+});
+
+test("a current adapter expectation rejects a receipt downgraded from v4 to the legacy v3 shape", async () => {
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding({ seedDigest: "4".repeat(64) });
+  const combination = fixtureCurrentCombination({ expectedMcpSetupBinding });
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
+    profileDigest: "a".repeat(64),
+    targetRef: { kind: "local-neutral-target", id: "TARGET-000001" },
+    secretRefs: [],
+  });
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
+    seedDigest: expectedMcpSetupBinding.seedDigest,
+    protocols: { promptPolicy: combination.promptPolicyVersion },
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
+  };
+  const doctorReceipt = { ...doctorPayload, digest: canonicalDigest(doctorPayload) };
+  const output = fixtureRoleOutputV2Base();
+  const downgradedReceipt = fixtureTranscriptReceipt({
+    output,
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  const adapter = createRawOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    expectedMcpSetupBinding,
+    processHarness: {
+      async run() {
+        return fixtureRoleOutputV2({ transcriptReceipt: downgradedReceipt });
+      },
+    },
+    requireDoctorReceipt: false,
+  });
+
+  await assert.rejects(
+    adapter.develop({
+      frozenInput: {
+        doctorReceipt,
+        dataset: { ref: { datasetId: "DATA-000001" }, records: [{ enabled: true }] },
+        task: { id: "AUT-000001" },
+      },
+    }),
+    (error) => error?.code === "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+  );
+});
+
 test("successful HTTP generation exposes only safe v3 ToolPart error counts", async (t) => {
   const combination = fixtureCombination();
   const baseOutput = fixtureRoleOutputV2Base();
@@ -682,6 +908,177 @@ test("successful HTTP generation exposes only safe v3 ToolPart error counts", as
     /playwright-test_browser|TOP-SECRET|"(?:tool|input|output|error|errorText)":/u.test(JSON.stringify(roles)),
     false,
   );
+});
+
+test("successful HTTP generation persists and revalidates the exact v4 MCP setup binding", async (t) => {
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding({ seedDigest: "4".repeat(64) });
+  const combination = fixtureCurrentCombination({ expectedMcpSetupBinding });
+  const profile = fixtureProfile();
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
+    profileDigest: profile.digest,
+    targetRef: profile.targetRef,
+    secretRefs: profile.secretRefs,
+  });
+  capabilityBinding.secretIsolation = null;
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    generationProfileDigest: profile.digest,
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
+    seedDigest: expectedMcpSetupBinding.seedDigest,
+    protocols: { promptPolicy: combination.promptPolicyVersion },
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
+  };
+  const runtimeDoctorReceipt = { ...doctorPayload, digest: canonicalDigest(doctorPayload) };
+  const baseOutput = fixtureRoleOutputV2Base();
+  const transcriptReceipt = fixtureTranscriptReceipt({
+    expectedMcpSetupBinding,
+    output: baseOutput,
+    schemaVersion: "intranet-opencode-transcript-receipt.v4",
+  });
+  const output = fixtureRoleOutputV2({ transcriptReceipt });
+  const adapter = createRawOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    expectedMcpSetupBinding,
+    processHarness: { async run() { return structuredClone(output); } },
+    requireDoctorReceipt: false,
+  });
+  const publicCombination = {
+    ...fixturePublicCombination(),
+    promptPolicyVersion: combination.promptPolicyVersion,
+    windowsJobRunnerContractVersion: combination.windowsJobRunnerContractVersion,
+    windowsJobRunnerManifestDigest: combination.windowsJobRunnerManifestDigest,
+  };
+  const harness = await createHarness(t, {
+    scriptDevelopment: {
+      doctor: async () => ({
+        ok: true,
+        ready: true,
+        blockers: [],
+        combination: publicCombination,
+        supportedCombination: publicCombination,
+        doctorReceipt: structuredClone(runtimeDoctorReceipt),
+      }),
+      develop: (...args) => adapter.develop(...args),
+      validate: (...args) => adapter.validate(...args),
+    },
+    generationProfiles: [profile],
+  });
+  const task = await createDataReadyTask(harness.url, undefined, "v4-setup-binding");
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-v4-setup-binding-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: profile.id, version: profile.version, digest: profile.digest },
+    }),
+  });
+
+  assert.equal(generated.status, 201, JSON.stringify(generated.body));
+  assert.deepEqual(
+    generated.body.scriptVersion.provenance.transcriptReceipt.generationEvidence.generator.setupBinding,
+    transcriptReceipt.generationEvidence.generator.setupBinding,
+  );
+  const candidate = generated.body.scriptVersion;
+  const approved = await requestJson(
+    harness.url,
+    `/api/intranet/tasks/${task.id}/script-versions/${candidate.id}/approve`,
+    {
+      method: "POST",
+      headers: { ...projectHeaders, "Idempotency-Key": "approval-v4-setup-binding-0001" },
+      body: JSON.stringify({
+        expectedScriptVersion: candidate.version,
+        expectedScriptDigest: candidate.digest,
+        expectedCurrentPointerVersion: 0,
+        confirm: true,
+      }),
+    },
+  );
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.deepEqual(
+    approved.body.scriptVersion.provenance.transcriptReceipt.generationEvidence.generator.setupBinding,
+    transcriptReceipt.generationEvidence.generator.setupBinding,
+  );
+});
+
+test("a current v7 toolchain rejects a v3 receipt even when the doctor omits its prompt-policy summary", async (t) => {
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding({ seedDigest: "4".repeat(64) });
+  const combination = fixtureCurrentCombination({ expectedMcpSetupBinding });
+  const profile = fixtureProfile();
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
+    profileDigest: profile.digest,
+    targetRef: profile.targetRef,
+    secretRefs: profile.secretRefs,
+  });
+  capabilityBinding.secretIsolation = null;
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    generationProfileDigest: profile.digest,
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
+    seedDigest: expectedMcpSetupBinding.seedDigest,
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
+  };
+  const doctorReceipt = { ...doctorPayload, digest: canonicalDigest(doctorPayload) };
+  const outputBase = fixtureRoleOutputV2Base();
+  const legacyReceipt = fixtureTranscriptReceipt({
+    output: outputBase,
+    schemaVersion: "intranet-opencode-transcript-receipt.v3",
+  });
+  const output = fixtureRoleOutputV2({ transcriptReceipt: legacyReceipt });
+  const publicCombination = {
+    ...fixturePublicCombination(),
+    promptPolicyVersion: combination.promptPolicyVersion,
+    windowsJobRunnerContractVersion: combination.windowsJobRunnerContractVersion,
+    windowsJobRunnerManifestDigest: combination.windowsJobRunnerManifestDigest,
+  };
+  const harness = await createHarness(t, {
+    generationProfiles: [profile],
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ready: true,
+          blockers: [],
+          combination: publicCombination,
+          supportedCombination: publicCombination,
+          doctorReceipt: structuredClone(doctorReceipt),
+        };
+      },
+      async develop() { return structuredClone(output); },
+      async validate({ output: candidateOutput }) { return structuredClone(candidateOutput); },
+    },
+  });
+  const task = await createDataReadyTask(harness.url, undefined, "v7-v3-downgrade");
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-v7-v3-downgrade-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: profile.id, version: profile.version, digest: profile.digest },
+    }),
+  });
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_TRANSCRIPT_RECEIPT_INVALID"],
+  );
+  const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
+    headers: projectHeaders,
+  });
+  assert.deepEqual(listed.body.scriptVersions, []);
 });
 
 test("v2 approval replays the exact persisted generation request identity for semantic receipt validation", async (t) => {
@@ -1085,7 +1482,7 @@ test("the managed real-child role harness plugs into HTTP candidate publication 
     command: process.execPath,
     prefixArgs,
     argsContractDigest: canonicalDigest(prefixArgs),
-    environment: { CI: "1" },
+    environment: { CI: "1", ...fixtureWindowsBootstrapEnvironment() },
     timeoutMs: 8_000,
     maxStdoutBytes: 64 * 1024,
     maxStderrBytes: 16 * 1024,
@@ -5308,6 +5705,29 @@ test("a managed process failure returns a stable safe code and records a redacte
         error.stderr = "TOP-SECRET-SENTINEL";
         error.stdoutBytes = 321;
         error.stderrBytes = 123;
+        error.details = {
+          attempts: [
+            {
+              attempt: 1,
+              errorClass: "target-bootstrap",
+              role: "generator",
+              secret: "TOP-SECRET-SENTINEL",
+              toolClass: "setup",
+            },
+            {
+              attempt: 2,
+              errorClass: "TOP-SECRET-SENTINEL",
+              role: "generator",
+              toolClass: "setup",
+            },
+          ],
+          role: "generator",
+          stage: "role-run",
+          path: "C:\\private\\TOP-SECRET-SENTINEL.spec.ts",
+          prompt: "TOP-SECRET-SENTINEL",
+          stdout: "TOP-SECRET-SENTINEL",
+          stderr: "TOP-SECRET-SENTINEL",
+        };
         throw error;
       },
     },
@@ -5335,15 +5755,24 @@ test("a managed process failure returns a stable safe code and records a redacte
   });
 
   assert.deepEqual([generated.status, generated.body.code], [504, "GENERATION_PROCESS_TIMEOUT"]);
-  assert.deepEqual(
-    { stdoutBytes: generated.body.details.stdoutBytes, stderrBytes: generated.body.details.stderrBytes },
-    { stdoutBytes: 321, stderrBytes: 123 },
-  );
+  const { diagnostics, ...httpFailureDetails } = generated.body.details;
+  assert.deepEqual(httpFailureDetails, {
+    attempts: [{
+      attempt: 1,
+      errorClass: "target-bootstrap",
+      role: "generator",
+      toolClass: "setup",
+    }],
+    role: "generator",
+    stage: "role-run",
+    stderrBytes: 123,
+    stdoutBytes: 321,
+  });
   assert.deepEqual(
     {
-      taskId: generated.body.details.diagnostics.taskId,
-      phase: generated.body.details.diagnostics.phase,
-      governancePath: generated.body.details.diagnostics.governancePath,
+      taskId: diagnostics.taskId,
+      phase: diagnostics.phase,
+      governancePath: diagnostics.governancePath,
     },
     {
       taskId: task.id,
@@ -5351,20 +5780,86 @@ test("a managed process failure returns a stable safe code and records a redacte
       governancePath: "/api/intranet/governance",
     },
   );
-  assert.match(generated.body.details.diagnostics.auditId, /^AUD-\d{6}$/);
-  assert.match(generated.body.details.diagnostics.generationRequestId, /^GEN-[A-Z0-9]{24}$/);
-  assert.equal(Number.isSafeInteger(generated.body.details.diagnostics.durationMs), true);
-  assert.equal(generated.body.details.diagnostics.durationMs >= 0, true);
+  assert.match(diagnostics.auditId, /^AUD-\d{6}$/);
+  assert.match(diagnostics.generationRequestId, /^GEN-[A-Z0-9]{24}$/);
+  assert.equal(Number.isSafeInteger(diagnostics.durationMs), true);
+  assert.equal(diagnostics.durationMs >= 0, true);
   assert.equal(JSON.stringify(generated.body).includes("TOP-SECRET-SENTINEL"), false);
   assert.deepEqual(listed.body.scriptVersions, []);
   const failures = governance.body.audit.filter(({ eventType }) => eventType === "script-version.generation-failed");
   assert.equal(failures.length, 1);
   assert.equal(failures[0].failureCode, "GENERATION_PROCESS_TIMEOUT");
   assert.equal(failures[0].failurePhase, "generation-process");
-  assert.equal(failures[0].durationMs, generated.body.details.diagnostics.durationMs);
-  assert.deepEqual(failures[0].failureDetails, { stderrBytes: 123, stdoutBytes: 321 });
+  assert.equal(failures[0].durationMs, diagnostics.durationMs);
+  assert.deepEqual(failures[0].failureDetails, {
+    attempts: [{
+      attempt: 1,
+      errorClass: "target-bootstrap",
+      role: "generator",
+      toolClass: "setup",
+    }],
+    role: "generator",
+    stage: "role-run",
+    stderrBytes: 123,
+    stdoutBytes: 321,
+  });
   assert.deepEqual(failures[0].processBytes, { stdout: 321, stderr: 123 });
   assert.equal(JSON.stringify(governance.body).includes("TOP-SECRET-SENTINEL"), false);
+});
+
+test("timeout governance rejects unknown stages and raw process evidence", async (t) => {
+  const secret = "TOP-SECRET-UNKNOWN-TIMEOUT-STAGE";
+  const combination = fixtureCombination();
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error(secret);
+        error.code = "PROCESS_TIMEOUT";
+        error.stdout = secret;
+        error.stderr = secret;
+        error.details = {
+          role: "generator",
+          stage: secret,
+          path: `C:\\private\\${secret}.spec.ts`,
+          prompt: secret,
+          stdout: secret,
+          stderr: secret,
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-unknown-timeout-stage-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  const { diagnostics, ...httpFailureDetails } = generated.body.details;
+  assert.deepEqual(httpFailureDetails, { role: "generator" });
+  assert.equal(diagnostics.phase, "generation-process");
+  const failure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  assert.deepEqual(failure.failureDetails, { role: "generator" });
+  assert.equal(JSON.stringify(generated.body).includes(secret), false);
+  assert.equal(JSON.stringify(failure).includes(secret), false);
 });
 
 test("OpenCode preflight failures are redacted configuration facts", async (t) => {
@@ -5585,6 +6080,78 @@ test("target-bootstrap role-tool diagnostics retain only reviewed metadata acros
   }
 });
 
+test("tool-sequence diagnostics retain only bounded lifecycle evidence across HTTP and governance", async (t) => {
+  const combination = fixtureCombination();
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error("TOP-SECRET-SENTINEL at C:\\private\\plan.md");
+        error.status = 502;
+        error.code = "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID";
+        error.details = {
+          counts: {
+            planAnchor: 0,
+            readLog: -1,
+            setup: Number.MAX_SAFE_INTEGER + 1,
+            write: 1,
+            secret: 99,
+          },
+          eventIndex: 2,
+          input: { password: "TOP-SECRET-INPUT" },
+          path: "C:\\private\\plan.md",
+          predicate: "PLAN_ANCHOR_MISSING",
+          role: "generator",
+          statusCategory: "completed",
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-safe-sequence-details-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  const expectedDetails = {
+    counts: { planAnchor: 0, write: 1 },
+    eventIndex: 2,
+    predicate: "PLAN_ANCHOR_MISSING",
+    role: "generator",
+    statusCategory: "completed",
+  };
+  assert.deepEqual([generated.status, generated.body.code], [502, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID"]);
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "agent-flow");
+  assert.match(diagnostics.auditId, /^AUD-\d{6}$/);
+  const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
+  assert.equal(failure.failureCode, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID");
+  assert.equal(failure.failurePhase, "agent-flow");
+  assert.deepEqual(failure.failureDetails, expectedDetails);
+  for (const observable of [JSON.stringify(generated.body.details), JSON.stringify(failure.failureDetails)]) {
+    assert.equal(observable.includes("TOP-SECRET"), false);
+    assert.equal(observable.includes("private"), false);
+    assert.equal(observable.includes("password"), false);
+  }
+});
+
 test("a role-harness policy failure returns one stable redacted contract code", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({
@@ -5749,6 +6316,19 @@ function fixtureProfile() {
   };
 }
 
+function fixtureWindowsBootstrapEnvironment() {
+  if (process.platform !== "win32") return {};
+  const selected = {};
+  for (const canonicalName of ["ComSpec", "PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "WINDIR"]) {
+    const actualName = Object.keys(process.env).find(
+      (name) => name.toUpperCase() === canonicalName.toUpperCase(),
+    );
+    const value = actualName ? process.env[actualName] : undefined;
+    if (typeof value === "string" && value) selected[canonicalName] = value;
+  }
+  return selected;
+}
+
 function fixtureRuntimeCapabilityBinding({ profileDigest, targetRef, secretRefs }) {
   const receiptEvidence = () => ({ pathDigest: "b".repeat(64), receiptDigest: "c".repeat(64) });
   const valueBinding = (ref) => ({ ref, valueMac: "d".repeat(64) });
@@ -5791,6 +6371,43 @@ function fixtureRuntimeCapabilityBinding({ profileDigest, targetRef, secretRefs 
       bundleDigest: "3".repeat(64),
       files: [{ path: "tests/seed.spec.ts", sha256: "4".repeat(64) }],
     },
+  };
+}
+
+function fixtureWindowsJobRunnerIdentity() {
+  return {
+    contractVersion: "intranet-windows-job-runner.v1",
+    executableDigest: "e".repeat(64),
+    manifestDigest: "f".repeat(64),
+  };
+}
+
+function fixtureCurrentRuntimeCapabilityBinding(options) {
+  return {
+    ...fixtureRuntimeCapabilityBinding(options),
+    windowsJobRunner: fixtureWindowsJobRunnerIdentity(),
+  };
+}
+
+function fixtureExpectedMcpSetupBinding({ seedDigest = "d".repeat(64) } = {}) {
+  return {
+    launcherDigest: "c".repeat(64),
+    project: "chromium",
+    seedDigest,
+    seedPath: "tests/seed.spec.ts",
+    windowsJobRunnerManifestDigest: "f".repeat(64),
+  };
+}
+
+function fixtureCurrentCombination({ expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding() } = {}) {
+  const windowsJobRunner = fixtureWindowsJobRunnerIdentity();
+  return {
+    ...fixtureCombination(),
+    mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
+    promptPolicyVersion: "target-independent-official-v7",
+    windowsJobRunnerContractVersion: windowsJobRunner.contractVersion,
+    windowsJobRunnerExecutableDigest: windowsJobRunner.executableDigest,
+    windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
   };
 }
 
@@ -5987,6 +6604,7 @@ function fixtureTranscriptReceipt({
   debugCount = checkpointSpecContent === output.spec.content ? 0 : 1,
   editCount = checkpointSpecContent === output.spec.content ? 0 : 1,
   enabledRecordCount = 1,
+  expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding(),
   roleCounts = {},
   schemaVersion = "intranet-opencode-transcript-receipt.v2",
 } = {}) {
@@ -6064,19 +6682,33 @@ function fixtureTranscriptReceipt({
     roles: ["planner", "generator", "healer"].map((role) => ({
       role: `playwright-test-${role}`,
       status: "passed",
-      ...(schemaVersion === "intranet-opencode-transcript-receipt.v3" ? {
+      ...(["intranet-opencode-transcript-receipt.v3", "intranet-opencode-transcript-receipt.v4"].includes(schemaVersion) ? {
         observedErrorToolPartCount: roleCounts[role]?.observed ?? 0,
         provisionalErrorToolPartCount: roleCounts[role]?.provisional ?? 0,
       } : {}),
     })),
     generationEvidence: {
-      schemaVersion: "intranet-opencode-generation-evidence.v3",
+      schemaVersion: schemaVersion === "intranet-opencode-transcript-receipt.v4"
+        ? "intranet-opencode-generation-evidence.v4"
+        : "intranet-opencode-generation-evidence.v3",
       planner: {
         planDigest,
         saveInputDigest: "9".repeat(64),
       },
       generator: {
         planDigest,
+        ...(schemaVersion === "intranet-opencode-transcript-receipt.v4" ? {
+          setupBinding: {
+            schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+            source: "product-mcp-bridge",
+            launcherDigest: expectedMcpSetupBinding.launcherDigest,
+            planDigest,
+             project: expectedMcpSetupBinding.project,
+             seedDigest: expectedMcpSetupBinding.seedDigest,
+             seedPath: expectedMcpSetupBinding.seedPath,
+             windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
+           },
+        } : {}),
         checkpoint: {
           path: output.spec.path,
           content: checkpointSpecContent,

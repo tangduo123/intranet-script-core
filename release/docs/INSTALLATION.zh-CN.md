@@ -7,7 +7,7 @@
 
 ## 前置条件
 
-- Windows x64；
+- Windows 10 build 14393 或 Windows Server 2016 及以上版本（x64）；
 - Windows PowerShell 5.1；
 - 三个来自同一 GitHub Release 的自定义资产：ZIP、`.zip.sha256`、
   `.build-receipt.json`；

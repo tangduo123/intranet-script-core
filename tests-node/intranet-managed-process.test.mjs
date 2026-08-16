@@ -1,19 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  MANAGED_PROCESS_COMPLETE,
   MAX_MANAGED_PROCESS_STDIN_BYTES,
   runManagedProcess,
 } from "../scripts/lib/intranet-managed-process.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fakeCli = path.join(root, "tests-node", "fixtures", "intranet-opencode-fake-cli.mjs");
+const managedProcessModule = path.join(root, "scripts", "lib", "intranet-managed-process.mjs");
+const windowsJobRunnerBin = path.join(root, "config", "intranet-opencode", "bin");
 
 function processIsRunning(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -54,6 +57,85 @@ async function waitForFile(file, timeoutMs = 2_000) {
   throw new Error(`timed out waiting for ${file}`);
 }
 
+async function waitForProcessStopped(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!processIsRunning(pid)) return;
+    await delay(20);
+  }
+  throw new Error(`timed out waiting for PID ${pid} to stop`);
+}
+
+function detachedLeafCommand({ mode, leafPidFile, lateFile, triggerFile }) {
+  const leafSource = [
+    'const { appendFileSync, existsSync } = require("node:fs");',
+    "const [lateFile, triggerFile] = process.argv.slice(1);",
+    "const watcher = setInterval(() => {",
+    "  if (!existsSync(triggerFile)) return;",
+    "  clearInterval(watcher);",
+    "  appendFileSync(lateFile, 'orphan-leaf-wrote\\n');",
+    "  process.exit(0);",
+    "}, 25);",
+    "setTimeout(() => process.exit(0), 15000);",
+  ].join("\n");
+  const middleSource = [
+    'const { spawn } = require("node:child_process");',
+    'const { writeFileSync } = require("node:fs");',
+    "const [leafPidFile, lateFile, triggerFile, leafSource] = process.argv.slice(1);",
+    "const leaf = spawn(process.execPath, ['-e', leafSource, lateFile, triggerFile], {",
+    "  detached: true,",
+    "  stdio: 'ignore',",
+    "});",
+    "leaf.unref();",
+    "writeFileSync(leafPidFile, String(leaf.pid), 'utf8');",
+  ].join("\n");
+  const rootSource = [
+    'const { spawn } = require("node:child_process");',
+    "const [mode, leafPidFile, lateFile, triggerFile, middleSource, leafSource] = process.argv.slice(1);",
+    "const middle = spawn(process.execPath, [",
+    "  '-e', middleSource, leafPidFile, lateFile, triggerFile, leafSource,",
+    "], { detached: true, stdio: 'ignore' });",
+    "middle.once('close', () => {",
+    "  process.stdout.write('root-and-middle-released\\n');",
+    "  if (mode === 'nonzero') { process.exitCode = 17; return; }",
+    "  if (mode === 'normal') return;",
+    "  if (mode === 'inspector') process.stdout.write('forbidden-detached-leaf\\n');",
+    "  setInterval(() => {}, 100);",
+    "});",
+  ].join("\n");
+  return {
+    command: process.execPath,
+    args: [
+      "-e", rootSource, mode, leafPidFile, lateFile, triggerFile, middleSource, leafSource,
+    ],
+  };
+}
+
+async function createIsolatedManagedProcessProduct(tempRoot) {
+  const moduleDirectory = path.join(tempRoot, "scripts", "lib");
+  const binDirectory = path.join(tempRoot, "config", "intranet-opencode", "bin");
+  const isolatedModule = path.join(moduleDirectory, "intranet-managed-process.mjs");
+  const manifest = path.join(binDirectory, "intranet-windows-job-runner.manifest.json");
+  const executable = path.join(binDirectory, "intranet-windows-job-runner.exe");
+  await Promise.all([
+    fs.mkdir(moduleDirectory, { recursive: true }),
+    fs.mkdir(binDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.copyFile(managedProcessModule, isolatedModule),
+    fs.copyFile(
+      path.join(windowsJobRunnerBin, "intranet-windows-job-runner.manifest.json"),
+      manifest,
+    ),
+    fs.copyFile(
+      path.join(windowsJobRunnerBin, "intranet-windows-job-runner.exe"),
+      executable,
+    ),
+  ]);
+  const isolated = await import(pathToFileURL(isolatedModule).href);
+  return { ...isolated, executable, manifest };
+}
+
 test("managed process runs an explicit command without interpreting its arguments as shell syntax", async () => {
   const result = await runManagedProcess({
     command: process.execPath,
@@ -71,8 +153,32 @@ test("managed process runs an explicit command without interpreting its argument
   });
   assert.equal(result.stderr, "fake-cli diagnostic\n");
   assert.equal(result.exitCode, 0);
+  assert.equal(Object.hasOwn(result, "completionReason"), false);
   assert.equal(result.stdoutBytes, Buffer.byteLength(result.stdout));
   assert.equal(result.stderrBytes, Buffer.byteLength(result.stderr));
+});
+
+test("managed process preserves empty, quoted, slashed, spaced, and Unicode argv exactly", async () => {
+  const exactArgs = [
+    "",
+    'quote"inside',
+    "trailing-backslash\\",
+    'slashes-before-quote\\\\"kept',
+    "space then slash \\",
+    "参数-🚀",
+  ];
+  const marker = '环境值 "原样" \\ 🚀';
+  const result = await runManagedProcess({
+    command: process.execPath,
+    args: [fakeCli, "normal", ...exactArgs],
+    cwd: root,
+    env: { ...process.env, INTRA_FAKE_MARKER: marker },
+    timeoutMs: 5_000,
+    maxStdoutBytes: 4_096,
+    maxStderrBytes: 4_096,
+  });
+
+  assert.deepEqual(JSON.parse(result.stdout), { args: exactArgs, marker });
 });
 
 test("managed process sends large UTF-8 input only through bounded stdin", async () => {
@@ -103,6 +209,31 @@ test("managed process sends large UTF-8 input only through bounded stdin", async
   assert.equal(result.stdout.includes(stdin.slice(0, 64)), false);
 });
 
+test("the Windows supervisor strips COMMIT and preserves arbitrary target stdin bytes", async () => {
+  const stdin = Buffer.concat([
+    Buffer.from("INTRAJOBCOMMIT1 not-a-control-frame-after-target-start\n", "ascii"),
+    Buffer.from([0x00, 0xff, 0x80, 0x0a, 0x0d, 0x00]),
+    Buffer.alloc(128 * 1_024, 0xa5),
+  ]);
+  const result = await runManagedProcess({
+    command: process.execPath,
+    args: [fakeCli, "stdin-digest", "binary-body"],
+    cwd: root,
+    env: { ...process.env },
+    timeoutMs: 5_000,
+    stdin,
+    maxStdinBytes: 256 * 1_024,
+    maxStdoutBytes: 4_096,
+    maxStderrBytes: 4_096,
+  });
+
+  assert.deepEqual(JSON.parse(result.stdout), {
+    args: ["binary-body"],
+    byteCount: stdin.length,
+    digest: createHash("sha256").update(stdin).digest("hex"),
+  });
+});
+
 test("command, args, absolute cwd, and string-only env must all be explicit", () => {
   const valid = {
     command: process.execPath,
@@ -124,6 +255,104 @@ test("command, args, absolute cwd, and string-only env must all be explicit", ()
 
   for (const [override, expected] of invalid) {
     assert.throws(() => runManagedProcess({ ...valid, ...override }), expected);
+  }
+});
+
+test("Windows supervisor command-boundary limits are rejected before spawn", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const base = {
+    command: process.execPath,
+    args: [],
+    cwd: root,
+    env: { SAFE: "yes" },
+    timeoutMs: 5_000,
+    maxStdoutBytes: 4_096,
+    maxStderrBytes: 4_096,
+  };
+  const oversizedEnvironment = Object.fromEntries(
+    Array.from({ length: 1_025 }, (_, index) => [`INTRA_ENV_${index}`, String(index)]),
+  );
+  const cases = [
+    [{ args: Array.from({ length: 1_025 }, (_, index) => String(index)) }, /args exceeds the Windows supervisor 1024 entry limit/],
+    [{ env: oversizedEnvironment }, /env exceeds the Windows supervisor 1024 entry limit/],
+    [{ args: ["x".repeat(256 * 1_024 + 1)] }, /command boundary string exceeds the 262144 byte limit/],
+    [{ env: { Path: "one", PATH: "two" } }, /env keys must be unique without regard to ASCII case/],
+  ];
+
+  for (const [override, expected] of cases) {
+    await assert.rejects(runManagedProcess({ ...base, ...override }), (error) => {
+      assert.equal(error.code, "PROCESS_SPAWN_FAILED");
+      assert.match(error.cause?.message ?? "", expected);
+      return true;
+    });
+  }
+});
+
+test("oversized Windows supervisor assets fail closed before their first read or target spawn", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-asset-bounds-"));
+  const marker = path.join(tempRoot, "target-started");
+  const assetSentinel = "SENSITIVE-JOB-RUNNER-ASSET-CONTENT";
+
+  try {
+    const isolated = await createIsolatedManagedProcessProduct(tempRoot);
+    const canonicalManifest = await fs.readFile(isolated.manifest);
+    const cases = [
+      {
+        file: isolated.manifest,
+        label: "Windows job runner manifest",
+        limitBytes: 16 * 1_024,
+      },
+      {
+        file: isolated.executable,
+        label: "Windows job runner executable",
+        limitBytes: 1_024 * 1_024,
+        restoreManifest: true,
+      },
+    ];
+
+    for (const current of cases) {
+      if (current.restoreManifest) {
+        await fs.writeFile(isolated.manifest, canonicalManifest);
+      }
+      const oversized = Buffer.alloc(current.limitBytes + 1, 0x20);
+      Buffer.from(assetSentinel, "utf8").copy(oversized);
+      await fs.writeFile(current.file, oversized);
+      assert.equal((await fs.stat(current.file)).size, current.limitBytes + 1);
+
+      await assert.rejects(
+        isolated.runManagedProcess({
+          command: process.execPath,
+          args: [
+            "-e",
+            'require("node:fs").writeFileSync(process.argv[1], "started", "utf8")',
+            marker,
+          ],
+          cwd: tempRoot,
+          env: { ...process.env },
+          timeoutMs: 5_000,
+          maxStdoutBytes: 4_096,
+          maxStderrBytes: 4_096,
+        }),
+        (error) => {
+          assert.equal(error.code, "PROCESS_SPAWN_FAILED");
+          assert.equal(
+            error.cause?.message,
+            `${current.label} must be a single-link regular file.`,
+          );
+          const publicError = [String(error), String(error.cause), JSON.stringify(error)].join("\n");
+          assert.equal(publicError.includes(tempRoot), false);
+          assert.equal(publicError.includes(current.file), false);
+          assert.equal(publicError.includes(assetSentinel), false);
+          return true;
+        },
+      );
+      await assert.rejects(fs.access(marker), { code: "ENOENT" });
+    }
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
@@ -189,6 +418,7 @@ test("timeout rejects only after the managed descendant tree is gone and blocks 
       }),
       (error) => {
         assert.equal(error.code, "PROCESS_TIMEOUT");
+        assert.equal(Object.hasOwn(error, "completionReason"), false);
         assert.equal(error.stdout.includes("tree-ready:"), true);
         return true;
       },
@@ -229,6 +459,7 @@ test("AbortSignal cancellation preserves its reason and settles after descendant
     });
     const rejected = assert.rejects(run, (error) => {
       assert.equal(error.code, "PROCESS_ABORTED");
+      assert.equal(Object.hasOwn(error, "completionReason"), false);
       assert.equal(error.cause, abortReason);
       assert.equal(error.stdout.includes("tree-ready:"), true);
       return true;
@@ -328,6 +559,7 @@ test("a synchronous output inspector rejects forbidden JSONL and cleans the tree
       }),
       (error) => {
         assert.equal(error.code, "PROCESS_OUTPUT_REJECTED");
+        assert.equal(Object.hasOwn(error, "completionReason"), false);
         assert.equal(error.stream, "stdout");
         assert.equal(error.cause, policyCause);
         assert.match(error.stdout, /forbidden-tool:filesystem/);
@@ -337,6 +569,106 @@ test("a synchronous output inspector rejects forbidden JSONL and cleans the tree
 
     descendantPid = Number(await fs.readFile(pidFile, "utf8"));
     assert.equal(processIsRunning(descendantPid), false, `descendant PID ${descendantPid} survived policy rejection`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(descendantPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("an output-inspector completion reports its owned boundary after descendant cleanup", { timeout: 10_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-complete-"));
+  const pidFile = path.join(tempRoot, "descendant.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  let descendantPid;
+  let inspected = "";
+
+  try {
+    const result = await runManagedProcess({
+      command: process.execPath,
+      args: [fakeCli, "policy-tree", pidFile, lateFile, triggerFile, "5000"],
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+      inspectChunk({ stream, chunk }) {
+        if (stream !== "stdout") return undefined;
+        inspected += chunk.toString("utf8");
+        return inspected.includes("forbidden-tool:filesystem")
+          ? MANAGED_PROCESS_COMPLETE
+          : undefined;
+      },
+    });
+
+    assert.equal(result.completionReason, "output-inspector");
+    assert.match(result.stdout, /forbidden-tool:filesystem/);
+    descendantPid = Number(await fs.readFile(pidFile, "utf8"));
+    assert.equal(processIsRunning(descendantPid), false, `descendant PID ${descendantPid} survived completion`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(descendantPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("an output-inspector boundary cannot hide a concurrent stdin failure", { timeout: 10_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-complete-stdin-"));
+  const pidFile = path.join(tempRoot, "descendant.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const childSource = [
+    'const { spawn } = require("node:child_process");',
+    'const { writeFileSync } = require("node:fs");',
+    "const [pidFile, lateFile, triggerFile] = process.argv.slice(1);",
+    "const descendant = spawn(process.execPath, [",
+    "  '-e',",
+    "  'const { appendFileSync, existsSync } = require(\"node:fs\"); const [lateFile, triggerFile] = process.argv.slice(1); setInterval(() => { if (existsSync(triggerFile)) appendFileSync(lateFile, \"late-output\\n\"); }, 25);',",
+    "  lateFile,",
+    "  triggerFile,",
+    "], { stdio: 'ignore' });",
+    "writeFileSync(pidFile, String(descendant.pid), 'utf8');",
+    "process.stdin.destroy();",
+    "process.stdout.write('owned-boundary\\n');",
+    "setInterval(() => {}, 100);",
+  ].join("\n");
+  let descendantPid;
+  let inspected = "";
+
+  try {
+    await assert.rejects(
+      runManagedProcess({
+        command: process.execPath,
+        args: ["-e", childSource, pidFile, lateFile, triggerFile],
+        cwd: root,
+        env: { ...process.env },
+        timeoutMs: 5_000,
+        stdin: Buffer.alloc(MAX_MANAGED_PROCESS_STDIN_BYTES, "s"),
+        maxStdinBytes: MAX_MANAGED_PROCESS_STDIN_BYTES,
+        maxStdoutBytes: 4_096,
+        maxStderrBytes: 4_096,
+        inspectChunk({ stream, chunk }) {
+          if (stream !== "stdout") return undefined;
+          inspected += chunk.toString("utf8");
+          return inspected.includes("owned-boundary")
+            ? MANAGED_PROCESS_COMPLETE
+            : undefined;
+        },
+      }),
+      (error) => {
+        assert.equal(error.code, "PROCESS_STDIN_FAILED");
+        assert.equal(Object.hasOwn(error, "completionReason"), false);
+        return true;
+      },
+    );
+
+    descendantPid = Number(await fs.readFile(pidFile, "utf8"));
+    assert.equal(processIsRunning(descendantPid), false, `descendant PID ${descendantPid} survived stdin failure`);
     await fs.writeFile(triggerFile, "write now", "utf8");
     await delay(500);
     await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
@@ -374,4 +706,380 @@ test("successful root exit settles only after its descendant tree is stopped", {
     forceStopProcessTree(descendantPid);
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("a successful root and intermediate exit cannot orphan a detached leaf", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-success-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "normal",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  let leafPid;
+
+  try {
+    const result = await runManagedProcess({
+      ...target,
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+    });
+
+    assert.equal(result.exitCode, 0);
+    await waitForFile(leafPidFile);
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived success`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("a nonzero root exit is preserved only after its detached leaf is gone", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-nonzero-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "nonzero",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  let leafPid;
+
+  try {
+    await assert.rejects(
+      runManagedProcess({
+        ...target,
+        cwd: root,
+        env: { ...process.env },
+        timeoutMs: 5_000,
+        maxStdoutBytes: 4_096,
+        maxStderrBytes: 4_096,
+      }),
+      (error) => {
+        assert.equal(error.code, "PROCESS_EXIT_NONZERO");
+        assert.equal(error.exitCode, 17);
+        assert.match(error.stdout, /root-and-middle-released/);
+        return true;
+      },
+    );
+
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived nonzero exit`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("timeout settles only after an escaped intermediate leaf is gone", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-timeout-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "hold",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  let leafPid;
+
+  try {
+    await assert.rejects(
+      runManagedProcess({
+        ...target,
+        cwd: root,
+        env: { ...process.env },
+        timeoutMs: 1_000,
+        maxStdoutBytes: 4_096,
+        maxStderrBytes: 4_096,
+      }),
+      (error) => {
+        assert.equal(error.code, "PROCESS_TIMEOUT");
+        assert.match(error.stdout, /root-and-middle-released/);
+        return true;
+      },
+    );
+
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived timeout`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("abort settles only after an escaped intermediate leaf is gone", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-abort-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "hold",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  const controller = new AbortController();
+  const reason = new Error("detached-leaf abort");
+  let capturedStdout = "";
+  let markRootReleased;
+  const rootReleased = new Promise((resolve) => { markRootReleased = resolve; });
+  let leafPid;
+
+  try {
+    const run = runManagedProcess({
+      ...target,
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      signal: controller.signal,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+      inspectChunk({ stream, chunk }) {
+        if (stream !== "stdout") return undefined;
+        capturedStdout += chunk.toString("utf8");
+        if (capturedStdout.includes("root-and-middle-released")) markRootReleased();
+        return undefined;
+      },
+    });
+    await waitForFile(leafPidFile);
+    await Promise.race([
+      rootReleased,
+      delay(2_000).then(() => { throw new Error("timed out waiting for captured root release"); }),
+    ]);
+    controller.abort(reason);
+    await assert.rejects(run, (error) => {
+      assert.equal(error.code, "PROCESS_ABORTED");
+      assert.equal(error.cause, reason);
+      assert.match(error.stdout, /root-and-middle-released/);
+      return true;
+    });
+
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived abort`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("output rejection settles only after an escaped intermediate leaf is gone", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-policy-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "inspector",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  const rejection = new Error("detached leaf forbidden");
+  let inspected = "";
+  let leafPid;
+
+  try {
+    await assert.rejects(
+      runManagedProcess({
+        ...target,
+        cwd: root,
+        env: { ...process.env },
+        timeoutMs: 5_000,
+        maxStdoutBytes: 4_096,
+        maxStderrBytes: 4_096,
+        inspectChunk({ stream, chunk }) {
+          if (stream !== "stdout") return;
+          inspected += chunk.toString("utf8");
+          if (inspected.includes("forbidden-detached-leaf")) throw rejection;
+        },
+      }),
+      (error) => {
+        assert.equal(error.code, "PROCESS_OUTPUT_REJECTED");
+        assert.equal(error.cause, rejection);
+        assert.match(error.stdout, /root-and-middle-released/);
+        return true;
+      },
+    );
+
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived output rejection`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("output completion settles only after an escaped intermediate leaf is gone", { timeout: 15_000 }, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-grandchild-complete-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "inspector",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  let inspected = "";
+  let leafPid;
+
+  try {
+    const result = await runManagedProcess({
+      ...target,
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+      inspectChunk({ stream, chunk }) {
+        if (stream !== "stdout") return undefined;
+        inspected += chunk.toString("utf8");
+        return inspected.includes("forbidden-detached-leaf")
+          ? MANAGED_PROCESS_COMPLETE
+          : undefined;
+      },
+    });
+
+    assert.equal(result.completionReason, "output-inspector");
+    assert.match(result.stdout, /root-and-middle-released/);
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), false, `detached leaf PID ${leafPid} survived output completion`);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("managed cleanup never terminates an unrelated sentinel process", { timeout: 15_000 }, async () => {
+  const sentinel = spawn(process.execPath, ["-e", "setInterval(() => {}, 100)"], {
+    cwd: root,
+    env: { ...process.env },
+    detached: true,
+    stdio: "ignore",
+  });
+  sentinel.unref();
+
+  try {
+    assert.equal(processIsRunning(sentinel.pid), true);
+    await assert.rejects(
+      runManagedProcess({
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('owned-ready\\n'); setInterval(() => {}, 100)"],
+        cwd: root,
+        env: { ...process.env },
+        timeoutMs: 350,
+        maxStdoutBytes: 4_096,
+        maxStderrBytes: 4_096,
+      }),
+      (error) => {
+        assert.equal(error.code, "PROCESS_TIMEOUT");
+        assert.match(error.stdout, /owned-ready/);
+        return true;
+      },
+    );
+    assert.equal(processIsRunning(sentinel.pid), true, `unrelated sentinel PID ${sentinel.pid} was terminated`);
+  } finally {
+    forceStopProcessTree(sentinel.pid);
+  }
+});
+
+test("the Windows supervisor kills its job when the runManagedProcess parent dies", {
+  timeout: 20_000,
+  skip: process.platform !== "win32",
+}, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-parent-death-"));
+  const leafPidFile = path.join(tempRoot, "leaf.pid");
+  const lateFile = path.join(tempRoot, "late-output.txt");
+  const triggerFile = path.join(tempRoot, "trigger-late-output");
+  const target = detachedLeafCommand({
+    mode: "hold",
+    leafPidFile,
+    lateFile,
+    triggerFile,
+  });
+  const moduleUrl = new URL("../scripts/lib/intranet-managed-process.mjs", import.meta.url).href;
+  const wrapperSource = [
+    "const [moduleUrl, targetJson, cwd] = process.argv.slice(1);",
+    "const { runManagedProcess } = await import(moduleUrl);",
+    "const target = JSON.parse(targetJson);",
+    "await runManagedProcess({",
+    "  ...target, cwd, env: { ...process.env }, timeoutMs: 15000,",
+    "  maxStdoutBytes: 4096, maxStderrBytes: 4096,",
+    "}).catch(() => {});",
+  ].join("\n");
+  const wrapper = spawn(process.execPath, ["-e", wrapperSource, moduleUrl, JSON.stringify(target), root], {
+    cwd: root,
+    env: { ...process.env },
+    stdio: "ignore",
+  });
+  const wrapperClosed = new Promise((resolve) => wrapper.once("close", resolve));
+  let leafPid;
+
+  try {
+    await waitForFile(leafPidFile, 5_000);
+    leafPid = Number(await fs.readFile(leafPidFile, "utf8"));
+    assert.equal(processIsRunning(leafPid), true);
+    assert.equal(wrapper.kill("SIGKILL"), true);
+    await wrapperClosed;
+    await waitForProcessStopped(leafPid, 5_000);
+    await fs.writeFile(triggerFile, "write now", "utf8");
+    await delay(500);
+    await assert.rejects(fs.access(lateFile), { code: "ENOENT" });
+  } finally {
+    forceStopProcessTree(wrapper.pid);
+    forceStopProcessTree(leafPid);
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("a reserved Windows supervisor failure is never reported as a target exit", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const missingCommand = path.join(os.tmpdir(), `intra-missing-target-${process.pid}.exe`);
+  await assert.rejects(
+    runManagedProcess({
+      command: missingCommand,
+      args: [],
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+    }),
+    (error) => {
+      assert.equal(error.code, "PROCESS_SPAWN_FAILED");
+      assert.equal(error.exitCode, 246);
+      assert.equal(error.stdout, "");
+      assert.equal(error.stderr, "");
+      return true;
+    },
+  );
 });

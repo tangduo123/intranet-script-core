@@ -108,6 +108,30 @@
       "targetPath": "config/intranet-opencode/bin/playwright-mcp-launcher.mjs"
     },
     {
+      "id": "asset-windows-job-runner-source",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+      "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.cs"
+    },
+    {
+      "id": "asset-windows-job-runner-binary",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+      "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe"
+    },
+    {
+      "id": "asset-windows-job-runner-manifest",
+      "role": "product-asset",
+      "root": "source",
+      "kind": "file",
+      "sourcePath": "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+      "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json"
+    },
+    {
       "id": "asset-opencode-template",
       "role": "configuration-template",
       "root": "source",

@@ -49,6 +49,12 @@ variant、当前用户名、盘符或宿主绝对路径写入 Release payload。
 配置、状态、receipt、治理记录、诊断、前端或生成脚本。Playwright/SUT 子进程从独立白名单
 重建环境，不继承这些模型代理变量。
 
+Windows 子进程由随包发布、manifest 与 SHA-256 双重绑定的第一方 Job Runner 启动。Runner
+使用 Windows Job Object 的原子进程归组能力，并在正常退出、失败、超时、取消或父进程退出时
+确认整棵受控进程树归零；它不通过 PID/CIM 父链猜测进程归属，也不会把调用方选择的模型、
+provider、目标 URL 或代理值固化进产品。该能力要求 Windows 10 build 14393 或 Windows Server
+2016 及以上 x64 系统，doctor 在任何 OpenCode/模型进程启动前完成能力和字节身份验证。
+
 ## 被测系统 URL
 
 安装和 setup 不接收被测系统 URL。URL 由用户在 loopback 页面中为当前项目/服务会话设置，

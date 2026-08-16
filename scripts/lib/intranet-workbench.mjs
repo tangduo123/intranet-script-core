@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   classifyGenerationSpecExecution,
   containsPlaywrightFixme,
+  deriveExpectedMcpSetupBinding,
   resolveDoctorCapabilityBindingDigest,
   validateGenerationPlanContent,
   validateGenerationSensitiveContent,
@@ -12,6 +13,7 @@ import {
 } from "./intranet-opencode-generation.mjs";
 
 const STATE_VERSION = 4;
+const MCP_SETUP_BINDING_PROMPT_POLICIES = new Set(["target-independent-official-v7"]);
 const RUNNER_RESULT_SCHEMA_VERSION = "intranet-playwright-runner-result.v2";
 const RUN_CLASSIFICATION_POLICY_VERSION = "intranet-run-classification.v2";
 const ARTIFACT_RETENTION_POLICY_ID = "NFR-014";
@@ -37,6 +39,16 @@ const GENERATION_COMPATIBILITY_STATUSES = new Set([
   "unsupported",
 ]);
 const SAFE_GENERATION_TOOL_PREDICATES = new Set([
+  "HEALER_LIFECYCLE_INVALID",
+  "PLAN_ANCHOR_MISSING",
+  "PLANNER_LIFECYCLE_INVALID",
+  "READ_LOG_COUNT_INVALID",
+  "READ_LOG_INPUT_INVALID",
+  "READ_LOG_ORDER_INVALID",
+  "ROLE_EVIDENCE_INVALID",
+  "SETUP_COUNT_INVALID",
+  "SETUP_INPUT_INVALID",
+  "SETUP_ORDER_INVALID",
   "TOOL_STRUCTURE_INVALID",
   "TOOL_SESSION_MISMATCH",
   "TOOL_NAME_INVALID",
@@ -48,6 +60,9 @@ const SAFE_GENERATION_TOOL_PREDICATES = new Set([
   "TOOL_MESSAGE_MISMATCH",
   "TOOL_STATE_NOT_SETTLED",
   "TOOL_STATE_ERROR",
+  "WRITE_COUNT_INVALID",
+  "WRITE_INPUT_INVALID",
+  "WRITE_NOT_LAST",
 ]);
 const SAFE_GENERATION_TOOL_CLASSES = new Set([
   "setup",
@@ -73,6 +88,14 @@ const SAFE_GENERATION_ERROR_CLASSES = new Set([
   "write-failed",
   "test-failed",
   "tool-execution",
+]);
+const SAFE_GENERATION_TIMEOUT_STAGES = new Set([
+  "final-playwright-validation",
+  "next-role-budget",
+  "parent-continuity-export",
+  "role-run",
+  "role-transcript-export",
+  "role-transcript-settle",
 ]);
 const GENERATION_CAPABILITY_DETAILS = Object.freeze({
   "cli.direct-spawn": Object.freeze({
@@ -4043,21 +4066,28 @@ function assertGenerationProfileSafe(profile, diagnosis) {
 function hasReviewedGenerationAccess(profile, diagnosis) {
   const receipt = diagnosis?.doctorReceipt;
   const capabilityBinding = receipt?.capabilityBinding;
+  const requiresWindowsJobRunner = [
+    receipt?.protocols?.promptPolicy,
+    diagnosis?.combination?.promptPolicyVersion,
+    diagnosis?.supportedCombination?.promptPolicyVersion,
+  ].some((policy) => MCP_SETUP_BINDING_PROMPT_POLICIES.has(policy));
   return receipt?.schemaVersion === "intranet-opencode-runtime-doctor.v3"
     && receipt.status === "passed"
     && isValidHistoricalDoctorReceipt(receipt)
     && receipt.generationProfileDigest === profile.digest
-    && hasExactRuntimeCapabilityBinding(profile, capabilityBinding);
+    && hasExactRuntimeCapabilityBinding(profile, capabilityBinding, { requiresWindowsJobRunner });
 }
 
-function hasExactRuntimeCapabilityBinding(profile, binding) {
+function hasExactRuntimeCapabilityBinding(profile, binding, { requiresWindowsJobRunner }) {
+  const expectedKeys = [
+    "baseUrl", "browserTransport", "credentialRef", "isolationContractAttestation",
+    "generationProfileDigest", "modelEndpointPolicy", "modelTransport", "networkPolicy",
+    "schemaVersion", "secretIsolation", "secretRefs", "seedBundle", "targetBindingDigest",
+    "targetClass", "targetRef",
+    ...(requiresWindowsJobRunner ? ["windowsJobRunner"] : []),
+  ];
   if (
-    !hasExactObjectKeys(binding, [
-      "baseUrl", "browserTransport", "credentialRef", "isolationContractAttestation",
-      "generationProfileDigest", "modelEndpointPolicy", "modelTransport", "networkPolicy",
-      "schemaVersion", "secretIsolation", "secretRefs", "seedBundle", "targetBindingDigest",
-      "targetClass", "targetRef",
-    ])
+    !hasExactObjectKeys(binding, expectedKeys)
     || binding.schemaVersion !== "intranet-opencode-capability-binding.v1"
     || binding.generationProfileDigest !== profile.digest
     || !isSha256(binding.targetBindingDigest)
@@ -4079,8 +4109,16 @@ function hasExactRuntimeCapabilityBinding(profile, binding) {
     || !hasExactReceiptEvidence(binding.isolationContractAttestation.receipt)
     || !hasExactSecretIsolation(profile.secretRefs, binding.secretIsolation)
     || !hasExactSeedBundle(binding.seedBundle)
+    || (requiresWindowsJobRunner && !hasExactWindowsJobRunner(binding.windowsJobRunner))
   ) return false;
   return true;
+}
+
+function hasExactWindowsJobRunner(value) {
+  return hasExactObjectKeys(value, ["contractVersion", "executableDigest", "manifestDigest"])
+    && value.contractVersion === "intranet-windows-job-runner.v1"
+    && isSha256(value.executableDigest)
+    && isSha256(value.manifestDigest);
 }
 
 function hasExactObjectKeys(value, keys) {
@@ -4832,15 +4870,31 @@ function normalizeGenerationTranscriptReceipt(output, frozenInput) {
   const outputWithoutReceipt = Object.fromEntries(
     Object.entries(output).filter(([key]) => key !== "transcriptReceipt"),
   );
+  const expectedMcpSetupBinding = expectedMcpSetupBindingForDoctor(
+    frozenInput?.doctorReceipt,
+    frozenInput?.toolchain,
+  );
   return {
     ...output,
     transcriptReceipt: validateGenerationTranscriptReceipt(output.transcriptReceipt, {
       expectedEnabledRecordCount: Array.isArray(frozenInput?.dataset?.records)
         ? frozenInput.dataset.records.filter((record) => record?.enabled !== false).length
         : undefined,
+      ...(expectedMcpSetupBinding ? { expectedMcpSetupBinding } : {}),
       output: outputWithoutReceipt,
     }),
   };
+}
+
+function expectedMcpSetupBindingForDoctor(doctorReceipt, toolchain) {
+  const requiresBinding = [
+    doctorReceipt?.protocols?.promptPolicy,
+    toolchain?.promptPolicyVersion,
+  ].some((policy) => MCP_SETUP_BINDING_PROMPT_POLICIES.has(policy));
+  if (!requiresBinding) {
+    return undefined;
+  }
+  return deriveExpectedMcpSetupBinding({ doctorReceipt });
 }
 
 function storedGenerationOutput(scriptVersion) {
@@ -4873,10 +4927,15 @@ function hasValidStoredGenerationOutput(scriptVersion) {
         return false;
       }
       const storedOutput = storedGenerationOutput(scriptVersion);
+      const expectedMcpSetupBinding = expectedMcpSetupBindingForDoctor(
+        scriptVersion.provenance?.doctorReceipt,
+        scriptVersion.provenance?.toolchain,
+      );
       validateGenerationTranscriptReceipt(scriptVersion.provenance?.transcriptReceipt, {
         expectedEnabledRecordCount: Array.isArray(scriptVersion.provenance?.enabledRecordNames)
           ? scriptVersion.provenance.enabledRecordNames.length
           : undefined,
+        ...(expectedMcpSetupBinding ? { expectedMcpSetupBinding } : {}),
         output: Object.fromEntries(
           Object.entries(storedOutput).filter(([key]) => key !== "transcriptReceipt"),
         ),
@@ -4993,7 +5052,18 @@ function safeGenerationFailureDetails(error) {
     if (/^[A-Z][A-Z0-9_]{2,127}$/.test(code)) details[key] = code;
   }
   if (["planner", "generator", "healer"].includes(source.role)) details.role = source.role;
+  if (SAFE_GENERATION_TIMEOUT_STAGES.has(source.stage)) details.stage = source.stage;
   if (SAFE_GENERATION_TOOL_PREDICATES.has(source.predicate)) details.predicate = source.predicate;
+  if (isPlainObject(source.counts)) {
+    const counts = Object.fromEntries(
+      ["planAnchor", "readLog", "setup", "write"].flatMap((key) => (
+        Number.isSafeInteger(source.counts[key]) && source.counts[key] >= 0
+          ? [[key, source.counts[key]]]
+          : []
+      )),
+    );
+    if (Object.keys(counts).length > 0) details.counts = counts;
+  }
   if (SAFE_GENERATION_TOOL_CLASSES.has(source.toolClass)) details.toolClass = source.toolClass;
   if (SAFE_GENERATION_ERROR_CLASSES.has(source.errorClass)) details.errorClass = source.errorClass;
   if (typeof source.recoveryAttempted === "boolean") {

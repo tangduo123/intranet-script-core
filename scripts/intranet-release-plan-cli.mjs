@@ -31,6 +31,19 @@ const PRODUCT_ASSET_CONTRACTS = Object.freeze([
     digestField: "mcpLauncherDigest",
   }),
   Object.freeze({
+    id: "asset-windows-job-runner-source",
+    sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+  }),
+  Object.freeze({
+    id: "asset-windows-job-runner-binary",
+    sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+  }),
+  Object.freeze({
+    id: "asset-windows-job-runner-manifest",
+    sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+    digestField: "windowsJobRunnerManifestDigest",
+  }),
+  Object.freeze({
     id: "asset-test-data-loader",
     sourcePath: "src/data/testData.ts",
     digestField: "dataLoaderDigest",
@@ -390,6 +403,127 @@ async function verifyProductAssetContract({ policy, sourceRoot }) {
       throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
     }
   }
+  verifyWindowsJobRunnerContract(bytesById, combination);
+}
+
+function verifyWindowsJobRunnerContract(bytesById, combination) {
+  const launcherBytes = bytesById.get("asset-playwright-mcp-launcher");
+  const sourceBytes = bytesById.get("asset-windows-job-runner-source");
+  const executableBytes = bytesById.get("asset-windows-job-runner-binary");
+  const manifestBytes = bytesById.get("asset-windows-job-runner-manifest");
+  let launcherSource;
+  let source;
+  try {
+    launcherSource = new TextDecoder("utf-8", { fatal: true }).decode(launcherBytes);
+    source = new TextDecoder("utf-8", { fatal: true }).decode(sourceBytes);
+  } catch (error) {
+    throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID", error);
+  }
+  if (!launcherSource || !source || sourceBytes.includes(0x0d)) {
+    throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+  }
+  const manifest = parseJsonObject(
+    manifestBytes,
+    "RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID",
+  );
+  const launcherManifestPins = [...launcherSource.matchAll(
+    /const WINDOWS_JOB_MANIFEST_SHA256 = "([a-f0-9]{64})";/gu,
+  )];
+  if (combination.windowsJobRunnerContractVersion !== manifest.protocolVersion
+    || launcherManifestPins.length !== 1
+    || launcherManifestPins[0][1] !== sha256(manifestBytes)
+    || !manifestBytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"))
+    || !hasExactKeys(manifest, [
+      "compiler",
+      "executable",
+      "minimumWindows",
+      "normalizer",
+      "protocolVersion",
+      "schemaVersion",
+      "source",
+    ])
+    || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v1"
+    || manifest.protocolVersion !== "intranet-windows-job-runner.v1"
+    || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
+    || manifest.minimumWindows.build !== 14393
+    || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+    || !hasExactKeys(manifest.source, ["bytes", "path", "sha256"])
+    || manifest.source.path !== "intranet-windows-job-runner.cs"
+    || manifest.source.bytes !== sourceBytes.length
+    || manifest.source.sha256 !== sha256(sourceBytes)
+    || !hasExactKeys(manifest.executable, [
+      "architecture",
+      "bytes",
+      "path",
+      "peMachine",
+      "runtime",
+      "sha256",
+    ])
+    || manifest.executable.path !== "intranet-windows-job-runner.exe"
+    || manifest.executable.bytes !== executableBytes.length
+    || manifest.executable.sha256 !== sha256(executableBytes)
+    || manifest.executable.peMachine !== "0x8664"
+    || manifest.executable.architecture !== "x64"
+    || manifest.executable.runtime !== "netfx4"
+    || !isWindowsJobRunnerCompilerManifest(manifest.compiler)
+    || !hasExactKeys(manifest.normalizer, ["bytes", "path", "policy", "sha256"])
+    || manifest.normalizer.path !== "scripts/intranet-windows-job-runner-build.mjs"
+    || !Number.isSafeInteger(manifest.normalizer.bytes)
+    || manifest.normalizer.bytes < 1
+    || !SHA256_PATTERN.test(String(manifest.normalizer.sha256 || ""))
+    || manifest.normalizer.policy !== "pe-coff-timestamp-zero-and-module-mvid-zero.v1"
+    || !isPe32PlusAmd64Executable(executableBytes)) {
+    throw planError("RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID");
+  }
+}
+
+function isWindowsJobRunnerCompilerManifest(value) {
+  if (!hasExactKeys(value, ["arguments", "fileVersion", "path", "sha256"])
+    || value.path !== "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    || typeof value.fileVersion !== "string"
+    || value.fileVersion.length < 1
+    || value.fileVersion.length > 256
+    || /[\p{Cc}]/u.test(value.fileVersion)
+    || !SHA256_PATTERN.test(String(value.sha256 || ""))
+    || !Array.isArray(value.arguments)
+    || value.arguments.length < 1
+    || value.arguments.length > 32
+    || value.arguments.some((argument) => (
+      typeof argument !== "string"
+      || argument.length < 1
+      || Buffer.byteLength(argument, "utf8") > 1024
+      || /[\p{Cc}]/u.test(argument)
+      || /^(?:[a-zA-Z]:[\\/]|\\\\)/u.test(argument)
+    ))) {
+    return false;
+  }
+  const normalizedArguments = value.arguments.map((argument) => argument.toLowerCase());
+  return normalizedArguments.includes("/target:exe")
+    && normalizedArguments.includes("/platform:x64")
+    && value.arguments.filter((argument) => argument.includes("<source>")).length === 1
+    && value.arguments.filter((argument) => argument.includes("<build-root>")).length >= 1;
+}
+
+function isPe32PlusAmd64Executable(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 256
+    || bytes[0] !== 0x4d || bytes[1] !== 0x5a) {
+    return false;
+  }
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (peOffset < 0x40 || peOffset > bytes.length - 26
+    || bytes[peOffset] !== 0x50
+    || bytes[peOffset + 1] !== 0x45
+    || bytes[peOffset + 2] !== 0
+    || bytes[peOffset + 3] !== 0
+    || bytes.readUInt16LE(peOffset + 4) !== 0x8664
+    || bytes.readUInt16LE(peOffset + 6) < 1
+    || bytes.readUInt32LE(peOffset + 8) !== 0
+    || bytes.readUInt16LE(peOffset + 20) < 0xf0
+    || (bytes.readUInt16LE(peOffset + 22) & 0x0002) === 0
+    || bytes.readUInt16LE(peOffset + 24) !== 0x20b) {
+    return false;
+  }
+  return true;
 }
 
 async function verifyDependencyManifestBinding({

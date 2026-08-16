@@ -1,3 +1,156 @@
+# intranet-script-core 0.1.0-rc.35
+
+`0.1.0-rc.35` is the fix-forward successor to the immutable failed rc.34
+candidate. Rc.34 passed its deterministic source, repository, build, artifact,
+and model-off gates, but its first formal real-generation canary failed before
+any ScriptVersion could be created. It was not published.
+
+Rc.34 tombstone status: `LOCAL_FAILED_POST_BUILD_REAL_GENERATION_CANARY`.
+
+What changed in rc.35:
+
+- The Generator transcript contract now follows the official OpenCode `read`
+  input shape for the governed staged plan. An exact canonical absolute
+  `filePath`, with optional non-negative `offset` and `limit` slice inputs, is
+  accepted alongside the governed legacy relative spelling. A legal slice does
+  not by itself satisfy the required plan-read anchor: the anchor must start at
+  the first line (`offset` absent, `0`, or `1`) and be non-empty (`limit` absent
+  or at least `1`). Therefore an `offset` greater than `1` or a `limit` of `0`
+  remains a valid slice input but cannot alone prove the anchor. Rc.34
+  incorrectly rejected that valid official form; paths outside the
+  request-private stage, other files, traversal, mixed separators, unknown
+  keys, and invalid slice values remain fail-closed.
+- The role runner no longer equates an outer CLI process waiting for global
+  idle with an incomplete governed role after the completed governed task has
+  already been observed. Rc.35 recognizes completion from bounded protocol
+  events, then still requires a complete transcript export, lifecycle
+  verification, and final Playwright validation before any generation can be
+  reported as successful. A missing, unsettled, unauthorized, or structurally
+  invalid export remains a failure.
+- A product-owned MCP boundary now makes Generator setup deterministic. The
+  model submits the short schema-valid placeholder `plan:"product-bound"`;
+  immediately before the official `generator_setup_page` call, the boundary
+  replaces the model arguments with the verified Planner plan, seed, and
+  project from the isolated stage. The official `tools/list` response, tool
+  names, Playwright prompts, and MCP configuration remain unchanged. Plan and
+  seed files must be canonical, single-link regular files with stable
+  byte-for-byte snapshots and exact SHA-256 bindings; the Generator-only
+  boundary environment is removed before the Playwright child is started.
+- Windows Job Object isolation is now enforced by a reviewed first-party Job
+  Runner whose source, normalized x64 executable, manifest, launcher binding,
+  and release bytes are SHA-256 bound. The supported minimum is Windows 10
+  build 14393 or Windows Server 2016. Normal completion, failure, timeout,
+  cancellation, and parent death all close the complete process tree without
+  PID ancestry guessing. Doctor verifies the operating-system capability and
+  exact runner identity before any OpenCode or model process can start.
+- New successful output uses a v4 transcript receipt and v4 generation
+  evidence. Its exact `setupBinding` binds the reviewed launcher, Windows Job
+  Runner manifest, plan, seed, and project to the final output. A current v7
+  doctor requires v4 during both
+  first persistence and stored-output revalidation, so a schema downgrade that
+  renames v4 as v3 and recomputes an unkeyed digest is rejected. Genuine v2/v3
+  historical receipts remain accepted only through their legacy policy path.
+- Role-process and export failures now retain bounded role/stage diagnostics,
+  lifecycle predicates, and cross-recovery attempt summaries without retaining
+  tool input, tool output, prompts, paths, URLs, model output, or stderr. Each
+  role receives an independent 30-minute run cap inside one non-resetting
+  180-minute request deadline; final Playwright validation remains separately
+  bounded and authoritative.
+- OpenCode remains an external prerequisite discovered from `PATH`. The caller
+  continues to select and pass its own provider/model, and the supported proxy
+  inheritance switch remains caller-controlled; rc.35 does not pin or
+  hard-code a local executable path, OpenCode version, provider, model, target,
+  or proxy value.
+- Repository governance freezes rc.34 as a failed tombstone, forbids an
+  authoritative rc.34 tag ref, and requires rc.35 to be the sole direct child
+  of the frozen rc.34 commit and the unique 31st commit. Candidate-draft and
+  candidate-sealed rc.35 states retain exact annotated-tag checks.
+- The publication verifier binds rc.35 to the frozen rc.34 parent and rejects
+  any rc.34 tag or GitHub Release by reusing the already fetched inventories.
+  Its anonymous happy path remains 58 GitHub Core API requests and one bounded
+  verified resume remains 59, both within the maximum of 60.
+- Versioned source and distributable metadata advance together to rc.35. The
+  complete rc.34 release-notes suffix remains byte-for-byte frozen.
+
+## rc.34 immutable failed tombstone
+
+Rc.34 is frozen at commit
+`c429bf69ea24a3a5325789701fca52faae9b0568`, tree
+`49f81200864566686f01abf9a209671483aeff51`, and sole parent
+`773b6c730a6a98f2eef5e9b41ad2947c6c9f17b6` in the 30-commit history. Its
+isolated candidate annotated tag object
+`9475247804a232d4f7e5867f8cd01a2d77ef8a25` is not an authoritative
+repository tag ref.
+
+Three full candidate gates each passed `1358/1358`: the pre-commit gate took
+5,272,954.8761 ms, the clean candidate-draft gate took 5,320,330.899 ms, and
+the clean candidate-sealed gate took 5,395,557.9575 ms. The clean install and
+two deterministic builds also passed. Both builds produced the same
+397,095,403-byte ZIP with SHA-256
+`78fc25d796b79e88347e932a8e2bd3d76e5e7b79bd72d9098c888ee3c70ba021`,
+the same 1,151-byte receipt with SHA-256
+`31b4c65f0430d5b5d9a415564e37e47330c3b665dba45a3c21cb5c63830b542a`,
+and release digest
+`a6c7cc25a4ea9711daf3b31d24c28fac55616f792b0e7714c580d61b26e78c03`.
+Model-off smoke and the rc.32-to-rc.34 lifecycle transition matrix passed.
+
+For the authorized real canary, the user-selected external model was passed
+through unchanged. With the product-supported caller-controlled proxy
+inheritance enabled, preflight returned PASS; no provider, model, executable
+path, proxy value, credential, or target was persisted as a product default.
+
+Formal run 1 failed after 42,075 ms with audit `AUD-000037`, task
+`AUT-000009`, request `GEN-2FE421F3F8E6BAAF1CFEF5AE`, code
+`GENERATION_OPENCODE_STAGE_MANIFEST_INVALID`, phase `agent-flow`, and
+`failureDetails` equal to `null`. There was no ScriptVersion. Runs 2 through 5
+were not executed, and no standalone canary log or receipt was retained.
+
+Subsequent isolated reproduction did not stably reproduce the manifest error.
+It did expose the official OpenCode `read` compatibility defect and the outer
+CLI completion defect described above. Later bounded source diagnostics found
+five unique Generator setup errors classified only as
+`malformed-tool-input-json`: the product had required the model to copy the
+full Planner plan into tool JSON, and the model produced an unparseable wrapper.
+One later completed setup still carried a plan mismatch. Generator read-log and
+write checkpoints were observed, but Healer and final validation did not start;
+the run was stopped because zero-error acceptance was already impossible.
+
+A model-off direct MCP A/B check then used the exact shipped launcher, seed, and
+configuration in three lifecycle shapes: a cold Generator, a normal Planner
+close followed by Generator, and a product-style forced Planner process-tree
+close followed by Generator. All three setup/read-log checks returned PASS.
+Together these results locate the deterministic cause at the product-owned
+model-to-tool serialization boundary, not at a local OpenCode executable,
+provider, model, target, proxy, Playwright seed, or stable MCP lifecycle.
+
+The repair therefore does not teach one selected model another prompt trick.
+It removes the full-plan reserialization responsibility from every model and
+binds exact stage-owned values at the MCP boundary. The external prerequisite
+is still discovered from `PATH`; the caller still owns its provider/model
+selection. Rc.35 does not hard-code an executable path, OpenCode version,
+provider, model, target, or proxy value.
+
+There is no authoritative rc.34 tag, no push, and no GitHub Release; origin remained
+rc.32. Its commit, tree, parent, isolated tag-object evidence, passed build
+evidence, failed real-canary facts, and complete 88,375-byte release-notes body
+with SHA-256
+`01f5200e8eeba8ca419fdaf88224fea585686490478684e326c48d439b843500`
+are immutable audit facts, not permission to recreate or publish rc.34.
+
+Rc.35 must remain unpublished until its clean exact-tag build, artifact and
+lifecycle gates, and unchanged original-case acceptance all pass. The required
+five consecutive real runs have not yet passed, and no rc.35 publication claim
+can be made from this source block. The new MCP boundary has not yet completed
+its post-fix real source canary in this uncommitted snapshot.
+
+Expected rc.35 release asset names are:
+
+- `intranet-script-core-0.1.0-rc.35.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.35.zip`
+- `intranet-script-core-0.1.0-rc.35.zip.sha256`
+
+No rc.35 publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.34
 
 `0.1.0-rc.34` is the fix-forward successor to the immutable failed rc.33

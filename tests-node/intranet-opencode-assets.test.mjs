@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +15,7 @@ const templatePath = path.join(assetRoot, "opencode.json.template");
 const officialAgentRoot = path.join(root, "node_modules", "playwright", "lib", "agents");
 const require = createRequire(import.meta.url);
 const { parseAgentSpec } = require(path.join(officialAgentRoot, "agentParser.js"));
+const { Client, StdioClientTransport } = require("playwright-core/lib/utilsBundle");
 const seedManifestPath = path.join(assetRoot, "seed", "manifest.json");
 
 const PROMPT_CONTRACTS = [
@@ -210,7 +212,7 @@ test("the support matrix identifies the exact Playwright 1.61 official OpenCode 
   assert.doesNotMatch(combination.id, /loopback|(?:^|-)pg(?:-|$)/);
   assert.match(combination.roleContractVersion, /official-pgh/);
   assert.doesNotMatch(combination.roleContractVersion, /loopback/);
-  assert.equal(combination.promptPolicyVersion, "target-independent-official-v6");
+  assert.equal(combination.promptPolicyVersion, "target-independent-official-v7");
   assert.doesNotMatch(combination.promptPolicyVersion, /loopback|no-secret/);
   assert.equal(
     combination.agentToolContractVersion,
@@ -254,6 +256,1431 @@ test("the support matrix binds the canonical LF bytes shipped to clean release c
       `${contract.name} support-matrix digest`,
     );
   }
+});
+
+test("the Windows Job Runner source, normalized executable, and manifest reproduce exactly", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const sourcePath = path.join(assetRoot, "bin", "intranet-windows-job-runner.cs");
+  const executablePath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe");
+  const manifestPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.manifest.json");
+  const normalizerPath = path.join(root, "scripts", "intranet-windows-job-runner-build.mjs");
+  const [sourceBytes, executableBytes, manifestBytes, normalizerBytes, launcherSource] = await Promise.all([
+    fs.readFile(sourcePath),
+    fs.readFile(executablePath),
+    fs.readFile(manifestPath),
+    fs.readFile(normalizerPath),
+    fs.readFile(path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"), "utf8"),
+  ]);
+  const manifest = JSON.parse(manifestBytes.toString("utf8"));
+  assert.deepEqual(Object.keys(manifest), [
+    "schemaVersion",
+    "protocolVersion",
+    "minimumWindows",
+    "source",
+    "executable",
+    "compiler",
+    "normalizer",
+  ]);
+  assert.equal(manifest.schemaVersion, "intranet-windows-job-runner-manifest.v1");
+  assert.equal(manifest.protocolVersion, "intranet-windows-job-runner.v1");
+  assert.deepEqual(manifest.minimumWindows, {
+    build: 14393,
+    jobListAttribute: "PROC_THREAD_ATTRIBUTE_JOB_LIST",
+  });
+  assert.deepEqual(manifest.source, {
+    path: "intranet-windows-job-runner.cs",
+    bytes: sourceBytes.length,
+    sha256: rawDigest(sourceBytes),
+  });
+  assert.deepEqual(manifest.executable, {
+    path: "intranet-windows-job-runner.exe",
+    bytes: executableBytes.length,
+    sha256: rawDigest(executableBytes),
+    peMachine: "0x8664",
+    architecture: "x64",
+    runtime: "netfx4",
+  });
+  assert.equal(manifest.normalizer.path, "scripts/intranet-windows-job-runner-build.mjs");
+  assert.equal(manifest.normalizer.bytes, normalizerBytes.length);
+  assert.equal(manifest.normalizer.sha256, rawDigest(normalizerBytes));
+  assert.equal(manifest.normalizer.policy, "pe-coff-timestamp-zero-and-module-mvid-zero.v1");
+  assert.match(launcherSource, new RegExp(rawDigest(manifestBytes), "u"));
+  assert.match(sourceBytes.toString("utf8"), /ProcThreadAttributeJobList[\s\S]*ProcThreadAttributeHandleList/u);
+  assert.doesNotMatch(sourceBytes.toString("utf8"), /taskkill|Get-CimInstance|Stop-Process/iu);
+
+  const before = new Set((await fs.readdir(os.tmpdir())).filter((name) => name.startsWith("intranet-job-runner-build-")));
+  const result = await runProcess(process.execPath, [normalizerPath], {
+    cwd: root,
+    env: process.env,
+    timeout: 30_000,
+  });
+  const after = (await fs.readdir(os.tmpdir())).filter(
+    (name) => name.startsWith("intranet-job-runner-build-") && !before.has(name),
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    executableBytes: executableBytes.length,
+    executableSha256: rawDigest(executableBytes),
+    manifestBytes: manifestBytes.length,
+    manifestSha256: rawDigest(manifestBytes),
+    sourceSha256: rawDigest(sourceBytes),
+  });
+  assert.deepEqual(after, [], "reproducibility build must remove both temporary roots");
+});
+
+test("the Windows Job Runner accepts one-byte prelude writes and exposes only target stdio and environment", {
+  skip: process.platform !== "win32",
+  timeout: 30_000,
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-runner-wire-"));
+  t.after(() => removeFixtureDirectory(stage));
+  const fakeTarget = path.join(stage, "fake-target.mjs");
+  await fs.writeFile(fakeTarget, [
+    "const chunks = [];",
+    "process.stdin.on(\"data\", (chunk) => chunks.push(Buffer.from(chunk)));",
+    "process.stdin.once(\"end\", () => {",
+    "  process.stdout.write(JSON.stringify({",
+    "    arguments: process.argv.slice(2),",
+    "    input: Buffer.concat(chunks).toString(\"base64\"),",
+    "    marker: process.env.JOB_TARGET_MARKER || null,",
+    "    runnerOnly: process.env.RUNNER_ONLY_MARKER || null,",
+    "  }));",
+    "});",
+    "",
+  ].join("\n"), "utf8");
+  const targetEnvironment = {
+    JOB_TARGET_MARKER: "explicit-target-environment",
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR,
+  };
+  const targetArguments = [fakeTarget, "space value", 'quote"value', "trailing\\"];
+  const prelude = encodeJobRunnerPreludeForTest({
+    arguments: targetArguments,
+    command: process.execPath,
+    environment: targetEnvironment,
+    workingDirectory: stage,
+  });
+  const runner = spawn(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), [], {
+    cwd: stage,
+    env: definedEnvironment({
+      SystemRoot: process.env.SystemRoot,
+      WINDIR: process.env.WINDIR,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+      RUNNER_ONLY_MARKER: "must-not-reach-target",
+    }),
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  runner.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+  runner.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+  const expectedReady = Buffer.from(`INTRAJOBREADY1 ${prelude.digest}\n`, "ascii");
+  for (const byte of prelude.bytes) {
+    await writeStreamChunk(runner.stdin, Buffer.from([byte]));
+  }
+  await waitForCapturedBytes(stderrChunks, expectedReady.length, 10_000);
+  assert.deepEqual(Buffer.concat(stderrChunks), expectedReady);
+  const commit = Buffer.from(`INTRAJOBCOMMIT1 ${prelude.digest}\n`, "ascii");
+  const targetInput = Buffer.from("target-only-普通\r\n", "utf8");
+  runner.stdin.end(Buffer.concat([commit, targetInput]));
+  const status = await waitForClose(runner, 15_000);
+  const observed = JSON.parse(Buffer.concat(stdoutChunks).toString("utf8"));
+
+  assert.equal(status, 0);
+  assert.deepEqual(Buffer.concat(stderrChunks), expectedReady);
+  assert.deepEqual(observed.arguments, targetArguments.slice(1));
+  assert.equal(observed.input, targetInput.toString("base64"));
+  assert.equal(observed.marker, "explicit-target-environment");
+  assert.equal(observed.runnerOnly, null);
+});
+
+test("the Windows Job Runner fails closed without stdout or stderr on an invalid prelude", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const result = await runProcessWithInput(
+    path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"),
+    [],
+    {
+      cwd: root,
+      env: definedEnvironment({
+        SystemRoot: process.env.SystemRoot,
+        WINDIR: process.env.WINDIR,
+        TEMP: process.env.TEMP,
+        TMP: process.env.TMP,
+      }),
+      input: Buffer.from([0x49]),
+    },
+  );
+
+  assert.equal(result.status, 241);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
+});
+
+test("the Windows Job Runner owns no target outside its locked parent lifetime", {
+  skip: process.platform !== "win32",
+  timeout: 60_000,
+}, async (t) => {
+  for (const phase of ["partial-prelude", "ready", "commit", "target"]) {
+    await t.test(phase, async (t) => {
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), `intranet-job-parent-${phase}-`));
+      const recordedPids = [];
+      let controller;
+      t.after(async () => {
+        try {
+          controller?.kill("SIGTERM");
+        } catch {}
+        for (const pid of recordedPids) {
+          try {
+            process.kill(pid, "SIGTERM");
+          } catch {}
+        }
+        await removeFixtureDirectory(stage);
+      });
+      const fakeTarget = path.join(stage, "parent-bound-target.mjs");
+      const controllerPath = path.join(stage, "controller.mjs");
+      const runnerPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe");
+      await fs.writeFile(fakeTarget, [
+        'import { spawn } from "node:child_process";',
+        'import { writeFileSync } from "node:fs";',
+        'import path from "node:path";',
+        'writeFileSync(path.join(process.cwd(), "target.pid"), String(process.pid));',
+        'const leaf = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });',
+        "leaf.unref();",
+        'writeFileSync(path.join(process.cwd(), "leaf.pid"), String(leaf.pid));',
+        "process.stdin.resume();",
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"), "utf8");
+      const prelude = encodeJobRunnerPreludeForTest({
+        arguments: [fakeTarget],
+        command: process.execPath,
+        environment: {
+          SystemRoot: process.env.SystemRoot,
+          WINDIR: process.env.WINDIR,
+        },
+        workingDirectory: stage,
+      });
+      await fs.writeFile(controllerPath, [
+        'import { spawn } from "node:child_process";',
+        'import { existsSync, writeFileSync } from "node:fs";',
+        'import path from "node:path";',
+        `const phase = ${JSON.stringify(phase)};`,
+        `const runner = spawn(${JSON.stringify(runnerPath)}, [], {`,
+        `  cwd: ${JSON.stringify(stage)},`,
+        `  env: ${JSON.stringify(definedEnvironment({
+          SystemRoot: process.env.SystemRoot,
+          WINDIR: process.env.WINDIR,
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+        }))},`,
+        '  stdio: ["pipe", "pipe", "pipe"],',
+        "  windowsHide: true,",
+        "});",
+        `writeFileSync(path.join(${JSON.stringify(stage)}, "helper.pid"), String(runner.pid));`,
+        "runner.stdout.resume();",
+        "const stderr = [];",
+        "runner.stderr.on(\"data\", (chunk) => stderr.push(Buffer.from(chunk)));",
+        `const prelude = Buffer.from(${JSON.stringify(prelude.bytes.toString("base64"))}, "base64");`,
+        `const ready = Buffer.from(${JSON.stringify(`INTRAJOBREADY1 ${prelude.digest}\n`)}, "ascii");`,
+        `const commit = Buffer.from(${JSON.stringify(`INTRAJOBCOMMIT1 ${prelude.digest}\n`)}, "ascii");`,
+        "const write = (bytes) => new Promise((resolve, reject) => runner.stdin.write(bytes, (error) => error ? reject(error) : resolve()));",
+        "const waitFor = async (predicate) => {",
+        "  const deadline = Date.now() + 10000;",
+        "  while (Date.now() < deadline) { if (predicate()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }",
+        "  throw new Error(\"controller timeout\");",
+        "};",
+        "if (phase === \"partial-prelude\") {",
+        "  await write(prelude.subarray(0, 1));",
+        "} else {",
+        "  await write(prelude);",
+        "  await waitFor(() => Buffer.concat(stderr).equals(ready));",
+        "  if (phase === \"commit\" || phase === \"target\") await write(commit);",
+        `  if (phase === "target") await waitFor(() => existsSync(path.join(${JSON.stringify(stage)}, "target.pid")));`,
+        "}",
+        `writeFileSync(path.join(${JSON.stringify(stage)}, "phase.ready"), "ready");`,
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"), "utf8");
+      controller = spawn(process.execPath, [controllerPath], {
+        cwd: stage,
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const controllerDiagnostics = [];
+      controller.stdout.resume();
+      controller.stderr.on("data", (chunk) => { controllerDiagnostics.push(Buffer.from(chunk)); });
+      await waitForFile(path.join(stage, "phase.ready"), 15_000);
+      const helperPid = Number(await fs.readFile(path.join(stage, "helper.pid"), "utf8"));
+      recordedPids.push(helperPid);
+      controller.kill("SIGTERM");
+      await waitForClose(controller, 10_000);
+      assert.equal(
+        await waitForProcessExit(helperPid, 5_000),
+        true,
+        Buffer.concat(controllerDiagnostics).toString("utf8"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const targetPid = await readOptionalPid(path.join(stage, "target.pid"));
+      const leafPid = await readOptionalPid(path.join(stage, "leaf.pid"));
+      for (const pid of [targetPid, leafPid]) {
+        if (pid === null) continue;
+        recordedPids.push(pid);
+        assert.equal(await waitForProcessExit(pid, 5_000), true, `${phase} leaked PID ${pid}`);
+      }
+      if (phase === "partial-prelude" || phase === "ready") {
+        assert.equal(targetPid, null, `${phase} must not create the target`);
+      }
+    });
+  }
+});
+
+test("the Windows Job Runner rejects wrong, partial, missing, and body-substituted COMMIT bytes before target spawn", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const scenarios = [
+    { name: "wrong COMMIT", value: Buffer.from("INTRAJOBCOMMIT1 " + "0".repeat(64) + "\n", "ascii") },
+    { name: "partial COMMIT", value: Buffer.from("INTRAJOBCOMMIT1 ", "ascii") },
+    { name: "missing COMMIT", value: Buffer.alloc(0) },
+    { name: "body substituted for COMMIT", value: Buffer.from("target-body-must-not-run\n", "utf8") },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-commit-negative-"));
+      t.after(() => removeFixtureDirectory(stage));
+      const targetMarker = path.join(stage, "target.started");
+      const fakeTarget = path.join(stage, "must-not-start.mjs");
+      await fs.writeFile(fakeTarget, [
+        'import { writeFileSync } from "node:fs";',
+        'writeFileSync("target.started", "started");',
+        "",
+      ].join("\n"), "utf8");
+      const prelude = encodeJobRunnerPreludeForTest({
+        arguments: [fakeTarget],
+        command: process.execPath,
+        environment: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
+        workingDirectory: stage,
+      });
+      const runner = spawn(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), [], {
+        cwd: stage,
+        env: definedEnvironment({
+          SystemRoot: process.env.SystemRoot,
+          WINDIR: process.env.WINDIR,
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+        }),
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      runner.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+      runner.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+      await writeStreamChunk(runner.stdin, prelude.bytes);
+      const expectedReady = Buffer.from(`INTRAJOBREADY1 ${prelude.digest}\n`, "ascii");
+      await waitForCapturedBytes(stderrChunks, expectedReady.length, 10_000);
+      assert.deepEqual(Buffer.concat(stderrChunks), expectedReady);
+      runner.stdin.end(scenario.value);
+      const status = await waitForClose(runner, 10_000);
+
+      assert.equal(status, 244, scenario.name);
+      assert.equal(Buffer.concat(stdoutChunks).length, 0, scenario.name);
+      assert.deepEqual(Buffer.concat(stderrChunks), expectedReady, scenario.name);
+      await assert.rejects(fs.access(targetMarker), scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher replaces model-supplied Generator setup arguments with stage-controlled bindings", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-policy-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const planPath = "plans/AUT-000001.plan.md";
+  const seedPath = "tests/seed.spec.ts";
+  const plan = "# 受控计划\r\n\r\n1. Open the governed target.\r\n";
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+    fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+    fs.writeFile(path.join(stage, ...seedPath.split("/")), "// governed seed\n", "utf8"),
+    fs.writeFile(fakeCli, "process.stdin.pipe(process.stdout);\n", "utf8"),
+  ]);
+  const request = {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: {
+      name: "generator_setup_page",
+      arguments: { value: "unterminated..." },
+    },
+  };
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+      AIAUTOTEST_MCP_PLAN_PATH: planPath,
+      AIAUTOTEST_MCP_PROJECT: "chromium",
+      AIAUTOTEST_MCP_ROLE: "generator",
+      AIAUTOTEST_MCP_SEED_SHA256: rawDigest("// governed seed\n"),
+      AIAUTOTEST_MCP_SEED_PATH: seedPath,
+    },
+    input: `${JSON.stringify(request)}\n`,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  const observed = JSON.parse(result.stdout);
+  assert.deepEqual(observed.params.arguments, {
+    plan,
+    project: "chromium",
+    seedFile: seedPath,
+  });
+  assert.equal("value" in observed.params.arguments, false);
+});
+
+test("the governed MCP launcher preserves ordinary MCP traffic byte for byte without a role binding", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-transparent-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const childOutput = Buffer.from(
+    ' { "jsonrpc" : "2.0", "id" : 1, "result" : { "tools" : [] } }\r\n',
+    "utf8",
+  );
+  const clientInput = Buffer.from([
+    ' { "jsonrpc" : "2.0", "id" : 1, "method" : "tools/list", "params" : {} }\r\n',
+    '{"jsonrpc":"2.0","method":"notifications/initialized","params":{"label":"普通消息"}}\n',
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{"intent":"observe"}}}\n',
+  ].join(""), "utf8");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, [
+    `process.stdout.write(Buffer.from(${JSON.stringify(childOutput.toString("base64"))}, "base64"));`,
+    "process.stdin.pipe(process.stdout);",
+    "",
+  ].join("\n"), "utf8");
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    input: clientInput,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdoutBytes, Buffer.concat([childOutput, clientInput]));
+});
+
+test("the governed MCP launcher preserves split multibyte UTF-8 and CRLF frames byte for byte", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-split-utf8-"));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  let launcher;
+  t.after(async () => {
+    try {
+      launcher?.kill("SIGTERM");
+    } catch {}
+    await removeFixtureDirectory(stage);
+  });
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, "process.stdin.pipe(process.stdout);\n", "utf8");
+  const input = Buffer.from(
+    '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"label":"跨块普通消息"}}\r\n',
+    "utf8",
+  );
+  const splitStart = input.indexOf(Buffer.from("跨", "utf8"));
+  assert.notEqual(splitStart, -1);
+  launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+  launcher.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+  const chunks = [
+    input.subarray(0, splitStart + 1),
+    input.subarray(splitStart + 1, splitStart + 2),
+    input.subarray(splitStart + 2),
+  ];
+  for (const chunk of chunks) {
+    assert.equal(launcher.stdin.write(chunk), true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  launcher.stdin.end();
+  const status = await waitForClose(launcher, 15_000);
+  const stderr = Buffer.concat(stderrChunks).toString("utf8");
+
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, "");
+  assert.deepEqual(Buffer.concat(stdoutChunks), input);
+});
+
+test("the governed MCP launcher rejects every incomplete Generator binding before spawning the child", async (t) => {
+  const missingKeys = [
+    "AIAUTOTEST_MCP_PLAN_PATH",
+    "AIAUTOTEST_MCP_PLAN_SHA256",
+    "AIAUTOTEST_MCP_PROJECT",
+    "AIAUTOTEST_MCP_SEED_PATH",
+    "AIAUTOTEST_MCP_SEED_SHA256",
+  ];
+
+  for (const missingKey of missingKeys) {
+    await t.test(missingKey, async (t) => {
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-binding-required-"));
+      t.after(() => fs.rm(stage, { recursive: true, force: true }));
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const planPath = "plans/AUT-000001.plan.md";
+      const seedPath = "tests/seed.spec.ts";
+      const plan = "# controlled plan\n";
+      const seed = "// controlled seed\n";
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      const childStartedPath = path.join(stage, "child-started.txt");
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+        fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+        fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+        fs.writeFile(fakeCli, [
+          'import { writeFileSync } from "node:fs";',
+          'writeFileSync("child-started.txt", "started");',
+          "process.exit(0);",
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+      const environment = {
+        ...process.env,
+        AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+        AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        AIAUTOTEST_MCP_PLAN_PATH: planPath,
+        AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+        AIAUTOTEST_MCP_PROJECT: "chromium",
+        AIAUTOTEST_MCP_ROLE: "generator",
+        AIAUTOTEST_MCP_SEED_PATH: seedPath,
+        AIAUTOTEST_MCP_SEED_SHA256: rawDigest(seed),
+      };
+      delete environment[missingKey];
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: environment,
+        input: "",
+      });
+
+      assert.equal(result.status, 70, missingKey);
+      assert.equal(result.stdout, "", missingKey);
+      assert.equal(result.stderr, "MCP_LAUNCHER_GENERATOR_BINDING_REQUIRED\n", missingKey);
+      await assert.rejects(fs.access(childStartedPath), missingKey);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects missing, changed, or multiply-linked Job Runner assets without fallback", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const scenarios = ["missing executable", "changed executable", "multiply linked executable"];
+  for (const scenario of scenarios) {
+    await t.test(scenario, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-asset-identity-"));
+      t.after(() => removeFixtureDirectory(fixtureRoot));
+      const binDirectory = path.join(fixtureRoot, "bin");
+      const stage = path.join(fixtureRoot, "stage");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      await Promise.all([
+        fs.mkdir(binDirectory, { recursive: true }),
+        fs.mkdir(outputDirectory, { recursive: true }),
+      ]);
+      const copiedLauncher = path.join(binDirectory, "playwright-mcp-launcher.mjs");
+      const copiedManifest = path.join(binDirectory, "intranet-windows-job-runner.manifest.json");
+      const copiedExecutable = path.join(binDirectory, "intranet-windows-job-runner.exe");
+      await Promise.all([
+        fs.copyFile(path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"), copiedLauncher),
+        fs.copyFile(path.join(assetRoot, "bin", "intranet-windows-job-runner.manifest.json"), copiedManifest),
+        fs.copyFile(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), copiedExecutable),
+      ]);
+      if (scenario === "missing executable") {
+        await fs.rm(copiedExecutable);
+      } else if (scenario === "changed executable") {
+        const bytes = await fs.readFile(copiedExecutable);
+        bytes[bytes.length - 1] ^= 0xff;
+        await fs.writeFile(copiedExecutable, bytes);
+      } else {
+        await fs.link(copiedExecutable, path.join(binDirectory, "runner-second-link.exe"));
+      }
+      const childMarker = path.join(stage, "child-started.txt");
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      await fs.writeFile(fakeCli, [
+        'import { writeFileSync } from "node:fs";',
+        'writeFileSync("child-started.txt", "started");',
+        "",
+      ].join("\n"), "utf8");
+      const result = await runProcessWithInput(process.execPath, [
+        copiedLauncher,
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        },
+        input: "",
+      });
+
+      assert.equal(result.status, 70, scenario);
+      assert.equal(result.stdout, "", scenario);
+      assert.equal(result.stderr, "MCP_LAUNCHER_JOB_RUNNER_INVALID\n", scenario);
+      await assert.rejects(fs.access(childMarker), scenario);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects unsafe or unverified Generator stage bindings", async (t) => {
+  const cases = [
+    {
+      name: "outside-stage plan",
+      configure({ fixtureRoot }) {
+        return { planPath: "../outside.plan.md", planTarget: path.join(fixtureRoot, "outside.plan.md") };
+      },
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "redirected plan ancestor",
+      async configure({ fixtureRoot, stage }) {
+        const outsideDirectory = path.join(fixtureRoot, "outside-plans");
+        await fs.mkdir(outsideDirectory);
+        await fs.symlink(
+          outsideDirectory,
+          path.join(stage, "plans-link"),
+          process.platform === "win32" ? "junction" : "dir",
+        );
+        return {
+          planPath: "plans-link/AUT-000001.plan.md",
+          planTarget: path.join(outsideDirectory, "AUT-000001.plan.md"),
+        };
+      },
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "multiply linked plan",
+      async configure({ fixtureRoot, stage }) {
+        const source = path.join(fixtureRoot, "linked-source.plan.md");
+        const target = path.join(stage, "plans", "linked.plan.md");
+        await fs.writeFile(source, "", "utf8");
+        await fs.link(source, target);
+        return { planPath: "plans/linked.plan.md", planTarget: target };
+      },
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "empty plan",
+      plan: "",
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "oversized plan",
+      plan: Buffer.alloc((1024 * 1024) + 1, 0x61),
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "plan digest mismatch",
+      planDigest: "0".repeat(64),
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "seed digest mismatch",
+      seedDigest: "0".repeat(64),
+      expectedCode: "MCP_LAUNCHER_GENERATOR_BINDING_INVALID",
+    },
+    {
+      name: "invalid project token",
+      project: "chromium\nsecret-marker",
+      expectedCode: "MCP_LAUNCHER_POLICY_INVALID",
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-binding-"));
+      t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+      const stage = path.join(fixtureRoot, "stage");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      const seedPath = "tests/seed.spec.ts";
+      const seed = "// governed seed\n";
+      const plan = scenario.plan ?? "# governed plan\n";
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+        fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+      ]);
+      const configured = await scenario.configure?.({ fixtureRoot, stage }) || {};
+      const planPath = configured.planPath || "plans/AUT-000001.plan.md";
+      const planTarget = configured.planTarget || path.join(stage, ...planPath.split("/"));
+      await Promise.all([
+        fs.writeFile(planTarget, plan),
+        fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+        fs.writeFile(fakeCli, "process.stdin.resume();\n", "utf8"),
+      ]);
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+          AIAUTOTEST_MCP_PLAN_PATH: planPath,
+          AIAUTOTEST_MCP_PLAN_SHA256: scenario.planDigest || rawDigest(plan),
+          AIAUTOTEST_MCP_PROJECT: scenario.project || "chromium",
+          AIAUTOTEST_MCP_ROLE: "generator",
+          AIAUTOTEST_MCP_SEED_PATH: seedPath,
+          AIAUTOTEST_MCP_SEED_SHA256: scenario.seedDigest || rawDigest(seed),
+        },
+        input: '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"generator_setup_page","arguments":{}}}\n',
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, `${scenario.expectedCode}\n`, scenario.name);
+      assert.doesNotMatch(result.stderr, /governed plan|secret-marker/u, scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects malformed, residual, invalid UTF-8, and oversized JSONL without disclosure", async (t) => {
+  const secretMarker = "protocol-secret-marker-must-not-be-logged";
+  const cases = [
+    {
+      name: "malformed JSON",
+      input: Buffer.from(`{"jsonrpc":"2.0","marker":"${secretMarker}"\n`, "utf8"),
+    },
+    {
+      name: "EOF residual",
+      input: Buffer.from(JSON.stringify({ jsonrpc: "2.0", marker: secretMarker }), "utf8"),
+    },
+    {
+      name: "invalid UTF-8",
+      input: Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d, 0x0a]),
+    },
+    {
+      name: "oversized line",
+      input: Buffer.concat([
+        Buffer.alloc((8 * 1024 * 1024) + 1, 0x20),
+        Buffer.from("\n"),
+      ]),
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-jsonl-"));
+      t.after(() => fs.rm(stage, { recursive: true, force: true }));
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      await fs.mkdir(outputDirectory);
+      await fs.writeFile(fakeCli, "process.stdin.resume();\nsetInterval(() => {}, 1000);\n", "utf8");
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        },
+        input: scenario.input,
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, "MCP_LAUNCHER_PROTOCOL_INVALID\n", scenario.name);
+      assert.doesNotMatch(result.stderr, new RegExp(secretMarker, "u"), scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects a Generator rewrite that would exceed the outbound frame limit", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-rewrite-limit-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const planPath = "plans/AUT-000001.plan.md";
+  const seedPath = "tests/seed.spec.ts";
+  const plan = "p".repeat(1024 * 1024);
+  const seed = "// controlled seed\n";
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const childReceivedPath = path.join(stage, "child-received.txt");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+    fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+    fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { writeFileSync } from "node:fs";',
+      'process.stdin.once("data", () => writeFileSync("child-received.txt", "received"));',
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const request = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 8,
+    method: "tools/call",
+    padding: "x".repeat((7 * 1024 * 1024) + (512 * 1024)),
+    params: {
+      name: "generator_setup_page",
+      arguments: { value: "placeholder" },
+    },
+  });
+  assert.ok(Buffer.byteLength(request, "utf8") < 8 * 1024 * 1024);
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_PLAN_PATH: planPath,
+      AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+      AIAUTOTEST_MCP_PROJECT: "chromium",
+      AIAUTOTEST_MCP_ROLE: "generator",
+      AIAUTOTEST_MCP_SEED_PATH: seedPath,
+      AIAUTOTEST_MCP_SEED_SHA256: rawDigest(seed),
+    },
+    input: `${request}\n`,
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "MCP_LAUNCHER_PROTOCOL_INVALID\n");
+  await assert.rejects(fs.access(childReceivedPath));
+});
+
+test("the governed MCP launcher consumes policy bindings internally and discards bounded child diagnostics", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-private-policy-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const planPath = "plans/AUT-000001.plan.md";
+  const seedPath = "tests/seed.spec.ts";
+  const plan = "# private controlled plan\n";
+  const seed = "// private controlled seed\n";
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+    fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+    fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+    fs.writeFile(fakeCli, [
+      'const policyKeys = Object.keys(process.env).filter((key) => /^(?:AIAUTOTEST_MCP_|COMPLUS_|DOTNET_)/u.test(key)).sort();',
+      'process.stderr.write("child-diagnostic-with-private-target:" + String(process.env.AIAUTOTEST_TARGET_BASE_URL || ""));',
+      "process.stdin.resume();",
+      "process.stdin.once(\"end\", () => process.stdout.write(JSON.stringify(policyKeys)));",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_PLAN_PATH: planPath,
+      AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+      AIAUTOTEST_MCP_PROJECT: "chromium",
+      AIAUTOTEST_MCP_ROLE: "generator",
+      AIAUTOTEST_MCP_SEED_PATH: seedPath,
+      AIAUTOTEST_MCP_SEED_SHA256: rawDigest(seed),
+      AIAUTOTEST_TARGET_BASE_URL: "https://private-target.invalid",
+      COMPLUS_ReadyToRun: "0",
+      DOTNET_ROOT: "C:\\must-not-reach-runner-or-target",
+    },
+    input: '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"generator_setup_page","arguments":{"value":"placeholder"}}}\n',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), []);
+  assert.equal(result.stderr, "");
+  assert.doesNotMatch(result.stderr, /private controlled|private-target|child-diagnostic/u);
+});
+
+test("the governed MCP launcher injects its verified in-memory plan snapshot after stage files change", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-snapshot-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const planPath = "plans/AUT-000001.plan.md";
+  const seedPath = "tests/seed.spec.ts";
+  const plan = "# immutable controlled plan\n";
+  const seed = "// immutable controlled seed\n";
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const readyPath = path.join(stage, "child.ready");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+    fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+    fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { writeFileSync } from "node:fs";',
+      'import path from "node:path";',
+      'writeFileSync(path.join(process.cwd(), "child.ready"), "ready");',
+      "process.stdin.pipe(process.stdout);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_PLAN_PATH: planPath,
+      AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+      AIAUTOTEST_MCP_PROJECT: "chromium",
+      AIAUTOTEST_MCP_ROLE: "generator",
+      AIAUTOTEST_MCP_SEED_PATH: seedPath,
+      AIAUTOTEST_MCP_SEED_SHA256: rawDigest(seed),
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+  launcher.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+  await waitForFile(readyPath, 10_000);
+  await fs.writeFile(path.join(stage, ...planPath.split("/")), "# changed after launch\n", "utf8");
+  launcher.stdin.end('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"generator_setup_page","arguments":{"value":"placeholder"}}}\n');
+  const status = await waitForClose(launcher, 15_000);
+  const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+  const stderr = Buffer.concat(stderrChunks).toString("utf8");
+
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, "");
+  assert.deepEqual(JSON.parse(stdout).params.arguments, {
+    plan,
+    project: "chromium",
+    seedFile: seedPath,
+  });
+  assert.doesNotMatch(stdout, /changed after launch/u);
+});
+
+test("the governed MCP launcher preserves child exit status and enforces diagnostic and output limits", async (t) => {
+  const cases = [
+    {
+      name: "child exit status",
+      source: 'process.stdin.resume();\nprocess.stdin.once("end", () => process.exit(23));\n',
+      status: 23,
+      stderr: "",
+    },
+    {
+      name: "reserved Job Runner exit is fail closed",
+      source: 'process.stdin.resume();\nprocess.stdin.once("end", () => process.exit(240));\n',
+      status: 70,
+      stderr: "MCP_LAUNCHER_JOB_RUNNER_FAILED\n",
+    },
+    {
+      name: "bounded child stderr",
+      source: 'process.stderr.write(Buffer.alloc((1024 * 1024) + 1, 0x61));\nsetInterval(() => {}, 1000);\n',
+      status: 70,
+      stderr: "MCP_LAUNCHER_CHILD_STDERR_LIMIT_EXCEEDED\n",
+    },
+    {
+      name: "bounded MCP output directory",
+      source: [
+        'import { writeFileSync } from "node:fs";',
+        'import path from "node:path";',
+        'writeFileSync(path.join(process.env.PLAYWRIGHT_MCP_OUTPUT_DIR, "oversized.bin"), Buffer.alloc((8 * 1024 * 1024) + 1));',
+        "process.exit(0);",
+        "",
+      ].join("\n"),
+      status: 70,
+      stderr: "MCP_LAUNCHER_OUTPUT_LIMIT_EXCEEDED\n",
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-limits-"));
+      t.after(() => fs.rm(stage, { recursive: true, force: true }));
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      await fs.mkdir(outputDirectory);
+      await fs.writeFile(fakeCli, scenario.source, "utf8");
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        },
+        input: "",
+      });
+
+      assert.equal(result.status, scenario.status, scenario.name);
+      assert.equal(result.stderr, scenario.stderr, scenario.name);
+      assert.doesNotMatch(result.stderr, /a{32}/u, scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher confirms the complete Windows child tree exits on protocol failure", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-tree-"));
+  let descendantPid = null;
+  t.after(async () => {
+    if (descendantPid) {
+      try {
+        process.kill(descendantPid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(stage);
+  });
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const descendantPidPath = path.join(stage, "descendant.pid");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    'import path from "node:path";',
+    'const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });',
+    'writeFileSync(path.join(process.cwd(), "descendant.pid"), String(descendant.pid));',
+    'process.stdout.write("{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"fixture/ready\\"}\\n");',
+    "process.stdin.resume();",
+    "setInterval(() => {}, 1000);",
+    "",
+  ].join("\n"), "utf8");
+  const launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+  launcher.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+  await waitForFile(descendantPidPath, 10_000);
+  descendantPid = Number(await fs.readFile(descendantPidPath, "utf8"));
+  assert.equal(Number.isInteger(descendantPid) && descendantPid > 0, true);
+  launcher.stdin.end('{"jsonrpc":"2.0","secret":"tree-cleanup-marker"\n');
+  const status = await waitForClose(launcher, 15_000);
+  const stderr = Buffer.concat(stderrChunks).toString("utf8");
+
+  assert.equal(status, 70);
+  assert.equal(stderr, "MCP_LAUNCHER_PROTOCOL_INVALID\n");
+  assert.doesNotMatch(stderr, /tree-cleanup-marker/u);
+  assert.equal(await waitForProcessExit(descendantPid, 5_000), true);
+});
+
+test("the governed MCP launcher confirms orphaned Windows descendants exit after a successful root exit", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-success-tree-"));
+  let descendantPid = null;
+  t.after(async () => {
+    if (descendantPid) {
+      try {
+        process.kill(descendantPid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(stage);
+  });
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const descendantPidPath = path.join(stage, "descendant.pid");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    'import path from "node:path";',
+    'const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });',
+    'descendant.unref();',
+    'writeFileSync(path.join(process.cwd(), "descendant.pid"), String(descendant.pid));',
+    "process.exit(0);",
+    "",
+  ].join("\n"), "utf8");
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    input: "",
+  });
+  descendantPid = Number(await fs.readFile(descendantPidPath, "utf8"));
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(Number.isInteger(descendantPid) && descendantPid > 0, true);
+  assert.equal(await waitForProcessExit(descendantPid, 5_000), true);
+});
+
+test("the governed MCP launcher contains a detached Windows grandchild after its root and middle parent exit", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-grandchild-tree-"));
+  let leafPid = null;
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  unrelated.unref();
+  t.after(async () => {
+    for (const pid of [leafPid, unrelated.pid]) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(stage);
+  });
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const leafPidPath = path.join(stage, "leaf.pid");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const leafSource = "setInterval(() => {}, 1000);";
+  const middleSource = [
+    'const { spawn } = require("node:child_process");',
+    'const { writeFileSync } = require("node:fs");',
+    'const path = require("node:path");',
+    `const leaf = spawn(process.execPath, ["-e", ${JSON.stringify(leafSource)}], { detached: true, stdio: "ignore", windowsHide: true });`,
+    "leaf.unref();",
+    'writeFileSync(path.join(process.cwd(), "leaf.pid"), String(leaf.pid));',
+  ].join("\n");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, [
+    'import { spawn } from "node:child_process";',
+    `const middle = spawn(process.execPath, ["-e", ${JSON.stringify(middleSource)}], { stdio: "ignore", windowsHide: true });`,
+    "middle.once(\"exit\", () => process.exit(0));",
+    "",
+  ].join("\n"), "utf8");
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    input: "",
+  });
+  leafPid = Number(await fs.readFile(leafPidPath, "utf8"));
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(Number.isInteger(leafPid) && leafPid > 0, true);
+  assert.equal(await waitForProcessExit(leafPid, 5_000), true, "detached grandchild must be contained");
+  assert.equal(
+    await waitForProcessExit(unrelated.pid, 250),
+    false,
+    "an unrelated process must remain alive",
+  );
+});
+
+test("the governed MCP launcher contains a detached Windows grandchild on a protocol failure", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-grandchild-protocol-"));
+  let leafPid = null;
+  t.after(async () => {
+    if (Number.isInteger(leafPid) && leafPid > 0) {
+      try {
+        process.kill(leafPid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(stage);
+  });
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const leafPidPath = path.join(stage, "leaf.pid");
+  const chainReadyPath = path.join(stage, "chain.ready");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, windowsVanishedMiddleFixtureSource(), "utf8");
+  const launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+  launcher.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+  await waitForFile(chainReadyPath, 10_000);
+  leafPid = Number(await fs.readFile(leafPidPath, "utf8"));
+  launcher.stdin.end('{"jsonrpc":"2.0","marker":"must-not-leak"\n');
+  const status = await waitForClose(launcher, 15_000);
+  const stderr = Buffer.concat(stderrChunks).toString("utf8");
+
+  assert.equal(status, 70);
+  assert.equal(Buffer.concat(stdoutChunks).length, 0);
+  assert.equal(stderr, "MCP_LAUNCHER_PROTOCOL_INVALID\n");
+  assert.doesNotMatch(stderr, /must-not-leak/u);
+  assert.equal(await waitForProcessExit(leafPid, 5_000), true, "protocol failure must close the job");
+});
+
+test("the governed MCP launcher contains its Windows job when the launcher is terminated", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-grandchild-signal-"));
+  let rootPid = null;
+  let leafPid = null;
+  t.after(async () => {
+    for (const pid of [rootPid, leafPid]) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(stage);
+  });
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  await fs.mkdir(outputDirectory);
+  await fs.writeFile(fakeCli, windowsVanishedMiddleFixtureSource({ writeRootPid: true }), "utf8");
+  const launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  launcher.stdout.resume();
+  launcher.stderr.resume();
+  await waitForFile(path.join(stage, "chain.ready"), 10_000);
+  rootPid = Number(await fs.readFile(path.join(stage, "root.pid"), "utf8"));
+  leafPid = Number(await fs.readFile(path.join(stage, "leaf.pid"), "utf8"));
+  launcher.kill("SIGTERM");
+  await waitForClose(launcher, 15_000);
+
+  assert.equal(await waitForProcessExit(rootPid, 5_000), true, "official root must exit");
+  assert.equal(await waitForProcessExit(leafPid, 5_000), true, "detached grandchild must exit");
+});
+
+test("the pinned Playwright 1.61 MCP catalog stays official and Generator setup consumes the controlled wire binding", {
+  timeout: 60_000,
+}, async (t) => {
+  const playwrightPackage = JSON.parse(await fs.readFile(
+    path.join(root, "node_modules", "playwright", "package.json"),
+    "utf8",
+  ));
+  assert.equal(playwrightPackage.version, "1.61.0");
+  const playwrightCli = path.join(root, "node_modules", "@playwright", "test", "cli.js");
+  const launcher = path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs");
+
+  await t.test("no-role doctor/list traffic exposes the unchanged official catalog", async (t) => {
+    const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-official-list-"));
+    const outputDirectory = path.join(stage, ".playwright-mcp");
+    await fs.mkdir(outputDirectory);
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [launcher, process.execPath, playwrightCli, "run-test-mcp-server"],
+      cwd: stage,
+      env: definedEnvironment({
+        ...process.env,
+        AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(playwrightCli)),
+        AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        NODE_PATH: path.join(root, "node_modules"),
+      }),
+      stderr: "pipe",
+    });
+    transport.stderr?.resume();
+    const client = new Client(
+      { name: "intranet-mcp-policy-test", version: "1.0.0" },
+      { capabilities: {} },
+    );
+    t.after(async () => {
+      await client.close().catch(() => {});
+      await removeFixtureDirectory(stage);
+    });
+    await client.connect(transport);
+    const catalog = await client.listTools();
+    const setup = catalog.tools.find(({ name }) => name === "generator_setup_page");
+
+    assert.ok(setup);
+    assert.equal(setup.inputSchema.type, "object");
+    assert.deepEqual(Object.keys(setup.inputSchema.properties).sort(), ["plan", "project", "seedFile"]);
+    assert.deepEqual(setup.inputSchema.required, ["plan"]);
+  });
+
+  await t.test("short invalid model arguments are replaced before the official Generator schema", async (t) => {
+    const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-official-generator-"));
+    const outputDirectory = path.join(stage, ".playwright-mcp");
+    const planPath = "plans/AUT-000001.plan.md";
+    const seedPath = "tests/seed.spec.ts";
+    const plan = "# Governed local plan\n\n1. Observe the fixture heading.\n";
+    const seed = [
+      'import { test } from "@playwright/test";',
+      "",
+      'test("seed", async ({ page }) => {',
+      '  await page.setContent("<main><h1>Governed fixture</h1></main>");',
+      "});",
+      "",
+    ].join("\n");
+    await Promise.all([
+      fs.mkdir(outputDirectory, { recursive: true }),
+      fs.mkdir(path.join(stage, "plans"), { recursive: true }),
+      fs.mkdir(path.join(stage, "tests"), { recursive: true }),
+    ]);
+    await Promise.all([
+      fs.writeFile(path.join(stage, ...planPath.split("/")), plan, "utf8"),
+      fs.writeFile(path.join(stage, ...seedPath.split("/")), seed, "utf8"),
+      fs.writeFile(path.join(stage, "playwright.config.ts"), [
+        "export default {",
+        '  testDir: "./tests",',
+        '  testMatch: ["**/*.spec.ts"],',
+        '  projects: [{ name: "chromium", use: { browserName: "chromium" } }],',
+        "};",
+        "",
+      ].join("\n"), "utf8"),
+    ]);
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [launcher, process.execPath, playwrightCli, "run-test-mcp-server"],
+      cwd: stage,
+      env: definedEnvironment({
+        ...process.env,
+        AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(playwrightCli)),
+        AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        AIAUTOTEST_MCP_PLAN_PATH: planPath,
+        AIAUTOTEST_MCP_PLAN_SHA256: rawDigest(plan),
+        AIAUTOTEST_MCP_PROJECT: "chromium",
+        AIAUTOTEST_MCP_ROLE: "generator",
+        AIAUTOTEST_MCP_SEED_PATH: seedPath,
+        AIAUTOTEST_MCP_SEED_SHA256: rawDigest(seed),
+        NODE_PATH: path.join(root, "node_modules"),
+      }),
+      stderr: "pipe",
+    });
+    transport.stderr?.resume();
+    const client = new Client(
+      { name: "intranet-mcp-policy-test", version: "1.0.0" },
+      { capabilities: {} },
+    );
+    t.after(async () => {
+      await client.close().catch(() => {});
+      await removeFixtureDirectory(stage);
+    });
+    await client.connect(transport);
+    const result = await client.callTool({
+      name: "generator_setup_page",
+      arguments: { value: "unterminated..." },
+    });
+
+    assert.notEqual(result.isError, true, "the official tool must accept only the rewritten binding");
+  });
 });
 
 test("the frozen seed bootstraps the complete governed target path with real Playwright and no model", async (t) => {
@@ -712,6 +2139,65 @@ function rawDigest(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function encodeJobRunnerPreludeForTest({ arguments: targetArguments, command, environment, workingDirectory }) {
+  const encodeString = (value) => {
+    const valueBytes = Buffer.from(value, "utf8");
+    const length = Buffer.alloc(4);
+    length.writeUInt32LE(valueBytes.length);
+    return Buffer.concat([length, valueBytes]);
+  };
+  const encodeCount = (value) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return bytes;
+  };
+  const entries = Object.entries(environment).sort(([left], [right]) => (
+    Buffer.compare(Buffer.from(left.toUpperCase(), "ascii"), Buffer.from(right.toUpperCase(), "ascii"))
+  ));
+  const payload = Buffer.concat([
+    encodeString(command),
+    encodeString(workingDirectory),
+    encodeCount(targetArguments.length),
+    ...targetArguments.map(encodeString),
+    encodeCount(entries.length),
+    ...entries.flatMap(([key, value]) => [encodeString(key), encodeString(value)]),
+  ]);
+  const header = Buffer.alloc(56);
+  Buffer.from("INTRAJOBPRELUDE1", "ascii").copy(header);
+  header.writeUInt32LE(1, 16);
+  header.writeUInt32LE(payload.length, 20);
+  createHash("sha256").update(payload).digest().copy(header, 24);
+  const bytes = Buffer.concat([header, payload]);
+  return { bytes, digest: rawDigest(bytes) };
+}
+
+function writeStreamChunk(stream, bytes) {
+  return new Promise((resolve, reject) => {
+    stream.write(bytes, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
+
+async function waitForCapturedBytes(chunks, expectedLength, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (chunks.reduce((total, chunk) => total + chunk.length, 0) >= expectedLength) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for captured fixture bytes");
+}
+
+async function readOptionalPid(filePath) {
+  try {
+    const value = Number(await fs.readFile(filePath, "utf8"));
+    return Number.isInteger(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function singleTrailingLf(value) {
   return `${String(value).replace(/\r\n?/g, "\n").replace(/\n+$/, "")}\n`;
 }
@@ -756,4 +2242,142 @@ function runProcess(command, args, { cwd, env, timeout = 20_000 }) {
       });
     });
   });
+}
+
+function windowsVanishedMiddleFixtureSource({ writeRootPid = false } = {}) {
+  const leafSource = "setInterval(() => {}, 1000);";
+  const middleSource = [
+    'const { spawn } = require("node:child_process");',
+    'const { writeFileSync } = require("node:fs");',
+    'const path = require("node:path");',
+    `const leaf = spawn(process.execPath, ["-e", ${JSON.stringify(leafSource)}], { detached: true, stdio: "ignore", windowsHide: true });`,
+    "leaf.unref();",
+    'writeFileSync(path.join(process.cwd(), "leaf.pid"), String(leaf.pid));',
+  ].join("\n");
+  return [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    'import path from "node:path";',
+    ...(writeRootPid
+      ? ['writeFileSync(path.join(process.cwd(), "root.pid"), String(process.pid));']
+      : []),
+    `const middle = spawn(process.execPath, ["-e", ${JSON.stringify(middleSource)}], { stdio: "ignore", windowsHide: true });`,
+    "process.stdin.resume();",
+    "middle.once(\"exit\", () => {",
+    '  writeFileSync(path.join(process.cwd(), "chain.ready"), "ready");',
+    "  setInterval(() => {}, 1000);",
+    "});",
+    "",
+  ].join("\n");
+}
+
+function runProcessWithInput(command, args, { cwd, env, input, timeout = 20_000 }) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeout);
+    child.stdout.on("data", (chunk) => { stdoutChunks.push(Buffer.from(chunk)); });
+    child.stderr.on("data", (chunk) => { stderrChunks.push(Buffer.from(chunk)); });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      const stdoutBytes = Buffer.concat(stdoutChunks);
+      const stderrBytes = Buffer.concat(stderrChunks);
+      resolve({
+        status: null,
+        stdout: stdoutBytes.toString("utf8"),
+        stdoutBytes,
+        stderr: `${stderrBytes.toString("utf8")}${error.stack || error.message}`,
+        stderrBytes,
+      });
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      const stdoutBytes = Buffer.concat(stdoutChunks);
+      const stderrBytes = Buffer.concat(stderrChunks);
+      resolve({
+        status: timedOut ? null : status,
+        stdout: stdoutBytes.toString("utf8"),
+        stdoutBytes,
+        stderr: timedOut
+          ? `${stderrBytes.toString("utf8")}MCP launcher timed out after ${timeout}ms.`
+          : stderrBytes.toString("utf8"),
+        stderrBytes,
+      });
+    });
+    child.stdin.end(input);
+  });
+}
+
+async function waitForFile(filePath, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      await fs.access(filePath);
+      return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("timed out waiting for fixture file");
+}
+
+function waitForClose(child, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      reject(new Error("timed out waiting for fixture process exit"));
+    }, timeoutMs);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+}
+
+async function waitForProcessExit(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+function definedEnvironment(environment) {
+  return Object.fromEntries(
+    Object.entries(environment).filter(([, value]) => typeof value === "string"),
+  );
+}
+
+async function removeFixtureDirectory(directory) {
+  let lastError;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      await fs.rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  throw lastError;
 }

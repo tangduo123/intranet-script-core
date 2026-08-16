@@ -123,7 +123,8 @@ test("a valid offline receipt runs planner, generator, and healer in isolated st
     assert.deepEqual(Object.keys(entry.env).sort(), [
       "AIAUTOTEST_INPUT_DIGEST", "AIAUTOTEST_REQUEST_ID", "AIAUTOTEST_ROLE",
       "CI", "FORCE_COLOR", "NO_COLOR",
-    ]);
+      ...Object.keys(fixtureWindowsBootstrapEnvironment()),
+    ].sort());
   }
   assert.ok(observedCalls[1].timeoutMs < observedCalls[0].timeoutMs);
   assert.ok(observedCalls[2].timeoutMs < observedCalls[1].timeoutMs);
@@ -402,12 +403,25 @@ function fixtureHarnessOptions({ stagingRoot, runProcess, prefixArgs = [fakeCli,
     command: process.execPath,
     prefixArgs,
     argsContractDigest: digest(prefixArgs),
-    environment: { CI: "1" },
+    environment: { CI: "1", ...fixtureWindowsBootstrapEnvironment() },
     timeoutMs: 5_000,
     maxStdoutBytes: 64 * 1024,
     maxStderrBytes: 16 * 1024,
     ...(runProcess ? { runProcess } : {}),
   };
+}
+
+function fixtureWindowsBootstrapEnvironment() {
+  if (process.platform !== "win32") return {};
+  const selected = {};
+  for (const canonicalName of ["ComSpec", "PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "WINDIR"]) {
+    const actualName = Object.keys(process.env).find(
+      (name) => name.toUpperCase() === canonicalName.toUpperCase(),
+    );
+    const value = actualName ? process.env[actualName] : undefined;
+    if (typeof value === "string" && value) selected[canonicalName] = value;
+  }
+  return selected;
 }
 
 async function validReceipt(base, proofDecision, overrides = {}) {

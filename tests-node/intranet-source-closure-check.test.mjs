@@ -431,6 +431,76 @@ test("MVP1 的入口、模块与资产集合不能由允许清单自行缩减", 
   }
 });
 
+test("MVP1 生产闭包包含精确的 Windows Job Runner 源码、二进制与清单", async (t) => {
+  const fixture = await createFixture(t);
+  const modulePaths = [
+    "scripts/intranet-control-center.mjs",
+    "scripts/lib/intranet-managed-process.mjs",
+    "scripts/lib/intranet-opencode-generation.mjs",
+    "scripts/lib/intranet-opencode-runtime.mjs",
+    "scripts/lib/intranet-production-workbench.mjs",
+    "scripts/lib/intranet-workbench-http.mjs",
+    "scripts/lib/intranet-workbench.mjs",
+  ];
+  const assetPaths = [
+    "config/intranet-generation-profile.example.json",
+    "config/intranet-opencode-supported-combinations.json",
+    "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+    "config/intranet-opencode/opencode.json.template",
+    "config/intranet-opencode/prompts/playwright-test-generator.md",
+    "config/intranet-opencode/prompts/playwright-test-healer.md",
+    "config/intranet-opencode/prompts/playwright-test-planner.md",
+    "config/intranet-opencode/seed/manifest.json",
+    "config/intranet-opencode/seed/tests/seed.spec.ts",
+    "src/data/testData.ts",
+    "web/assets/intranet-workbench.css",
+    "web/assets/intranet-workbench.js",
+    "web/intranet-workbench.html",
+  ];
+  await writeRepoFile(
+    fixture.repoRoot,
+    modulePaths[0],
+    [
+      ...modulePaths.slice(1).map((modulePath) => (
+        `import "./${path.posix.relative("scripts", modulePath)}";`
+      )),
+      "export const start = true;",
+      "",
+    ].join("\n"),
+  );
+  for (const modulePath of modulePaths.slice(1)) {
+    await writeRepoFile(fixture.repoRoot, modulePath, "export const neutral = true;\n");
+  }
+  for (const assetPath of assetPaths) {
+    const absolutePath = path.join(fixture.repoRoot, ...assetPath.split("/"));
+    await mkdir(path.dirname(absolutePath), { recursive: true });
+    await writeFile(
+      absolutePath,
+      assetPath.endsWith(".exe") ? Buffer.from([0x4d, 0x5a, 0xff, 0x00]) : "neutral\n",
+    );
+  }
+  run("git", ["add", "."], fixture.repoRoot);
+  run("git", ["commit", "--amend", "--no-edit"], fixture.repoRoot);
+  fixture.baseCommit = run("git", ["rev-parse", "HEAD"], fixture.repoRoot);
+  const allPaths = [...modulePaths, ...assetPaths];
+  const allowlistPath = await writeAllowlist(fixture, {
+    milestone: "MVP1",
+    allowedChangedPaths: [],
+    productionScanPaths: allPaths,
+    productionEntrypoints: [modulePaths[0]],
+    productionModulePaths: modulePaths,
+    productionAssetPaths: assetPaths,
+  });
+
+  const result = check(fixture.repoRoot, allowlistPath);
+
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /^INTRA_SOURCE_CLOSURE=PASS$/m);
+});
+
 test("未变更的受保护路径也不能伪装成生产依赖", async (t) => {
   const fixture = await createFixture(t);
   const entryPath = "scripts/lib/intranet-workbench.mjs";

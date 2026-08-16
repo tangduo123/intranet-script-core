@@ -141,6 +141,62 @@ function treeDigest(entries) {
   }))));
 }
 
+function createPe64Fixture() {
+  const bytes = Buffer.alloc(512);
+  bytes.write("MZ", 0, "ascii");
+  bytes.writeUInt32LE(0x80, 0x3c);
+  bytes.write("PE\0\0", 0x80, "binary");
+  bytes.writeUInt16LE(0x8664, 0x84);
+  bytes.writeUInt16LE(1, 0x86);
+  bytes.writeUInt32LE(0, 0x88);
+  bytes.writeUInt16LE(0xf0, 0x94);
+  bytes.writeUInt16LE(0x22, 0x96);
+  bytes.writeUInt16LE(0x20b, 0x98);
+  return bytes;
+}
+
+function createWindowsJobRunnerManifest({ sourceBytes, executableBytes }) {
+  return {
+    schemaVersion: "intranet-windows-job-runner-manifest.v1",
+    protocolVersion: "intranet-windows-job-runner.v1",
+    minimumWindows: {
+      build: 14393,
+      jobListAttribute: "PROC_THREAD_ATTRIBUTE_JOB_LIST",
+    },
+    source: {
+      path: "intranet-windows-job-runner.cs",
+      bytes: sourceBytes.length,
+      sha256: sha256(sourceBytes),
+    },
+    executable: {
+      path: "intranet-windows-job-runner.exe",
+      bytes: executableBytes.length,
+      sha256: sha256(executableBytes),
+      peMachine: "0x8664",
+      architecture: "x64",
+      runtime: "netfx4",
+    },
+    compiler: {
+      path: "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
+      fileVersion: "4.8.9256.0",
+      sha256: "1".repeat(64),
+      arguments: [
+        "/nologo",
+        "/target:exe",
+        "/platform:x64",
+        "/out:<build-root>/intranet-windows-job-runner.exe",
+        "<source>/intranet-windows-job-runner.cs",
+      ],
+    },
+    normalizer: {
+      path: "scripts/intranet-windows-job-runner-build.mjs",
+      bytes: 1,
+      sha256: "2".repeat(64),
+      policy: "pe-coff-timestamp-zero-and-module-mvid-zero.v1",
+    },
+  };
+}
+
 async function createFixture(t) {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-release-plan-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
@@ -150,13 +206,33 @@ async function createFixture(t) {
   const outputManifest = path.join(releaseInputRoot, "release-plan.json");
   const appBytes = Buffer.from("export const ready = true;\n", "utf8");
   const nodeBytes = Buffer.from("fixed-node-runtime\n", "utf8");
-  const launcherBytes = Buffer.from("#!/usr/bin/env node\n", "utf8");
+  const jobRunnerSourceBytes = Buffer.from(
+    "using System; namespace IntranetScriptCore { internal static class WindowsJobRunner {} }\n",
+    "utf8",
+  );
+  const jobRunnerExecutableBytes = createPe64Fixture();
+  const jobRunnerManifest = createWindowsJobRunnerManifest({
+    sourceBytes: jobRunnerSourceBytes,
+    executableBytes: jobRunnerExecutableBytes,
+  });
+  const jobRunnerManifestBytes = Buffer.from(
+    `${JSON.stringify(jobRunnerManifest, null, 2)}\n`,
+    "utf8",
+  );
+  const jobRunnerManifestDigest = sha256(jobRunnerManifestBytes);
+  const launcherBytes = Buffer.from([
+    "#!/usr/bin/env node",
+    `const WINDOWS_JOB_MANIFEST_SHA256 = "${jobRunnerManifestDigest}";`,
+    "",
+  ].join("\n"), "utf8");
   const dataLoaderBytes = Buffer.from("export const fixture = true;\n", "utf8");
   const supportedCombinationsBytes = Buffer.from(`${JSON.stringify({
     schemaVersion: "intranet-opencode-supported-combinations.v1",
     combinations: [{
       dataLoaderDigest: sha256(dataLoaderBytes),
       mcpLauncherDigest: sha256(launcherBytes),
+      windowsJobRunnerContractVersion: jobRunnerManifest.protocolVersion,
+      windowsJobRunnerManifestDigest: jobRunnerManifestDigest,
     }],
   }, null, 2)}\n`, "utf8");
   const runtimeTreeEntries = [
@@ -205,6 +281,30 @@ async function createFixture(t) {
       targetPath: "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
     },
     {
+      id: "asset-windows-job-runner-source",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+      targetPath: "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+    },
+    {
+      id: "asset-windows-job-runner-binary",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+      targetPath: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    },
+    {
+      id: "asset-windows-job-runner-manifest",
+      role: "product-asset",
+      root: "source",
+      kind: "file",
+      sourcePath: "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+      targetPath: "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+    },
+    {
       id: "asset-test-data-loader",
       role: "product-asset",
       root: "source",
@@ -235,6 +335,18 @@ async function createFixture(t) {
   await writeFile(
     path.join(sourceRoot, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
     launcherBytes,
+  );
+  await writeFile(
+    path.join(sourceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.cs"),
+    jobRunnerSourceBytes,
+  );
+  await writeFile(
+    path.join(sourceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe"),
+    jobRunnerExecutableBytes,
+  );
+  await writeFile(
+    path.join(sourceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json"),
+    jobRunnerManifestBytes,
   );
   await writeFile(path.join(sourceRoot, "src", "data", "testData.ts"), dataLoaderBytes);
   await writeFile(path.join(runtimeRoot, "node", "node.exe"), nodeBytes);
@@ -290,6 +402,11 @@ async function createFixture(t) {
     nodeBytes,
     supportedCombinationsBytes,
     launcherBytes,
+    jobRunnerSourceBytes,
+    jobRunnerExecutableBytes,
+    jobRunnerManifest,
+    jobRunnerManifestBytes,
+    jobRunnerManifestDigest,
     dataLoaderBytes,
     runtimeTreeEntries,
     sourceCommit,
@@ -437,7 +554,11 @@ async function bindProductAssetContracts(fixture, {
   dataLoaderBytes,
   dataLoaderDigest = sha256(dataLoaderBytes),
 }) {
-  const launcherBytes = Buffer.from("#!/usr/bin/env node\n", "utf8");
+  const launcherBytes = Buffer.from([
+    "#!/usr/bin/env node",
+    `const WINDOWS_JOB_MANIFEST_SHA256 = "${fixture.jobRunnerManifestDigest}";`,
+    "",
+  ].join("\n"), "utf8");
   await mkdir(
     path.join(fixture.sourceRoot, "config", "intranet-opencode", "bin"),
     { recursive: true },
@@ -450,6 +571,8 @@ async function bindProductAssetContracts(fixture, {
       combinations: [{
         dataLoaderDigest,
         mcpLauncherDigest: sha256(launcherBytes),
+        windowsJobRunnerContractVersion: fixture.jobRunnerManifest.protocolVersion,
+        windowsJobRunnerManifestDigest: sha256(fixture.jobRunnerManifestBytes),
       }],
     }, null, 2)}\n`,
     "utf8",
@@ -470,6 +593,26 @@ async function bindProductAssetContracts(fixture, {
   });
 }
 
+async function mutateWindowsJobRunnerManifest(fixture, mutate) {
+  const manifest = structuredClone(fixture.jobRunnerManifest);
+  mutate(manifest);
+  await writeFile(
+    path.join(
+      fixture.sourceRoot,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "intranet-windows-job-runner.manifest.json",
+    ),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
+  await commitPolicyAndRebindAllowlist(
+    fixture,
+    JSON.parse(fixture.policyBytes.toString("utf8")),
+  );
+}
+
 test("create emits a canonical plan bound to clean source and exact runtime identities", async (t) => {
   const fixture = await createFixture(t);
 
@@ -485,7 +628,7 @@ test("create emits a canonical plan bound to clean source and exact runtime iden
     result.stdout,
     new RegExp(`^SOURCE_TAG_OBJECT=${fixture.sourceTagObjectId}$`, "m"),
   );
-  assert.match(result.stdout, /^INPUT_COUNT=6$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=9$/m);
   const manifestBytes = await readFile(fixture.outputManifest);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   assert.deepEqual(manifest, {
@@ -526,6 +669,18 @@ test("create emits a canonical plan bound to clean source and exact runtime iden
       },
       {
         ...fixture.requiredInputs[5],
+        sha256: sha256(fixture.jobRunnerSourceBytes),
+      },
+      {
+        ...fixture.requiredInputs[6],
+        sha256: sha256(fixture.jobRunnerExecutableBytes),
+      },
+      {
+        ...fixture.requiredInputs[7],
+        sha256: sha256(fixture.jobRunnerManifestBytes),
+      },
+      {
+        ...fixture.requiredInputs[8],
         sha256: sha256(fixture.dataLoaderBytes),
       },
     ],
@@ -579,14 +734,175 @@ test("create accepts canonical LF support-matrix product asset bindings", async 
   assert.equal(result.status, 0, result.stdout || result.stderr);
   assert.equal(result.stderr, "");
   assert.match(result.stdout, /^INTRANET_RELEASE_PLAN=PASS$/m);
-  assert.match(result.stdout, /^INPUT_COUNT=6$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=9$/m);
   assert.equal((await readFile(fixture.outputManifest)).length > 0, true);
+});
+
+test("create rejects a Windows Job Runner manifest that does not bind its source digest", async (t) => {
+  const fixture = await createFixture(t);
+  await mutateWindowsJobRunnerManifest(fixture, (manifest) => {
+    manifest.source.sha256 = "0".repeat(64);
+  });
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects a fully rebound Windows Job Runner when support still names the prior manifest", async (t) => {
+  const fixture = await createFixture(t);
+  const sourceBytes = Buffer.concat([
+    fixture.jobRunnerSourceBytes,
+    Buffer.from("// rebound fixture\n", "utf8"),
+  ]);
+  const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
+  executableBytes[executableBytes.length - 1] ^= 1;
+  const manifest = structuredClone(fixture.jobRunnerManifest);
+  manifest.source.bytes = sourceBytes.length;
+  manifest.source.sha256 = sha256(sourceBytes);
+  manifest.executable.bytes = executableBytes.length;
+  manifest.executable.sha256 = sha256(executableBytes);
+  const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  const binRoot = path.join(fixture.sourceRoot, "config", "intranet-opencode", "bin");
+  await Promise.all([
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.cs"), sourceBytes),
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.exe"), executableBytes),
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.manifest.json"), manifestBytes),
+  ]);
+  await commitPolicyAndRebindAllowlist(
+    fixture,
+    JSON.parse(fixture.policyBytes.toString("utf8")),
+  );
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects Windows Job Runner support digest drift from unchanged manifest bytes", async (t) => {
+  const fixture = await createFixture(t);
+  const supported = JSON.parse(fixture.supportedCombinationsBytes.toString("utf8"));
+  supported.combinations[0].windowsJobRunnerManifestDigest = "0".repeat(64);
+  await writeFile(
+    path.join(fixture.sourceRoot, "config", "intranet-opencode-supported-combinations.json"),
+    `${JSON.stringify(supported, null, 2)}\n`,
+    "utf8",
+  );
+  await commitPolicyAndRebindAllowlist(
+    fixture,
+    JSON.parse(fixture.policyBytes.toString("utf8")),
+  );
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects Windows Job Runner support contract drift from unchanged manifest bytes", async (t) => {
+  const fixture = await createFixture(t);
+  const supported = JSON.parse(fixture.supportedCombinationsBytes.toString("utf8"));
+  supported.combinations[0].windowsJobRunnerContractVersion = "intranet-windows-job-runner.v2";
+  await writeFile(
+    path.join(fixture.sourceRoot, "config", "intranet-opencode-supported-combinations.json"),
+    `${JSON.stringify(supported, null, 2)}\n`,
+    "utf8",
+  );
+  await commitPolicyAndRebindAllowlist(
+    fixture,
+    JSON.parse(fixture.policyBytes.toString("utf8")),
+  );
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects a rebound Job manifest and support digest when the launcher pin stays stale", async (t) => {
+  const fixture = await createFixture(t);
+  const sourceBytes = Buffer.concat([
+    fixture.jobRunnerSourceBytes,
+    Buffer.from("// launcher pin rebound fixture\n", "utf8"),
+  ]);
+  const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
+  executableBytes[executableBytes.length - 1] ^= 1;
+  const manifest = structuredClone(fixture.jobRunnerManifest);
+  manifest.source.bytes = sourceBytes.length;
+  manifest.source.sha256 = sha256(sourceBytes);
+  manifest.executable.bytes = executableBytes.length;
+  manifest.executable.sha256 = sha256(executableBytes);
+  const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  const supported = JSON.parse(fixture.supportedCombinationsBytes.toString("utf8"));
+  supported.combinations[0].windowsJobRunnerManifestDigest = sha256(manifestBytes);
+  const binRoot = path.join(fixture.sourceRoot, "config", "intranet-opencode", "bin");
+  await Promise.all([
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.cs"), sourceBytes),
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.exe"), executableBytes),
+    writeFile(path.join(binRoot, "intranet-windows-job-runner.manifest.json"), manifestBytes),
+    writeFile(
+      path.join(fixture.sourceRoot, "config", "intranet-opencode-supported-combinations.json"),
+      `${JSON.stringify(supported, null, 2)}\n`,
+      "utf8",
+    ),
+  ]);
+  await commitPolicyAndRebindAllowlist(
+    fixture,
+    JSON.parse(fixture.policyBytes.toString("utf8")),
+  );
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
+});
+
+test("create rejects a manifest-rebound Windows Job Runner that is not an x64 PE32+ image", async (t) => {
+  const fixture = await createFixture(t);
+  const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
+  executableBytes.writeUInt16LE(0x014c, 0x84);
+  await writeFile(
+    path.join(
+      fixture.sourceRoot,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "intranet-windows-job-runner.exe",
+    ),
+    executableBytes,
+  );
+  await mutateWindowsJobRunnerManifest(fixture, (manifest) => {
+    manifest.executable.bytes = executableBytes.length;
+    manifest.executable.sha256 = sha256(executableBytes);
+  });
+
+  const result = runCli(fixture);
+
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^CODE=RELEASE_PLAN_PRODUCT_ASSET_CONTRACT_INVALID$/m);
+  await assert.rejects(readFile(fixture.outputManifest), { code: "ENOENT" });
 });
 
 test("create rejects missing, renamed, or misclassified mandatory product asset contracts", async (t) => {
   const protectedIds = new Set([
     "asset-supported-combinations",
     "asset-playwright-mcp-launcher",
+    "asset-windows-job-runner-source",
+    "asset-windows-job-runner-binary",
+    "asset-windows-job-runner-manifest",
     "asset-test-data-loader",
   ]);
   const scenarios = [
@@ -603,6 +919,10 @@ test("create rejects missing, renamed, or misclassified mandatory product asset 
     {
       name: "one descriptor missing",
       mutate: (inputs) => inputs.filter(({ id }) => id !== "asset-test-data-loader"),
+    },
+    {
+      name: "Windows Job Runner binary descriptor missing",
+      mutate: (inputs) => inputs.filter(({ id }) => id !== "asset-windows-job-runner-binary"),
     },
     {
       name: "one descriptor has the wrong role",
@@ -1004,7 +1324,7 @@ test("a matching tracked dependency manifest preserves successful plan creation"
 
   assert.equal(result.status, 0, result.stdout);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /^INPUT_COUNT=7$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=10$/m);
   const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
   assert.equal(manifest.inputs.at(-1).id, "dependency-manifest");
 });
@@ -1029,7 +1349,7 @@ test("a secondary reviewed dependency-manifest payload does not replace the comp
 
   assert.equal(result.status, 0, result.stdout);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /^INPUT_COUNT=8$/m);
+  assert.match(result.stdout, /^INPUT_COUNT=11$/m);
   const manifest = JSON.parse(await readFile(fixture.outputManifest, "utf8"));
   assert.deepEqual(
     manifest.inputs.slice(-2).map(({ id }) => id),

@@ -115,6 +115,9 @@ const mvp1ProductionModulePaths = Object.freeze([
 const mvp1ProductionAssetPaths = Object.freeze([
   "config/intranet-generation-profile.example.json",
   "config/intranet-opencode-supported-combinations.json",
+  "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+  "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+  "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
   "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
   "config/intranet-opencode/opencode.json.template",
   "config/intranet-opencode/prompts/playwright-test-generator.md",

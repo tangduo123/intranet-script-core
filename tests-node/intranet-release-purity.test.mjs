@@ -451,6 +451,44 @@ test("product-authored state cannot be hidden under the reserved runtime root", 
   );
 });
 
+test("the exact first-party Windows job runner binary is the only non-UTF-8 product asset", () => {
+  const exactEntry = {
+    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    bytes: Buffer.from([0x4d, 0x5a, 0xff, 0x00]),
+    role: "product-asset",
+    sourceId: "asset-windows-job-runner-binary",
+  };
+
+  const receipt = verifyIntranetReleasePurity([exactEntry]);
+
+  assert.equal(receipt.status, "PASS");
+  assert.equal(receipt.entryCount, 1);
+});
+
+test("Windows job runner binary text-scan exception is bound to path, role, and source id", () => {
+  const exactEntry = {
+    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    bytes: Buffer.from([0x4d, 0x5a, 0xff, 0x00]),
+    role: "product-asset",
+    sourceId: "asset-windows-job-runner-binary",
+  };
+  for (const entry of [
+    { ...exactEntry, path: "config/intranet-opencode/bin/intranet-windows-job-runner-copy.exe" },
+    { ...exactEntry, role: "product-module" },
+    { ...exactEntry, sourceId: "asset-windows-job-runner-binary-copy" },
+  ]) {
+    assert.throws(
+      () => verifyIntranetReleasePurity([entry]),
+      (error) => {
+        assert.deepEqual(error.violations.map(({ code }) => code), [
+          "PRODUCT_TEXT_ENCODING_INVALID",
+        ]);
+        return true;
+      },
+    );
+  }
+});
+
 test("domain assets are rejected even when labeled as product assets", () => {
   assert.throws(
     () => verifyIntranetReleasePurity([{

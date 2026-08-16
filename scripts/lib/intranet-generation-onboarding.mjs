@@ -51,6 +51,8 @@ const TOOLCHAIN_KEYS = Object.freeze([
   "agentToolContractDigest",
   "dataLoaderDigest",
   "mcpLauncherDigest",
+  "windowsJobRunnerContractVersion",
+  "windowsJobRunnerManifestDigest",
   "promptPolicyVersion",
   "configDigest",
   "promptSetDigest",
@@ -62,7 +64,8 @@ const LEGACY_OPENCODE_VERSION_KEYS = Object.freeze([
 ]);
 const TOOLCHAIN_DIGEST_KEYS = Object.freeze([
   "playwrightSpecParserDigest", "agentToolContractDigest", "dataLoaderDigest",
-  "mcpLauncherDigest", "configDigest", "openCodeCapabilityContractDigest", "promptSetDigest", "roleContractDigest",
+  "mcpLauncherDigest", "windowsJobRunnerManifestDigest", "configDigest",
+  "openCodeCapabilityContractDigest", "promptSetDigest", "roleContractDigest",
 ]);
 const TOOLCHAIN_SEMVER_KEYS = Object.freeze(["nodeVersion", "playwrightVersion"]);
 
@@ -1984,6 +1987,7 @@ async function readFrozenToolchain(releaseRoot, { includeLegacy = false } = {}) 
     || TOOLCHAIN_KEYS.some((key) => typeof combination[key] !== "string" || !combination[key] || combination[key].length > 160)
     || TOOLCHAIN_SEMVER_KEYS.some((key) => !/^\d+\.\d+\.\d+$/u.test(combination[key]))
     || TOOLCHAIN_DIGEST_KEYS.some((key) => !SHA256_PATTERN.test(combination[key]))
+    || combination.windowsJobRunnerContractVersion !== "intranet-windows-job-runner.v1"
   ) throw onboardingError(12, "LIFECYCLE_GENERATION_TOOLCHAIN_INVALID", "The installed Generation toolchain identity is invalid.");
   const selectedKeys = includeLegacy
     ? [...TOOLCHAIN_KEYS, ...LEGACY_OPENCODE_VERSION_KEYS.filter((key) => Object.hasOwn(combination, key))]
@@ -2419,7 +2423,8 @@ function validFrozenToolchain(value) {
     && SAFE_IDENTIFIER_PATTERN.test(String(value.id || ""))
     && TOOLCHAIN_KEYS.every((key) => typeof value[key] === "string" && value[key] && value[key].length <= 160)
     && TOOLCHAIN_SEMVER_KEYS.every((key) => /^\d+\.\d+\.\d+$/u.test(value[key]))
-    && TOOLCHAIN_DIGEST_KEYS.every((key) => SHA256_PATTERN.test(value[key]));
+    && TOOLCHAIN_DIGEST_KEYS.every((key) => SHA256_PATTERN.test(value[key]))
+    && value.windowsJobRunnerContractVersion === "intranet-windows-job-runner.v1";
 }
 
 function hasToolchainKeys(value) {

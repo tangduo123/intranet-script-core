@@ -15,9 +15,13 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { runManagedProcess } from "./intranet-managed-process.mjs";
+import {
+  MANAGED_PROCESS_COMPLETE,
+  runManagedProcess,
+} from "./intranet-managed-process.mjs";
 import { verifyGenerationOnboarding } from "./intranet-generation-onboarding.mjs";
 import {
   classifyGenerationSpecExecution,
@@ -32,11 +36,26 @@ const STAGING_ROOT_ENV = "INTRANET_OPENCODE_STAGING_ROOT";
 const SUPPORT_MANIFEST_PATH = path.join("config", "intranet-opencode-supported-combinations.json");
 const OPENCODE_TEMPLATE_PATH = path.join("config", "intranet-opencode", "opencode.json.template");
 const MCP_LAUNCHER_PATH = path.join("config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs");
+const WINDOWS_JOB_RUNNER_MANIFEST_PATH = path.join(
+  "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json",
+);
+const WINDOWS_JOB_RUNNER_EXECUTABLE_PATH = path.join(
+  "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe",
+);
 const DATA_LOADER_PATH = path.join("src", "data", "testData.ts");
 const ORCHESTRATOR = "intranet-script-core-orchestrator";
 const PROJECT_NAME = "chromium";
 const TARGET_BASE_URL_ENV = "AIAUTOTEST_TARGET_BASE_URL";
+const MCP_ROLE_ENV = "AIAUTOTEST_MCP_ROLE";
+const MCP_PLAN_PATH_ENV = "AIAUTOTEST_MCP_PLAN_PATH";
+const MCP_SEED_PATH_ENV = "AIAUTOTEST_MCP_SEED_PATH";
+const MCP_PROJECT_ENV = "AIAUTOTEST_MCP_PROJECT";
+const MCP_PLAN_SHA256_ENV = "AIAUTOTEST_MCP_PLAN_SHA256";
+const MCP_SEED_SHA256_ENV = "AIAUTOTEST_MCP_SEED_SHA256";
 const GENERATION_STDIN_LIMIT = 768 * 1024;
+const GENERATION_INSPECTOR_LINE_LIMIT = 8 * 1024 * 1024;
+const GENERATION_ROLE_TIMEOUT_MS = 30 * 60 * 1_000;
+const GENERATION_REQUEST_TIMEOUT_MS = 180 * 60 * 1_000;
 const PREFLIGHT_STDIN_LIMIT = 16 * 1024;
 const CAPABILITY_PROBE_AGENT = "intranet-opencode-capability-probe";
 const CAPABILITY_PROBE_COMMAND = "intranet-opencode-capability-probe";
@@ -129,12 +148,28 @@ const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
 const ROLE_TOOL_FAILURE_RECOVERY = new WeakMap();
 const ROLE_TOOL_FAILURE_ATTEMPT_LIMIT = 6;
 const GENERATION_ROLE_PHASES = Object.freeze(["planner", "generator", "healer"]);
+const TOOL_SEQUENCE_PREDICATES = new Set([
+  "HEALER_LIFECYCLE_INVALID",
+  "PLAN_ANCHOR_MISSING",
+  "PLANNER_LIFECYCLE_INVALID",
+  "READ_LOG_COUNT_INVALID",
+  "READ_LOG_INPUT_INVALID",
+  "READ_LOG_ORDER_INVALID",
+  "ROLE_EVIDENCE_INVALID",
+  "SETUP_COUNT_INVALID",
+  "SETUP_INPUT_INVALID",
+  "SETUP_ORDER_INVALID",
+  "WRITE_COUNT_INVALID",
+  "WRITE_INPUT_INVALID",
+  "WRITE_NOT_LAST",
+]);
 const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_RUNTIME_DIRECTORY]: 64 * 1024 * 1024,
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
   [MCP_OUTPUT_DIRECTORY]: 8 * 1024 * 1024,
 });
 const SESSION_ID_PATTERN = /^ses_[a-zA-Z0-9_-]{8,155}$/;
+const MESSAGE_ID_PATTERN = /^msg_[a-zA-Z0-9_-]{8,155}$/;
 const SAFE_PACKAGE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
@@ -211,6 +246,7 @@ export async function createInstalledOpenCodeRuntime({
   now = () => new Date().toISOString(),
   isProcessAlive = defaultProcessAlive,
   probeCliIdentity = resolveCliIdentity,
+  getWindowsBuild = currentWindowsBuild,
 } = {}) {
   if (typeof workspaceRoot !== "string" || !workspaceRoot.trim()) {
     throw new TypeError("workspaceRoot is required");
@@ -235,6 +271,7 @@ export async function createInstalledOpenCodeRuntime({
   if (typeof now !== "function") throw new TypeError("now must be a function");
   if (typeof isProcessAlive !== "function") throw new TypeError("isProcessAlive must be a function");
   if (typeof probeCliIdentity !== "function") throw new TypeError("probeCliIdentity must be a function");
+  if (typeof getWindowsBuild !== "function") throw new TypeError("getWindowsBuild must be a function");
 
   const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
 
@@ -289,7 +326,7 @@ export async function createInstalledOpenCodeRuntime({
       throw blocker("GENERATION_NODE_VERSION_UNSUPPORTED");
     }
 
-    const assets = await readShippedOpenCodeAssets(resolvedWorkspaceRoot);
+    const assets = await readShippedOpenCodeAssets(resolvedWorkspaceRoot, supported);
     const assetDigestContracts = [
       ["config", assets.configDigest, supported.configDigest],
       ["prompts", assets.promptSetDigest, supported.promptSetDigest],
@@ -297,6 +334,11 @@ export async function createInstalledOpenCodeRuntime({
       ["agent-tools", assets.agentToolContractDigest, supported.agentToolContractDigest],
       ["data-loader", assets.dataLoaderDigest, supported.dataLoaderDigest],
       ["mcp-launcher", assets.mcpLauncherDigest, supported.mcpLauncherDigest],
+      [
+        "windows-job-runner-manifest",
+        assets.windowsJobRunner.manifestDigest,
+        supported.windowsJobRunnerManifestDigest,
+      ],
     ];
     const mismatchedAsset = assetDigestContracts.find(([, actual, expected]) => actual !== expected);
     if (mismatchedAsset) {
@@ -308,6 +350,7 @@ export async function createInstalledOpenCodeRuntime({
           baseUrl: null,
           profile,
           workspaceRoot: resolvedWorkspaceRoot,
+          windowsJobRunner: assets.windowsJobRunner,
         })
       : await bindReviewedTarget({
           assets,
@@ -411,11 +454,23 @@ export async function createInstalledOpenCodeRuntime({
           env,
           expected: sealVerification,
         });
+    const assertWindowsJobRunnerReady = async () => {
+      await assertWindowsJobRunnerIdentity({
+        expected: assets.windowsJobRunner,
+        supported,
+        workspaceRoot: resolvedWorkspaceRoot,
+      });
+      assertWindowsJobRunnerHostSupport({
+        getWindowsBuild,
+        minimumWindowsBuild: assets.windowsJobRunner.minimumWindowsBuild,
+      });
+    };
 
     const performExplicitPreflight = async () => {
       const preflightTarget = target;
       const preflightTargetGeneration = targetGeneration;
       requireConfiguredTarget(preflightTarget);
+      await assertWindowsJobRunnerReady();
       await assertProfileIdentity();
       await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
@@ -446,6 +501,7 @@ export async function createInstalledOpenCodeRuntime({
       await assertProfileIdentity();
       await assertTargetIdentity(preflightTarget);
       await assertToolingIdentity(tooling);
+      await assertWindowsJobRunnerReady();
       const nextDoctorLease = createDoctorLease(now);
       const simpleCapabilityBinding = simpleMode
         ? createSimpleDoctorCapabilityBinding({
@@ -494,6 +550,9 @@ export async function createInstalledOpenCodeRuntime({
         playwrightModuleIdentityDigest: tooling.playwrightModule.identityDigest,
         playwrightSpecParserIdentityDigest: tooling.playwrightSpecParser.identityDigest,
         mcpLauncherDigest: assets.mcpLauncherDigest,
+        windowsJobRunnerContractVersion: assets.windowsJobRunner.contractVersion,
+        windowsJobRunnerExecutableDigest: assets.windowsJobRunner.executableDigest,
+        windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
         configDigest: assets.configDigest,
         promptSetDigest: assets.promptSetDigest,
         roleContractDigest: assets.roleContractDigest,
@@ -538,6 +597,7 @@ export async function createInstalledOpenCodeRuntime({
     const runExplicitPreflight = async () => {
       const cached = currentDiagnosis();
       if (cached.ready) {
+        await assertWindowsJobRunnerReady();
         await assertProfileIdentity();
         await assertTargetIdentity(target);
         await assertToolingIdentity(tooling);
@@ -557,6 +617,7 @@ export async function createInstalledOpenCodeRuntime({
       async run(request, recoveryToken = null) {
         validateGenerationRequestBinding(request, profile.generationProfile);
         if (!activeDoctor || !doctorLease) throw configurationBlocked(["GENERATION_DOCTOR_NOT_RUN"]);
+        await assertWindowsJobRunnerReady();
         const generationDoctor = activeDoctor;
         const generationDoctorLease = doctorLease;
         const generationTarget = target;
@@ -581,7 +642,8 @@ export async function createInstalledOpenCodeRuntime({
               errorClass: recoveryState.errorClass,
             }
           : null;
-        const generationDeadline = recoveryState?.generationDeadline ?? (Date.now() + 900_000);
+        const generationDeadline = recoveryState?.generationDeadline
+          ?? (Date.now() + GENERATION_REQUEST_TIMEOUT_MS);
         const roleExecutionCounts = Object.fromEntries(
           GENERATION_ROLE_PHASES.map((role) => [
             role,
@@ -634,11 +696,24 @@ export async function createInstalledOpenCodeRuntime({
         const conclusions = [];
         try {
           const roleRefs = [];
+          let parentContinuityEvidence = {
+            taskCarrierDigests: [],
+            terminalPartBindings: [],
+          };
           let plannerPlanDigest = null;
           for (const roleTask of roleTasks) {
             let result;
+            const roleBoundaryInspector = createGovernedRoleBoundaryInspector({
+              profile,
+              roleTask,
+              sessions,
+            });
+            const roleTimeoutMs = remainingGenerationTimeout(
+              generationDeadline,
+              GENERATION_ROLE_TIMEOUT_MS,
+              { role: roleTask.phase, stage: "next-role-budget" },
+            );
             try {
-              const roleTimeoutMs = remainingGenerationTimeout(generationDeadline, 900_000);
               roleExecutionCounts[roleTask.phase] += 1;
               sessions.runStarted = true;
               result = await stageRunProcess({
@@ -662,24 +737,37 @@ export async function createInstalledOpenCodeRuntime({
                   stage.directory,
                 ],
                 cwd: stage.directory,
-                env: stage.environment,
+                env: roleMcpBoundaryEnvironment({
+                  environment: stage.environment,
+                  paths,
+                  planDigest: plannerPlanDigest,
+                  role: roleTask.phase,
+                  seedDigest: generationTarget.seed.sha256,
+                }),
                 stdin: roleTask.prompt,
                 maxStdinBytes: GENERATION_STDIN_LIMIT,
                 timeoutMs: roleTimeoutMs,
                 signal: request.signal,
                 maxStdoutBytes: 8 * 1024 * 1024,
                 maxStderrBytes: 1024 * 1024,
+                inspectChunk: roleBoundaryInspector.inspectChunk,
               });
             } catch (error) {
               collectSessionIdsBestEffort(error?.stdout, sessions);
               await verifyStageManifest(stage, { requireMutable: false });
-              throw error;
+              throw withGenerationTimeoutContext(error, {
+                role: roleTask.phase,
+                stage: "role-run",
+              });
             }
             collectSessionIdsBestEffort(result?.stdout, sessions);
             await verifyStageManifest(stage, { requireMutable: false });
             await assertTargetIdentity(generationTarget);
             await assertToolingIdentity(tooling);
-            if (result?.exitCode !== 0) {
+            const roleBoundaryEvidence = roleBoundaryInspector.evidence();
+            const inspectorOwnedCompletion = result?.completionReason === "output-inspector"
+              && roleBoundaryEvidence !== null;
+            if (result?.exitCode !== 0 && !inspectorOwnedCompletion) {
               throw runtimeError(
                 502,
                 "GENERATION_OPENCODE_PROCESS_FAILED",
@@ -698,7 +786,41 @@ export async function createInstalledOpenCodeRuntime({
               collectSessionIdsBestEffort(result.stdout, sessions);
               throw error;
             }
+            if (inspectorOwnedCompletion) {
+              roleRef = { ...roleRef, ...roleBoundaryEvidence };
+            }
             roleRefs.push(roleRef);
+            if (inspectorOwnedCompletion) {
+              let parentPrefixResult;
+              try {
+                parentPrefixResult = await exportOpenCodeSession({
+                  command: tooling.cli.commandPath,
+                  environment: stage.environment,
+                  runProcess: stageRunProcess,
+                  sessionId: sessions.parent,
+                  signal: request.signal,
+                  stageDirectory: stage.directory,
+                  timeoutMs: remainingGenerationTimeout(
+                    generationDeadline,
+                    60_000,
+                    { role: roleTask.phase, stage: "parent-continuity-export" },
+                  ),
+                });
+              } catch (error) {
+                throw withGenerationTimeoutContext(error, {
+                  role: roleTask.phase,
+                  stage: "parent-continuity-export",
+                });
+              }
+              parentContinuityEvidence = verifyExportedParentContinuity({
+                parentSessionId: sessions.parent,
+                priorEvidence: parentContinuityEvidence,
+                profile,
+                roleRefs,
+                roleTasks: roleTasks.slice(0, roleRefs.length),
+                stdout: parentPrefixResult.stdout,
+              }).evidence;
+            }
             const roleTranscriptStdout = await exportSettledRoleTranscript({
               allowedTools: assets.allowedToolsByRole[roleRef.role],
               command: tooling.cli.commandPath,
@@ -707,6 +829,7 @@ export async function createInstalledOpenCodeRuntime({
               parentSessionId: sessions.parent,
               paths,
               profile,
+              role: roleTask.phase,
               roleRef,
               runProcess: stageRunProcess,
               signal: request.signal,
@@ -731,6 +854,16 @@ export async function createInstalledOpenCodeRuntime({
               paths,
               profile,
               roleRef,
+              setupBinding: roleTask.phase === "generator"
+                ? createMcpSetupBinding({
+                    launcherDigest: assets.mcpLauncherDigest,
+                    planDigest: phaseEvidence.planDigest,
+                    seedDigest: generationTarget.seed.sha256,
+                    seedPath: paths.seed,
+                    windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
+                  })
+                : null,
+              stageDirectory: stage.directory,
               stdout: roleTranscriptStdout,
             });
             conclusions.push(roleConclusion);
@@ -754,6 +887,8 @@ export async function createInstalledOpenCodeRuntime({
             generationDeadline,
             output,
             parentSessionId: sessions.parent,
+            parentContinuityEvidence,
+            role: "healer",
             paths,
             profile,
             roleRefs,
@@ -797,6 +932,7 @@ export async function createInstalledOpenCodeRuntime({
           const officialValidation = await verifyOfficialPlaywrightJsonValidation({
             environment: stage.playwrightEnvironment,
             executionDisposition,
+            generationDeadline,
             paths,
             request,
             runProcess: stageRunProcess,
@@ -808,7 +944,7 @@ export async function createInstalledOpenCodeRuntime({
           });
           const generationEvidence = {
             ...transcript.roleEvidence,
-            schemaVersion: "intranet-opencode-generation-evidence.v3",
+            schemaVersion: "intranet-opencode-generation-evidence.v4",
             healer: {
               ...transcript.roleEvidence.healer,
               officialValidation,
@@ -828,7 +964,7 @@ export async function createInstalledOpenCodeRuntime({
             roleContractDigest: assets.roleContractDigest,
           };
           const receiptPayload = {
-            schemaVersion: "intranet-opencode-transcript-receipt.v3",
+            schemaVersion: "intranet-opencode-transcript-receipt.v4",
             status: "passed",
             protocols: {
               events: supported.cliContractVersion,
@@ -912,6 +1048,12 @@ export async function createInstalledOpenCodeRuntime({
           const failureAttempts = currentFailureAttempt
             ? [...priorFailureAttempts, currentFailureAttempt].slice(-ROLE_TOOL_FAILURE_ATTEMPT_LIMIT)
             : priorFailureAttempts;
+          if (failureAttempts.length > 0) {
+            primaryError.details = {
+              ...primaryError.details,
+              attempts: failureAttempts,
+            };
+          }
           const observedErrorToolPartCounts = Object.fromEntries(
             GENERATION_ROLE_PHASES.map((role) => [
               role,
@@ -960,8 +1102,21 @@ export async function createInstalledOpenCodeRuntime({
     };
 
     const createValidator = (captureReceipt, runtimeRequest) => createOpenCodeGenerationAdapter({
-      supportedCombination,
+      supportedCombination: {
+        ...supportedCombination,
+        mcpLauncherDigest: assets.mcpLauncherDigest,
+        windowsJobRunnerContractVersion: assets.windowsJobRunner.contractVersion,
+        windowsJobRunnerExecutableDigest: assets.windowsJobRunner.executableDigest,
+        windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
+      },
       configuration: combination,
+      expectedMcpSetupBinding: {
+        launcherDigest: assets.mcpLauncherDigest,
+        project: PROJECT_NAME,
+        seedDigest: target.seed.sha256,
+        seedPath: target.seed.path,
+        windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
+      },
       processHarness: {
         async run(request) {
           const value = await generationHarness.run(runtimeRequest || request);
@@ -1017,11 +1172,12 @@ export async function createInstalledOpenCodeRuntime({
             );
           }
           const nextTarget = simpleMode
-            ? await bindSimpleTarget({
-                baseUrl: normalizedBaseUrl,
-                profile,
-                workspaceRoot: resolvedWorkspaceRoot,
-              })
+          ? await bindSimpleTarget({
+              baseUrl: normalizedBaseUrl,
+              profile,
+              workspaceRoot: resolvedWorkspaceRoot,
+              windowsJobRunner: assets.windowsJobRunner,
+            })
             : await bindReviewedTarget({
                 assets,
                 workspaceRoot: resolvedWorkspaceRoot,
@@ -1056,6 +1212,7 @@ export async function createInstalledOpenCodeRuntime({
       async doctor() {
         return withRuntimeOperation(async () => {
           try {
+            await assertWindowsJobRunnerReady();
             await assertProfileIdentity();
             await assertTargetIdentity(target);
             await assertToolingIdentity(tooling);
@@ -1133,6 +1290,12 @@ export async function createInstalledOpenCodeRuntime({
               request,
               output,
               supported,
+              expectedMcpSetupBinding: {
+                launcherDigest: assets.mcpLauncherDigest,
+                seedDigest: target.seed.sha256,
+                seedPath: target.seed.path,
+                windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
+              },
               expectedStaticBindings: {
                 combinationDigest,
                 configDigest: assets.configDigest,
@@ -1157,6 +1320,12 @@ export async function createInstalledOpenCodeRuntime({
             request: input.request,
             output,
             supported,
+            expectedMcpSetupBinding: {
+              launcherDigest: assets.mcpLauncherDigest,
+              seedDigest: target.seed.sha256,
+              seedPath: target.seed.path,
+              windowsJobRunnerManifestDigest: assets.windowsJobRunner.manifestDigest,
+            },
             expectedStaticBindings: {
               combinationDigest,
               configDigest: assets.configDigest,
@@ -1425,6 +1594,7 @@ function selectSupportedCombination(manifest) {
     "id", "mcpLauncherDigest", "nodeVersion", "openCodeCapabilityContractDigest", "openCodeCapabilityContractId",
     "playwrightSpecParserDigest", "playwrightVersion", "promptSetDigest",
     "promptPolicyVersion", "roleContractDigest", "roleContractVersion",
+    "windowsJobRunnerContractVersion", "windowsJobRunnerManifestDigest",
   ];
   const combination = manifest?.combinations?.[0];
   if (
@@ -1440,10 +1610,12 @@ function selectSupportedCombination(manifest) {
     || [
       "cliContractVersion", "exportContractVersion", "generationOutputProtocolVersion",
       "openCodeCapabilityContractId", "promptPolicyVersion", "roleContractVersion", "agentToolContractVersion",
+      "windowsJobRunnerContractVersion",
     ].some((key) => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{3,159}$/.test(String(combination[key] || "")))
     || [
       "agentToolContractDigest", "configDigest", "dataLoaderDigest", "mcpLauncherDigest",
       "openCodeCapabilityContractDigest", "playwrightSpecParserDigest", "promptSetDigest", "roleContractDigest",
+      "windowsJobRunnerManifestDigest",
     ].some((key) => (
       !SHA256_PATTERN.test(String(combination[key] || ""))
     ))
@@ -1710,7 +1882,7 @@ function createSimpleProfileConfiguration({ model }) {
   };
 }
 
-async function bindSimpleTarget({ baseUrl, profile, workspaceRoot }) {
+async function bindSimpleTarget({ baseUrl, profile, windowsJobRunner, workspaceRoot }) {
   if (baseUrl !== null) validateBaseUrl(baseUrl, "runtime-configurable");
   const manifestPath = path.join(
     workspaceRoot,
@@ -1755,6 +1927,7 @@ async function bindSimpleTarget({ baseUrl, profile, workspaceRoot }) {
     targetRef: clone(profile.generationProfile.targetRef),
     baseUrlDigest: baseUrl === null ? null : rawDigest(baseUrl),
     seedBundleDigest: seedBundle.digest,
+    windowsJobRunner: windowsJobRunnerCapabilityBinding(windowsJobRunner),
   });
   return Object.freeze({
     baseUrl,
@@ -1778,7 +1951,7 @@ function createSimpleDoctorCapabilityBinding({
   tooling,
 }) {
   return Object.freeze({
-    schemaVersion: "intranet-opencode-capability-binding.simple.v2",
+    schemaVersion: "intranet-opencode-capability-binding.simple.v3",
     generationProfileDigest: profile.generationProfile.digest,
     targetBindingDigest: profile.targetBinding.digest,
     targetGeneration,
@@ -1789,6 +1962,31 @@ function createSimpleDoctorCapabilityBinding({
     cliIdentityDigest: tooling.cli.identityDigest,
     nodeIdentityDigest: tooling.node.identityDigest,
     playwrightCliIdentityDigest: tooling.playwright.identityDigest,
+    windowsJobRunner: clone(target.capabilityBinding.windowsJobRunner),
+    seedBundle: Object.freeze({
+      id: target.seedBundle.id,
+      entry: target.seedBundle.entry,
+      manifestDigest: target.seedBundle.manifestDigest,
+      bundleDigest: target.seedBundle.digest,
+      files: Object.freeze(target.seedBundle.files.map(({ path: filePath, sha256 }) => ({
+        path: filePath,
+        sha256,
+      }))),
+    }),
+  });
+}
+
+function windowsJobRunnerCapabilityBinding(windowsJobRunner) {
+  if (
+    !isPlainObject(windowsJobRunner)
+    || !SAFE_IDENTIFIER_PATTERN.test(String(windowsJobRunner.contractVersion || ""))
+    || !SHA256_PATTERN.test(String(windowsJobRunner.manifestDigest || ""))
+    || !SHA256_PATTERN.test(String(windowsJobRunner.executableDigest || ""))
+  ) throw blocker("GENERATION_WINDOWS_JOB_RUNNER_INVALID");
+  return Object.freeze({
+    contractVersion: windowsJobRunner.contractVersion,
+    manifestDigest: windowsJobRunner.manifestDigest,
+    executableDigest: windowsJobRunner.executableDigest,
   });
 }
 
@@ -1924,6 +2122,7 @@ async function bindReviewedTarget({
       payloadDigest: sealVerification.attestationPayloadDigest,
     }),
     secretIsolation,
+    windowsJobRunner: windowsJobRunnerCapabilityBinding(assets.windowsJobRunner),
     seedBundle: Object.freeze({
       id: seedBundle.id,
       entry: seedBundle.entry,
@@ -3266,7 +3465,7 @@ function defaultProcessAlive(pid) {
   }
 }
 
-async function readShippedOpenCodeAssets(workspaceRoot) {
+async function readShippedOpenCodeAssets(workspaceRoot, supported) {
   let templateSource;
   try {
     templateSource = normalizeText((await readRegularFile(
@@ -3418,6 +3617,7 @@ async function readShippedOpenCodeAssets(workspaceRoot) {
   if (!mcpLauncherContent.startsWith("#!/usr/bin/env node\n")) {
     throw blocker("GENERATION_MCP_LAUNCHER_INVALID");
   }
+  const windowsJobRunner = await readWindowsJobRunnerAssets({ supported, workspaceRoot });
   return Object.freeze({
     configContent,
     prompts: Object.freeze(prompts),
@@ -3434,8 +3634,190 @@ async function readShippedOpenCodeAssets(workspaceRoot) {
     dataLoaderDigest: rawDigest(dataLoaderContent),
     mcpLauncherContent,
     mcpLauncherDigest: rawDigest(mcpLauncherContent),
+    windowsJobRunner,
     roleConclusions: Object.freeze(ROLE_CONTRACTS.map(({ role }) => ({ role, status: "configured" }))),
   });
+}
+
+async function readWindowsJobRunnerAssets({ supported, workspaceRoot }) {
+  try {
+    const manifestPath = path.join(workspaceRoot, WINDOWS_JOB_RUNNER_MANIFEST_PATH);
+    const assetDirectory = path.dirname(manifestPath);
+    const manifestBytes = await readRegularFile(manifestPath, {
+      blockerCode: "GENERATION_WINDOWS_JOB_RUNNER_INVALID",
+      maxBytes: 16 * 1024,
+      requirePathIdentity: true,
+    });
+    const manifestDigest = rawDigest(manifestBytes);
+    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    if (
+      !hasExactKeys(manifest, [
+        "compiler", "executable", "minimumWindows", "normalizer", "protocolVersion",
+        "schemaVersion", "source",
+      ])
+      || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v1"
+      || manifest.protocolVersion !== supported.windowsJobRunnerContractVersion
+      || manifestDigest !== supported.windowsJobRunnerManifestDigest
+      || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
+      || !Number.isSafeInteger(manifest.minimumWindows.build)
+      || manifest.minimumWindows.build < 10_240
+      || manifest.minimumWindows.build > 999_999
+      || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+      || !validWindowsJobRunnerSourceManifest(manifest.source)
+      || !validWindowsJobRunnerExecutableManifest(manifest.executable)
+      || !validWindowsJobRunnerCompilerManifest(manifest.compiler)
+      || !validWindowsJobRunnerNormalizerManifest(manifest.normalizer)
+    ) throw new Error("invalid Windows Job Runner manifest");
+    const sourcePath = path.join(assetDirectory, manifest.source.path);
+    const executablePath = path.join(assetDirectory, manifest.executable.path);
+    const [sourceBytes, executableBytes] = await Promise.all([
+      readRegularFile(sourcePath, {
+        blockerCode: "GENERATION_WINDOWS_JOB_RUNNER_INVALID",
+        maxBytes: 1024 * 1024,
+        requirePathIdentity: true,
+      }),
+      readRegularFile(executablePath, {
+        blockerCode: "GENERATION_WINDOWS_JOB_RUNNER_INVALID",
+        maxBytes: 1024 * 1024,
+        requirePathIdentity: true,
+      }),
+    ]);
+    if (
+      sourceBytes.length !== manifest.source.bytes
+      || rawDigest(sourceBytes) !== manifest.source.sha256
+      || executableBytes.length !== manifest.executable.bytes
+      || rawDigest(executableBytes) !== manifest.executable.sha256
+      || !isPe32PlusX64Executable(executableBytes)
+    ) throw new Error("invalid Windows Job Runner asset identity");
+    return Object.freeze({
+      contractVersion: manifest.protocolVersion,
+      minimumWindowsBuild: manifest.minimumWindows.build,
+      manifestDigest,
+      manifestBytes,
+      manifestPath,
+      sourceDigest: manifest.source.sha256,
+      sourcePath,
+      executableDigest: manifest.executable.sha256,
+      executableBytes,
+      executablePath,
+    });
+  } catch (error) {
+    if (error?.blockerCode === "GENERATION_WINDOWS_JOB_RUNNER_INVALID") throw error;
+    throw blocker("GENERATION_WINDOWS_JOB_RUNNER_INVALID");
+  }
+}
+
+function validWindowsJobRunnerSourceManifest(value) {
+  return hasExactKeys(value, ["bytes", "path", "sha256"])
+    && value.path === "intranet-windows-job-runner.cs"
+    && Number.isSafeInteger(value.bytes)
+    && value.bytes > 0
+    && value.bytes <= 1024 * 1024
+    && SHA256_PATTERN.test(String(value.sha256 || ""));
+}
+
+function validWindowsJobRunnerExecutableManifest(value) {
+  return hasExactKeys(value, ["architecture", "bytes", "path", "peMachine", "runtime", "sha256"])
+    && value.path === "intranet-windows-job-runner.exe"
+    && value.peMachine === "0x8664"
+    && value.architecture === "x64"
+    && value.runtime === "netfx4"
+    && Number.isSafeInteger(value.bytes)
+    && value.bytes > 0
+    && value.bytes <= 1024 * 1024
+    && SHA256_PATTERN.test(String(value.sha256 || ""));
+}
+
+function validWindowsJobRunnerCompilerManifest(value) {
+  return hasExactKeys(value, ["arguments", "fileVersion", "path", "sha256"])
+    && value.path === "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    && typeof value.fileVersion === "string"
+    && value.fileVersion.length > 0
+    && value.fileVersion.length <= 160
+    && SHA256_PATTERN.test(String(value.sha256 || ""))
+    && Array.isArray(value.arguments)
+    && value.arguments.length > 0
+    && value.arguments.length <= 32
+    && value.arguments.every((entry) => (
+      typeof entry === "string"
+      && entry.length > 0
+      && entry.length <= 256
+      && !/[\u0000\r\n]/u.test(entry)
+    ));
+}
+
+function validWindowsJobRunnerNormalizerManifest(value) {
+  return hasExactKeys(value, ["bytes", "path", "policy", "sha256"])
+    && value.path === "scripts/intranet-windows-job-runner-build.mjs"
+    && value.policy === "pe-coff-timestamp-zero-and-module-mvid-zero.v1"
+    && Number.isSafeInteger(value.bytes)
+    && value.bytes > 0
+    && value.bytes <= 1024 * 1024
+    && SHA256_PATTERN.test(String(value.sha256 || ""));
+}
+
+function isPe32PlusX64Executable(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 256 || bytes.readUInt16LE(0) !== 0x5a4d) return false;
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (peOffset < 64 || peOffset > bytes.length - 24) return false;
+  const optionalHeaderSize = bytes.readUInt16LE(peOffset + 20);
+  return bytes.readUInt32LE(peOffset) === 0x00004550
+    && bytes.readUInt16LE(peOffset + 4) === 0x8664
+    && bytes.readUInt16LE(peOffset + 6) > 0
+    && optionalHeaderSize >= 240
+    && peOffset + 24 + optionalHeaderSize <= bytes.length
+    && (bytes.readUInt16LE(peOffset + 22) & 0x0002) === 0x0002
+    && bytes.readUInt16LE(peOffset + 24) === 0x020b;
+}
+
+async function assertWindowsJobRunnerIdentity({ expected, supported, workspaceRoot }) {
+  try {
+    const observed = await readWindowsJobRunnerAssets({ supported, workspaceRoot });
+    if (
+      observed.contractVersion !== expected.contractVersion
+      || observed.minimumWindowsBuild !== expected.minimumWindowsBuild
+      || observed.manifestDigest !== expected.manifestDigest
+      || observed.sourceDigest !== expected.sourceDigest
+      || observed.executableDigest !== expected.executableDigest
+      || !pathEquals(observed.manifestPath, expected.manifestPath)
+      || !pathEquals(observed.sourcePath, expected.sourcePath)
+      || !pathEquals(observed.executablePath, expected.executablePath)
+    ) throw new Error("Windows Job Runner identity changed");
+  } catch {
+    throw runtimeError(
+      409,
+      "GENERATION_WINDOWS_JOB_RUNNER_IDENTITY_CHANGED",
+      "The pinned Windows process containment identity changed after runtime startup.",
+    );
+  }
+}
+
+function assertWindowsJobRunnerHostSupport({ getWindowsBuild, minimumWindowsBuild }) {
+  if (process.platform !== "win32") return;
+  let windowsBuild;
+  try {
+    windowsBuild = getWindowsBuild();
+  } catch {
+    windowsBuild = null;
+  }
+  if (
+    process.arch !== "x64"
+    || !Number.isSafeInteger(windowsBuild)
+    || windowsBuild < minimumWindowsBuild
+  ) {
+    throw runtimeError(
+      409,
+      "GENERATION_WINDOWS_JOB_RUNNER_UNSUPPORTED",
+      "This Windows host cannot provide the required process containment contract.",
+    );
+  }
+}
+
+function currentWindowsBuild() {
+  const match = /^\d+\.\d+\.(\d+)(?:\.\d+)?$/u.exec(os.release());
+  const build = match ? Number.parseInt(match[1], 10) : Number.NaN;
+  if (!Number.isSafeInteger(build)) throw new Error("invalid Windows build identity");
+  return build;
 }
 
 async function createStage({
@@ -3481,6 +3863,8 @@ async function createStage({
     );
     const promptRoot = path.join(directory, "config", "intranet-opencode", "prompts");
     const launcherPath = path.join(directory, MCP_LAUNCHER_PATH);
+    const windowsJobRunnerManifestPath = path.join(directory, WINDOWS_JOB_RUNNER_MANIFEST_PATH);
+    const windowsJobRunnerExecutablePath = path.join(directory, WINDOWS_JOB_RUNNER_EXECUTABLE_PATH);
     const runtimeRoot = path.join(directory, STAGE_RUNTIME_DIRECTORY);
     const runtimePaths = {
       appData: path.join(runtimeRoot, "appdata", "roaming"),
@@ -3509,6 +3893,8 @@ async function createStage({
     const configPath = path.join(directory, "opencode.json");
     await writeFile(configPath, assets.configContent, { encoding: "utf8", flag: "wx" });
     await writeFile(launcherPath, assets.mcpLauncherContent, { encoding: "utf8", flag: "wx" });
+    await writeFile(windowsJobRunnerManifestPath, assets.windowsJobRunner.manifestBytes, { flag: "wx" });
+    await writeFile(windowsJobRunnerExecutablePath, assets.windowsJobRunner.executableBytes, { flag: "wx" });
     for (const contract of ROLE_CONTRACTS) {
       await writeFile(
         path.join(promptRoot, contract.promptName),
@@ -3581,6 +3967,8 @@ async function createStage({
       STAGE_OWNER_FILE,
       "opencode.json",
       MCP_LAUNCHER_PATH,
+      WINDOWS_JOB_RUNNER_MANIFEST_PATH,
+      WINDOWS_JOB_RUNNER_EXECUTABLE_PATH,
       ...ROLE_CONTRACTS.map(({ promptName }) => (
         `config/intranet-opencode/prompts/${promptName}`
       )),
@@ -4229,6 +4617,7 @@ function verifyCapabilityProbeEvents({
     || taskPart.type !== "tool"
     || taskPart.tool !== "task"
     || taskPart.sessionID !== sessions.parent
+    || !MESSAGE_ID_PATTERN.test(String(taskPart.messageID || ""))
     || !isPlainObject(taskPart.state)
     || taskPart.state.status !== "completed"
     || !isPlainObject(input)
@@ -4288,6 +4677,9 @@ function verifyCapabilityProbeParentExport({
       || !Array.isArray(message.parts)
     ))
   ) throw capabilityUnsupported(["transcript.export-envelope"]);
+  if (assistantMessages.some((message) => Object.hasOwn(message.info, "error"))) {
+    throw blocker("GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED");
+  }
   if (assistantMessages.some((message) => (
     message.info.providerID !== providerID
     || message.info.modelID !== modelParts.join("/")
@@ -4378,6 +4770,9 @@ function verifyCapabilityProbeChildExport({
     || exported.messages.some((message) => !hasRequiredKeys(message, ["info", "parts"]))
     || assistantMessages.length === 0
   ) throw capabilityUnsupported(["transcript.export-envelope"]);
+  if (assistantMessages.some((message) => (
+    isPlainObject(message.info) && Object.hasOwn(message.info, "error")
+  ))) throw blocker("GENERATION_OPENCODE_AUTH_MODEL_PREFLIGHT_FAILED");
   const outputText = [];
   for (const message of assistantMessages) {
     if (
@@ -5248,6 +5643,71 @@ function decodeCapabilityExportJson(stdout) {
   }
 }
 
+function roleMcpBoundaryEnvironment({ environment, paths, planDigest, role, seedDigest }) {
+  const scoped = {
+    ...environment,
+    [MCP_ROLE_ENV]: role,
+  };
+  if (role === "generator") {
+    scoped[MCP_PLAN_PATH_ENV] = normalizeStageLogicalPath(paths.plan);
+    scoped[MCP_SEED_PATH_ENV] = normalizeStageLogicalPath(paths.seed);
+    scoped[MCP_PROJECT_ENV] = PROJECT_NAME;
+    scoped[MCP_PLAN_SHA256_ENV] = requiredSha256(planDigest);
+    scoped[MCP_SEED_SHA256_ENV] = requiredSha256(seedDigest);
+  }
+  return Object.freeze(scoped);
+}
+
+function requiredSha256(value) {
+  const normalized = String(value || "").toLowerCase();
+  if (!SHA256_PATTERN.test(normalized)) throw stageManifestError();
+  return normalized;
+}
+
+function createMcpSetupBinding({
+  launcherDigest,
+  planDigest,
+  seedDigest,
+  seedPath,
+  windowsJobRunnerManifestDigest,
+}) {
+  return Object.freeze({
+    schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+    source: "product-mcp-bridge",
+    launcherDigest: requiredSha256(launcherDigest),
+    planDigest: requiredSha256(planDigest),
+    project: PROJECT_NAME,
+    seedDigest: requiredSha256(seedDigest),
+    seedPath: normalizeStageLogicalPath(seedPath),
+    windowsJobRunnerManifestDigest: requiredSha256(windowsJobRunnerManifestDigest),
+  });
+}
+
+function validMcpSetupBinding(value) {
+  if (
+    !hasExactKeys(value, [
+      "launcherDigest", "planDigest", "project", "schemaVersion", "seedDigest", "seedPath", "source",
+      "windowsJobRunnerManifestDigest",
+    ])
+    || value.schemaVersion !== "intranet-opencode-mcp-setup-binding.v1"
+    || value.source !== "product-mcp-bridge"
+    || value.project !== PROJECT_NAME
+    || ![
+      value.launcherDigest,
+      value.planDigest,
+      value.seedDigest,
+      value.windowsJobRunnerManifestDigest,
+    ].every((entry) => (
+      SHA256_PATTERN.test(String(entry || ""))
+    ))
+  ) return false;
+  try {
+    return normalizeStageLogicalPath(value.seedPath) === value.seedPath;
+  } catch {
+    return false;
+  }
+}
+
 function governedRoleTasks({ request, paths, recoveryContext = null }) {
   const datasetId = String(request.frozenInput.dataset.ref.datasetId);
   const governedInput = canonicalJson({
@@ -5296,7 +5756,7 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
       description: "Generate one governed Playwright spec",
       prompt: [
         "Use the exact official Playwright Generator workflow and the saved plan.",
-        `Use the official search/read tools to read \"${paths.plan}\", then call generator_setup_page with project \"${PROJECT_NAME}\", seedFile \"${paths.seed}\", and plan equal to the complete exact plan file contents, never the plan path.`,
+        `Call generator_setup_page exactly once with plan \"product-bound\", project \"${PROJECT_NAME}\", and seedFile \"${paths.seed}\". The product-owned MCP boundary performs read \"${paths.plan}\" and replaces that short placeholder with the verified saved plan at the wire boundary; never copy the complete plan into the tool input.`,
         `Write only \"${paths.spec}\".`,
         `Import loadTestRecords from \"../../src/data/testData\", call loadTestRecords(\"${datasetId}\"), and iterate the returned frozen records for exactly one scenario.`,
         "Do not hardcode dataset records, credentials, target URLs, or environment values.",
@@ -5426,6 +5886,7 @@ function decodeGenerationCommandEvents({ stdout, profile, roleTask, sessions }) 
     || taskPart.type !== "tool"
     || taskPart.tool !== "task"
     || taskPart.sessionID !== sessions.parent
+    || !MESSAGE_ID_PATTERN.test(String(taskPart.messageID || ""))
     || !isPlainObject(taskPart.state)
     || taskPart.state.status !== "completed"
     || !isPlainObject(input)
@@ -5445,7 +5906,138 @@ function decodeGenerationCommandEvents({ stdout, profile, roleTask, sessions }) 
   ) throw taskEventError();
   if (!sessions.children.includes(childSessionId)) sessions.children.push(childSessionId);
   sessions.verifiedChildren.push(childSessionId);
-  return { role: roleTask.role, sessionId: childSessionId };
+  return {
+    role: roleTask.role,
+    sessionId: childSessionId,
+    taskMessageId: taskPart.messageID,
+  };
+}
+
+function createGovernedRoleBoundaryInspector({ profile, roleTask, sessions }) {
+  const decoder = new StringDecoder("utf8");
+  let buffered = "";
+  let completed = false;
+  let invalid = false;
+  let parentSessionId = sessions.parent;
+  let taskSeen = false;
+  let terminalSeen = false;
+  let terminalEvidence = null;
+  const [expectedProviderId, ...expectedModelParts] = profile.model.split("/");
+  const expectedModelId = expectedModelParts.join("/");
+
+  const inspectEvent = (event) => {
+    if (terminalSeen) {
+      invalid = true;
+      return null;
+    }
+    if (
+      !isPlainObject(event)
+      || !["step_start", "step_finish", "text", "tool_use", "reasoning", "error"].includes(event.type)
+      || !SESSION_ID_PATTERN.test(String(event.sessionID || ""))
+    ) {
+      invalid = true;
+      return null;
+    }
+    const eventSessionId = String(event.sessionID);
+    if (parentSessionId === null) parentSessionId = eventSessionId;
+    if (eventSessionId !== parentSessionId) {
+      invalid = true;
+      return null;
+    }
+    if (event.type === "error") {
+      invalid = true;
+      return null;
+    }
+    if (event.type === "tool_use") {
+      const part = event.part;
+      const input = part?.state?.input;
+      const metadata = part?.state?.metadata;
+      const childSessionId = metadata?.sessionId;
+      if (
+        taskSeen
+        || !isPlainObject(part)
+        || part.type !== "tool"
+        || part.tool !== "task"
+        || part.sessionID !== parentSessionId
+        || !MESSAGE_ID_PATTERN.test(String(part.messageID || ""))
+        || !isPlainObject(part.state)
+        || part.state.status !== "completed"
+        || !isPlainObject(input)
+        || !hasExactKeys(input, ["command", "description", "prompt", "subagent_type"])
+        || input.command !== roleTask.command
+        || input.description !== roleTask.description
+        || input.prompt !== roleTask.prompt
+        || input.subagent_type !== roleTask.role
+        || !isPlainObject(metadata)
+        || metadata.parentSessionId !== parentSessionId
+        || !isPlainObject(metadata.model)
+        || metadata.model.providerID !== expectedProviderId
+        || metadata.model.modelID !== expectedModelId
+        || !SESSION_ID_PATTERN.test(String(childSessionId || ""))
+        || childSessionId === parentSessionId
+        || sessions.verifiedChildren.includes(childSessionId)
+      ) {
+        invalid = true;
+        return null;
+      }
+      taskSeen = true;
+      return null;
+    }
+    if (event.type === "step_finish") {
+      const part = event.part;
+      if (
+        !taskSeen
+        || !isPlainObject(part)
+        || part.type !== "step-finish"
+        || part.reason !== "stop"
+        || part.sessionID !== parentSessionId
+        || !MESSAGE_ID_PATTERN.test(String(part.messageID || ""))
+      ) {
+        invalid = true;
+        return null;
+      }
+      terminalSeen = true;
+      terminalEvidence = {
+        terminalMessageId: part.messageID,
+        terminalPartDigest: digest(part),
+      };
+    }
+    return null;
+  };
+
+  return {
+    completed: () => completed,
+    evidence: () => completed ? { ...terminalEvidence } : null,
+    inspectChunk({ stream, chunk }) {
+      if (completed || invalid || stream !== "stdout") return null;
+      buffered += decoder.write(Buffer.from(chunk));
+      if (buffered.length > GENERATION_INSPECTOR_LINE_LIMIT) {
+        invalid = true;
+        buffered = "";
+        return null;
+      }
+      let lineEnd;
+      while (!invalid && (lineEnd = buffered.indexOf("\n")) !== -1) {
+        let line = buffered.slice(0, lineEnd);
+        buffered = buffered.slice(lineEnd + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (!line.trim()) continue;
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          invalid = true;
+          return null;
+        }
+        inspectEvent(event);
+      }
+      if (!invalid && terminalSeen && !buffered.trim()) {
+        completed = true;
+        return MANAGED_PROCESS_COMPLETE;
+      }
+      return null;
+    },
+  };
 }
 
 function taskEventError() {
@@ -5621,31 +6213,46 @@ async function verifyRoleTranscripts({
   environment,
   generationDeadline,
   output,
+  parentContinuityEvidence,
   parentSessionId,
   paths,
   profile,
   roleRefs,
+  role,
   roleTasks,
   runProcess,
   signal,
   stageDirectory,
 }) {
-  const parentResult = await exportOpenCodeSession({
-    command,
-    environment,
-    runProcess,
-    sessionId: parentSessionId,
-    signal,
-    stageDirectory,
-    timeoutMs: remainingGenerationTimeout(generationDeadline),
-  });
-  const parent = verifyExportedParentSession({
+  let parentResult;
+  try {
+    parentResult = await exportOpenCodeSession({
+      command,
+      environment,
+      runProcess,
+      sessionId: parentSessionId,
+      signal,
+      stageDirectory,
+      timeoutMs: remainingGenerationTimeout(
+        generationDeadline,
+        60_000,
+        { role, stage: "parent-continuity-export" },
+      ),
+    });
+  } catch (error) {
+    throw withGenerationTimeoutContext(error, {
+      role,
+      stage: "parent-continuity-export",
+    });
+  }
+  const parent = verifyExportedParentContinuity({
     parentSessionId,
+    priorEvidence: parentContinuityEvidence,
     profile,
     roleRefs,
     roleTasks,
     stdout: parentResult.stdout,
-  });
+  }).conclusion;
   return {
     conclusions,
     parent,
@@ -5661,6 +6268,7 @@ async function exportSettledRoleTranscript({
   parentSessionId,
   paths,
   profile,
+  role,
   roleRef,
   runProcess,
   signal,
@@ -5668,15 +6276,27 @@ async function exportSettledRoleTranscript({
 }) {
   let previousToolSnapshot = null;
   for (let attempt = 1; attempt <= ROLE_EXPORT_SETTLE_ATTEMPTS; attempt += 1) {
-    const result = await exportOpenCodeSession({
-      command,
-      environment,
-      runProcess,
-      sessionId: roleRef.sessionId,
-      signal,
-      stageDirectory,
-      timeoutMs: remainingGenerationTimeout(generationDeadline),
-    });
+    let result;
+    try {
+      result = await exportOpenCodeSession({
+        command,
+        environment,
+        runProcess,
+        sessionId: roleRef.sessionId,
+        signal,
+        stageDirectory,
+        timeoutMs: remainingGenerationTimeout(
+          generationDeadline,
+          60_000,
+          { role, stage: "role-transcript-export" },
+        ),
+      });
+    } catch (error) {
+      throw withGenerationTimeoutContext(error, {
+        role,
+        stage: "role-transcript-export",
+      });
+    }
     try {
       verifyExportedRoleSession({
         auditOnly: true,
@@ -5686,6 +6306,7 @@ async function exportSettledRoleTranscript({
         previousToolSnapshot,
         profile,
         roleRef,
+        stageDirectory,
         stdout: result.stdout,
       });
       return result.stdout;
@@ -5704,7 +6325,11 @@ async function exportSettledRoleTranscript({
       }
       try {
         await delay(
-          remainingGenerationTimeout(generationDeadline, ROLE_EXPORT_SETTLE_DELAY_MS),
+          remainingGenerationTimeout(
+            generationDeadline,
+            ROLE_EXPORT_SETTLE_DELAY_MS,
+            { role, stage: "role-transcript-settle" },
+          ),
           undefined,
           { signal },
         );
@@ -5722,6 +6347,7 @@ async function exportSettledRoleTranscript({
 async function verifyOfficialPlaywrightJsonValidation({
   environment,
   executionDisposition,
+  generationDeadline,
   paths,
   request,
   runProcess,
@@ -5772,7 +6398,11 @@ async function verifyOfficialPlaywrightJsonValidation({
         ...environment,
         PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
       },
-      timeoutMs: 300_000,
+      timeoutMs: remainingGenerationTimeout(
+        generationDeadline,
+        300_000,
+        { role: "healer", stage: "final-playwright-validation" },
+      ),
       signal,
       maxStdoutBytes: 8 * 1024 * 1024,
       maxStderrBytes: 1024 * 1024,
@@ -5797,11 +6427,16 @@ async function verifyOfficialPlaywrightJsonValidation({
   }
   if (processFailure?.code === "PROCESS_ABORTED") throw processFailure;
   if (processFailure?.code === "PROCESS_TIMEOUT") {
-    throw runtimeError(
+    const error = runtimeError(
       504,
       "GENERATION_PLAYWRIGHT_VALIDATION_TIMEOUT",
       "The final Playwright validation timed out.",
     );
+    error.details = {
+      role: "healer",
+      stage: "final-playwright-validation",
+    };
+    throw error;
   }
   let reportBytes;
   try {
@@ -6173,17 +6808,67 @@ async function exportOpenCodeSession({
   return result;
 }
 
-function remainingGenerationTimeout(generationDeadline, maximum = 60_000) {
+function remainingGenerationTimeout(generationDeadline, maximum = 60_000, context = null) {
   const remaining = generationDeadline - Date.now();
   if (!Number.isFinite(generationDeadline) || remaining <= 0) {
     const error = new Error("The managed generation process timed out.");
     error.code = "PROCESS_TIMEOUT";
+    if (validGenerationTimeoutContext(context)) error.details = { ...context };
     throw error;
   }
   return Math.max(1, Math.min(maximum, remaining));
 }
 
-function verifyExportedParentSession({
+function withGenerationTimeoutContext(error, context) {
+  if (
+    error?.code === "PROCESS_TIMEOUT"
+    && validGenerationTimeoutContext(context)
+  ) {
+    error.details = { ...context };
+  }
+  return error;
+}
+
+function validGenerationTimeoutContext(value) {
+  return isPlainObject(value)
+    && GENERATION_ROLE_PHASES.includes(value.role)
+    && [
+      "final-playwright-validation",
+      "next-role-budget",
+      "parent-continuity-export",
+      "role-run",
+      "role-transcript-export",
+      "role-transcript-settle",
+    ].includes(value.stage);
+}
+
+function verifyExportedParentContinuity({ priorEvidence, ...options }) {
+  const inspected = inspectExportedParentSession(options);
+  if (
+    !isPlainObject(priorEvidence)
+    || !Array.isArray(priorEvidence.taskCarrierDigests)
+    || !Array.isArray(priorEvidence.terminalPartBindings)
+    || priorEvidence.taskCarrierDigests.length > inspected.taskCarrierDigests.length
+    || priorEvidence.terminalPartBindings.length > inspected.terminalPartBindings.length
+    || canonicalJson(inspected.taskCarrierDigests.slice(
+      0,
+      priorEvidence.taskCarrierDigests.length,
+    )) !== canonicalJson(priorEvidence.taskCarrierDigests)
+    || canonicalJson(inspected.terminalPartBindings.slice(
+      0,
+      priorEvidence.terminalPartBindings.length,
+    )) !== canonicalJson(priorEvidence.terminalPartBindings)
+  ) throw parentExportRoleError();
+  return {
+    conclusion: inspected.conclusion,
+    evidence: {
+      taskCarrierDigests: inspected.taskCarrierDigests,
+      terminalPartBindings: inspected.terminalPartBindings,
+    },
+  };
+}
+
+function inspectExportedParentSession({
   parentSessionId,
   profile,
   roleRefs,
@@ -6220,7 +6905,16 @@ function verifyExportedParentSession({
       || !Array.isArray(message.parts)
     ))
   ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", "OpenCode exported the parent session with the wrong agent identity.");
+  if (assistantMessages.some((message) => Object.hasOwn(message.info, "error"))) {
+    throw runtimeError(
+      502,
+      "GENERATION_OPENCODE_SESSION_ERROR",
+      "OpenCode reported a generation session error.",
+    );
+  }
   const taskCarriers = [];
+  const taskCarrierDigests = [];
+  const taskCarrierIndexes = [];
   for (const message of assistantMessages) {
     const toolParts = message.parts.filter((part) => part?.type === "tool");
     if (message.info.agent === ORCHESTRATOR) {
@@ -6233,6 +6927,11 @@ function verifyExportedParentSession({
       !expectedTask
       || !expectedRef
       || message.info.agent !== expectedTask.role
+      || message.info.id !== expectedRef.taskMessageId
+      || message.info.finish !== "tool-calls"
+      || !isPlainObject(message.info.time)
+      || !Number.isFinite(message.info.time.completed)
+      || message.parts.length !== 1
       || toolParts.length !== 1
     ) throw parentExportRoleError();
     verifyExportedParentTaskPart({
@@ -6241,7 +6940,10 @@ function verifyExportedParentSession({
       profile,
       roleRef: expectedRef,
       roleTask: expectedTask,
+      taskMessageId: expectedRef.taskMessageId,
     });
+    taskCarrierDigests.push(digest(message));
+    taskCarrierIndexes.push(exported.messages.indexOf(message));
     taskCarriers.push({
       command: expectedTask.command,
       inputDigest: digest(toolParts[0].state.input),
@@ -6250,14 +6952,83 @@ function verifyExportedParentSession({
     });
   }
   if (taskCarriers.length !== roleTasks.length) throw parentExportRoleError();
+  const terminalPartBindings = roleRefs.flatMap((roleRef, roleIndex) => {
+    const hasTerminalMessageId = Object.hasOwn(roleRef, "terminalMessageId");
+    const hasTerminalPartDigest = Object.hasOwn(roleRef, "terminalPartDigest");
+    if (!hasTerminalMessageId && !hasTerminalPartDigest) return [];
+    if (
+      !hasTerminalMessageId
+      || !hasTerminalPartDigest
+      || !MESSAGE_ID_PATTERN.test(String(roleRef.terminalMessageId || ""))
+      || !SHA256_PATTERN.test(String(roleRef.terminalPartDigest || ""))
+    ) throw parentExportRoleError();
+    const matches = exported.messages.flatMap((message, messageIndex) => (
+      message?.info?.id === roleRef.terminalMessageId ? [{ message, messageIndex }] : []
+    ));
+    if (matches.length !== 1) throw parentExportRoleError();
+    const [{ message, messageIndex }] = matches;
+    const nextTaskCarrierIndex = taskCarrierIndexes[roleIndex + 1] ?? Number.POSITIVE_INFINITY;
+    const windowAssistantMessages = exported.messages.flatMap((candidate, candidateIndex) => (
+      candidate?.info?.role === "assistant"
+      && candidateIndex > taskCarrierIndexes[roleIndex]
+      && candidateIndex < nextTaskCarrierIndex
+        ? [{ message: candidate, messageIndex: candidateIndex }]
+        : []
+    ));
+    const windowStopParts = windowAssistantMessages.flatMap(({ message: candidate }) => (
+      candidate.parts.filter((part) => part?.type === "step-finish" && part.reason === "stop")
+    ));
+    if (
+      !isPlainObject(message.info)
+      || message.info.role !== "assistant"
+      || message.info.agent !== ORCHESTRATOR
+      || message.info.sessionID !== parentSessionId
+      || message.info.providerID !== providerID
+      || message.info.modelID !== modelParts.join("/")
+      || !Array.isArray(message.parts)
+      || messageIndex <= taskCarrierIndexes[roleIndex]
+      || messageIndex >= nextTaskCarrierIndex
+      || windowAssistantMessages.at(-1)?.messageIndex !== messageIndex
+      || windowStopParts.length !== 1
+      || message.parts.some((part) => (
+        !isPlainObject(part)
+        || part.sessionID !== parentSessionId
+        || part.messageID !== roleRef.terminalMessageId
+        || !["step-start", "text", "reasoning", "step-finish"].includes(part.type)
+      ))
+    ) throw parentExportRoleError();
+    const terminalParts = message.parts.filter((part) => part.type === "step-finish");
+    if (
+      terminalParts.length !== 1
+      || terminalParts[0].reason !== "stop"
+      || message.parts.at(-1) !== terminalParts[0]
+      || windowStopParts[0] !== terminalParts[0]
+      || digest(terminalParts[0]) !== roleRef.terminalPartDigest
+    ) throw parentExportRoleError();
+    return [{
+      agent: ORCHESTRATOR,
+      messagePartsDigest: digest(message.parts),
+      modelId: modelParts.join("/"),
+      parentSessionId,
+      providerId: providerID,
+      role: roleRef.role,
+      sessionId: roleRef.sessionId,
+      messageId: roleRef.terminalMessageId,
+      partDigest: roleRef.terminalPartDigest,
+    }];
+  });
   return {
-    role: ORCHESTRATOR,
-    sessionDigest: digest({
+    conclusion: {
       role: ORCHESTRATOR,
-      providerID,
-      modelID: modelParts.join("/"),
-      taskCarriers,
-    }),
+      sessionDigest: digest({
+        role: ORCHESTRATOR,
+        providerID,
+        modelID: modelParts.join("/"),
+        taskCarriers,
+      }),
+    },
+    taskCarrierDigests,
+    terminalPartBindings,
   };
 }
 
@@ -6267,6 +7038,7 @@ function verifyExportedParentTaskPart({
   profile,
   roleRef,
   roleTask,
+  taskMessageId,
 }) {
   const [providerID, ...modelParts] = profile.model.split("/");
   const input = part?.state?.input;
@@ -6274,6 +7046,7 @@ function verifyExportedParentTaskPart({
   if (
     !isPlainObject(part)
     || part.sessionID !== parentSessionId
+    || part.messageID !== taskMessageId
     || part.tool !== "task"
     || !isPlainObject(part.state)
     || part.state.status !== "completed"
@@ -6305,6 +7078,8 @@ function verifyExportedRoleSession({
   previousToolSnapshot,
   profile,
   roleRef,
+  setupBinding,
+  stageDirectory,
   stdout,
 }) {
   let exported;
@@ -6336,6 +7111,13 @@ function verifyExportedRoleSession({
       || !Array.isArray(message.parts)
     ))
   ) throw runtimeError(502, "GENERATION_OPENCODE_EXPORT_ROLE_MISMATCH", "OpenCode exported a role session with the wrong agent identity.");
+  if (assistantMessages.some((message) => Object.hasOwn(message.info, "error"))) {
+    throw runtimeError(
+      502,
+      "GENERATION_OPENCODE_SESSION_ERROR",
+      "OpenCode reported a generation session error.",
+    );
+  }
   const seenToolPartIds = new Set();
   const validatedToolEvents = assistantMessages
     .flatMap((message) => message.parts.map((part) => ({
@@ -6497,7 +7279,14 @@ function verifyExportedRoleSession({
   }
   if (auditOnly) return null;
   const toolEvents = validatedToolEvents.map(({ input, tool }) => ({ input, tool }));
-  const lifecycleEvidence = verifyToolLifecycle({ role: roleRef.role, toolEvents, output, paths });
+  const lifecycleEvidence = verifyToolLifecycle({
+    role: roleRef.role,
+    setupBinding,
+    stageDirectory,
+    toolEvents,
+    output,
+    paths,
+  });
   return {
     lifecycleEvidence,
     observedErrorToolPartCount: failedEvents.length,
@@ -6726,7 +7515,7 @@ function exportedRoleToolInvalid({
   return error;
 }
 
-function verifyToolLifecycle({ role, toolEvents, output, paths }) {
+function verifyToolLifecycle({ role, setupBinding, stageDirectory, toolEvents, output, paths }) {
   const tools = toolEvents.map(({ tool }) => tool);
   const index = (tool) => tools.indexOf(tool);
   if (role === "playwright-test-planner") {
@@ -6742,7 +7531,7 @@ function verifyToolLifecycle({ role, toolEvents, output, paths }) {
       || setupEvents[0].input.project !== PROJECT_NAME
       || setupEvents[0].input.seedFile !== paths.seed
       || !hasExactKeys(setupEvents[0].input, ["project", "seedFile"])
-    ) throw toolSequenceError();
+    ) throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
     return validateOfficialPlannerSave({ input: saveEvents[0].input, output, paths });
   }
   if (role === "playwright-test-generator") {
@@ -6752,44 +7541,108 @@ function verifyToolLifecycle({ role, toolEvents, output, paths }) {
     const setupEvents = toolEvents.filter(({ tool }) => tool === setup);
     const readEvents = toolEvents.filter(({ tool }) => tool === readLog);
     const writeEvents = toolEvents.filter(({ tool }) => tool === write);
+    const planReadCandidates = toolEvents.filter(({ tool, input }) => (
+      tool === "read" && isGeneratorPlanReadCandidate({ input, paths })
+    ));
     const planReads = toolEvents.filter(({ tool, input }) => (
-      tool === "read"
-      && hasExactKeys(input, ["filePath"])
-      && input.filePath === paths.plan
+      tool === "read" && isQualifyingGeneratorPlanRead({ input, paths, stageDirectory })
     ));
     const planReadIndex = toolEvents.findIndex(({ tool, input }) => (
-      tool === "read"
-      && hasExactKeys(input, ["filePath"])
-      && input.filePath === paths.plan
+      tool === "read" && isQualifyingGeneratorPlanRead({ input, paths, stageDirectory })
     ));
     if (
-      setupEvents.length !== 1
-      || readEvents.length !== 1
-      || writeEvents.length !== 1
-      || planReads.length < 1
-      || tools.slice(0, index(setup)).some((tool) => !["glob", "grep", "ls", "read"].includes(tool))
-      || planReadIndex < 0
-      || planReadIndex >= index(setup)
-      || index(readLog) + 1 !== index(write)
-      || tools.at(-1) !== write
-      || !hasExactKeys(setupEvents[0].input, ["plan", "project", "seedFile"])
-      || setupEvents[0].input.project !== PROJECT_NAME
-      || setupEvents[0].input.seedFile !== paths.seed
-      || setupEvents[0].input.plan !== output.plan.content
-      || !hasExactKeys(readEvents[0].input, [])
-      || !hasExactKeys(writeEvents[0].input, ["code", "fileName"])
+      !validMcpSetupBinding(setupBinding)
+      || setupBinding.planDigest !== rawDigest(output.plan.content)
+      || setupBinding.project !== PROJECT_NAME
+      || setupBinding.seedPath !== paths.seed
+    ) throw toolSequenceError({ role: "generator", predicate: "ROLE_EVIDENCE_INVALID" });
+    if (setupEvents.length !== 1) {
+      throw toolSequenceError({
+        counts: { setup: setupEvents.length },
+        predicate: "SETUP_COUNT_INVALID",
+        role: "generator",
+      });
+    }
+    if (readEvents.length !== 1) {
+      throw toolSequenceError({
+        counts: { readLog: readEvents.length },
+        predicate: "READ_LOG_COUNT_INVALID",
+        role: "generator",
+      });
+    }
+    if (writeEvents.length !== 1) {
+      throw toolSequenceError({
+        counts: { write: writeEvents.length },
+        predicate: "WRITE_COUNT_INVALID",
+        role: "generator",
+      });
+    }
+    const setupIndex = index(setup);
+    const readLogIndex = index(readLog);
+    const writeIndex = index(write);
+    if (!hasExactKeys(readEvents[0].input, [])) {
+      throw toolSequenceError({
+        eventIndex: readLogIndex,
+        predicate: "READ_LOG_INPUT_INVALID",
+        role: "generator",
+      });
+    }
+    if (
+      !hasExactKeys(writeEvents[0].input, ["code", "fileName"])
       || writeEvents[0].input.fileName !== paths.spec
       || typeof writeEvents[0].input.code !== "string"
       || Buffer.byteLength(writeEvents[0].input.code, "utf8") === 0
       || Buffer.byteLength(writeEvents[0].input.code, "utf8") > 1024 * 1024
-    ) throw toolSequenceError();
+    ) {
+      throw toolSequenceError({
+        eventIndex: writeIndex,
+        predicate: "WRITE_INPUT_INVALID",
+        role: "generator",
+      });
+    }
+    if (planReadCandidates.length > 0 && planReads.length === 0) {
+      throw toolSequenceError({
+        counts: { planAnchor: 0 },
+        predicate: "PLAN_ANCHOR_MISSING",
+        role: "generator",
+      });
+    }
+    if (tools.slice(0, setupIndex).some((tool) => !["glob", "grep", "ls", "read"].includes(tool))) {
+      throw toolSequenceError({
+        eventIndex: setupIndex,
+        predicate: "SETUP_ORDER_INVALID",
+        role: "generator",
+      });
+    }
+    if (planReadIndex >= setupIndex) {
+      throw toolSequenceError({
+        eventIndex: setupIndex,
+        predicate: "SETUP_ORDER_INVALID",
+        role: "generator",
+      });
+    }
+    if (readLogIndex + 1 !== writeIndex) {
+      throw toolSequenceError({
+        eventIndex: readLogIndex,
+        predicate: "READ_LOG_ORDER_INVALID",
+        role: "generator",
+      });
+    }
+    if (tools.at(-1) !== write) {
+      throw toolSequenceError({
+        eventIndex: writeIndex,
+        predicate: "WRITE_NOT_LAST",
+        role: "generator",
+      });
+    }
     return {
       checkpoint: {
         path: paths.spec,
         content: writeEvents[0].input.code,
         sha256: rawDigest(writeEvents[0].input.code),
       },
-      planDigest: rawDigest(setupEvents[0].input.plan),
+      planDigest: rawDigest(output.plan.content),
+      setupBinding: clone(setupBinding),
     };
   }
   const runTool = "playwright-test_test_run";
@@ -6841,12 +7694,57 @@ function verifyToolLifecycle({ role, toolEvents, output, paths }) {
       ));
       return previousLifecycle !== debugTool || nextLifecycle !== runTool;
     })
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({ role: "healer", predicate: "HEALER_LIFECYCLE_INVALID" });
   return {
     debugCount: toolEvents.filter(({ tool }) => tool === debugTool).length,
     edits: fileEdits.map(({ tool, input }) => ({ tool, input: clone(input) })),
     finalRunInputDigest: digest(toolEvents.filter(({ tool }) => tool === runTool).at(-1).input),
   };
+}
+
+function isGeneratorPlanReadCandidate({ input, paths }) {
+  if (!isPlainObject(input) || !Object.hasOwn(input, "filePath")) return true;
+  if (typeof input.filePath !== "string") return true;
+  const normalized = input.filePath.replaceAll("\\", "/");
+  return normalized.endsWith(`/${path.posix.basename(paths.plan)}`)
+    || normalized === paths.plan
+    || normalized.endsWith(".plan.md");
+}
+
+function isQualifyingGeneratorPlanRead({ input, paths, stageDirectory }) {
+  if (
+    !isPlainObject(input)
+    || !Object.hasOwn(input, "filePath")
+    || Object.keys(input).some((key) => !["filePath", "limit", "offset"].includes(key))
+    || (Object.hasOwn(input, "offset") && (
+      !Number.isSafeInteger(input.offset) || input.offset < 0
+    ))
+    || (Object.hasOwn(input, "limit") && (
+      !Number.isSafeInteger(input.limit) || input.limit < 0
+    ))
+  ) return false;
+  if (
+    (Object.hasOwn(input, "offset") && ![0, 1].includes(input.offset))
+    || (Object.hasOwn(input, "limit") && input.limit < 1)
+  ) return false;
+  if (input.filePath === paths.plan) return true;
+  if (
+    typeof input.filePath !== "string"
+    || typeof stageDirectory !== "string"
+    || !path.isAbsolute(stageDirectory)
+    || !path.isAbsolute(input.filePath)
+    || !isCanonicalAbsolutePathSyntax(input.filePath)
+    || !isSafeAbsolutePath(input.filePath)
+  ) return false;
+  const expected = path.resolve(stageDirectory, ...paths.plan.split("/"));
+  return isStrictlyInside(stageDirectory, input.filePath)
+    && pathEquals(input.filePath, expected);
+}
+
+function isCanonicalAbsolutePathSyntax(filePath) {
+  const nativeCanonical = path.normalize(filePath);
+  return filePath === nativeCanonical
+    || (process.platform === "win32" && filePath === nativeCanonical.replaceAll("\\", "/"));
 }
 
 function validateOfficialPlannerSave({ input, output, paths }) {
@@ -6857,7 +7755,7 @@ function validateOfficialPlannerSave({ input, output, paths }) {
     || !validPlannerText(input.overview)
     || !Array.isArray(input.suites)
     || input.suites.length !== 1
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
   const suite = input.suites[0];
   if (
     !hasExactKeys(suite, ["name", "seedFile", "tests"])
@@ -6865,7 +7763,7 @@ function validateOfficialPlannerSave({ input, output, paths }) {
     || suite.seedFile !== paths.seed
     || !Array.isArray(suite.tests)
     || suite.tests.length !== 1
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
   const plannedTest = suite.tests[0];
   if (
     !hasExactKeys(plannedTest, ["file", "name", "steps"])
@@ -6873,7 +7771,7 @@ function validateOfficialPlannerSave({ input, output, paths }) {
     || plannedTest.file !== paths.spec
     || !Array.isArray(plannedTest.steps)
     || plannedTest.steps.length === 0
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
   for (const step of plannedTest.steps) {
     const expectedKeys = step?.perform === undefined ? ["expect"] : ["expect", "perform"];
     if (
@@ -6882,10 +7780,12 @@ function validateOfficialPlannerSave({ input, output, paths }) {
       || !Array.isArray(step.expect)
       || step.expect.length === 0
       || step.expect.some((expectation) => !validPlannerText(expectation))
-    ) throw toolSequenceError();
+    ) throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
   }
   const rendered = renderOfficialPlaywright161Plan(input);
-  if (rendered !== output.plan.content) throw toolSequenceError();
+  if (rendered !== output.plan.content) {
+    throw toolSequenceError({ role: "planner", predicate: "PLANNER_LIFECYCLE_INVALID" });
+  }
   return {
     planDigest: rawDigest(rendered),
     saveInputDigest: digest(input),
@@ -6937,13 +7837,20 @@ function inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }) {
   const planner = conclusions.find(({ role }) => role === "playwright-test-planner")?.lifecycleEvidence;
   const generator = conclusions.find(({ role }) => role === "playwright-test-generator")?.lifecycleEvidence;
   const healer = conclusions.find(({ role }) => role === "playwright-test-healer")?.lifecycleEvidence;
-  if (!planner || !generator?.checkpoint || !healer) throw toolSequenceError();
+  if (!planner) throw toolSequenceError({ role: "planner", predicate: "ROLE_EVIDENCE_INVALID" });
+  if (!generator?.checkpoint || !validMcpSetupBinding(generator.setupBinding)) {
+    throw toolSequenceError({ role: "generator", predicate: "ROLE_EVIDENCE_INVALID" });
+  }
+  if (!healer) throw toolSequenceError({ role: "healer", predicate: "ROLE_EVIDENCE_INVALID" });
   if (
     planner.planDigest !== rawDigest(output.plan.content)
-    || generator.planDigest !== rawDigest(output.plan.content)
+  ) throw toolSequenceError({ role: "planner", predicate: "ROLE_EVIDENCE_INVALID" });
+  if (
+    generator.planDigest !== rawDigest(output.plan.content)
+    || generator.setupBinding.planDigest !== rawDigest(output.plan.content)
     || generator.checkpoint.path !== paths.spec
     || generator.checkpoint.sha256 !== rawDigest(generator.checkpoint.content)
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({ role: "generator", predicate: "ROLE_EVIDENCE_INVALID" });
   let replayed = generator.checkpoint.content;
   for (const edit of healer.edits) {
     if (edit.tool === "write") {
@@ -6951,18 +7858,27 @@ function inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }) {
       continue;
     }
     const pieces = replayed.split(edit.input.oldString);
-    if (pieces.length !== 2) throw toolSequenceError();
+    if (pieces.length !== 2) {
+      throw toolSequenceError({ role: "healer", predicate: "ROLE_EVIDENCE_INVALID" });
+    }
     replayed = `${pieces[0]}${edit.input.newString}${pieces[1]}`;
   }
-  if (replayed !== output.spec.content) throw toolSequenceError();
+  if (replayed !== output.spec.content) {
+    throw toolSequenceError({ role: "healer", predicate: "ROLE_EVIDENCE_INVALID" });
+  }
   const changedSpec = generator.checkpoint.content !== output.spec.content;
-  if (changedSpec !== (healer.edits.length > 0)) throw toolSequenceError();
+  if (changedSpec !== (healer.edits.length > 0)) {
+    throw toolSequenceError({ role: "healer", predicate: "ROLE_EVIDENCE_INVALID" });
+  }
   const finalHasFixme = containsPlaywrightFixme(output.spec.content);
   const checkpointHasFixme = containsPlaywrightFixme(generator.checkpoint.content);
   if (
     checkpointHasFixme
     || (finalHasFixme && (!changedSpec || healer.debugCount === 0 || healer.edits.length === 0))
-  ) throw toolSequenceError();
+  ) throw toolSequenceError({
+    role: checkpointHasFixme ? "generator" : "healer",
+    predicate: "ROLE_EVIDENCE_INVALID",
+  });
   return {
     schemaVersion: "intranet-opencode-generation-evidence.v1",
     planner: clone(planner),
@@ -6977,8 +7893,26 @@ function inspectOfficialRoleGenerationEvidence({ conclusions, output, paths }) {
   };
 }
 
-function toolSequenceError() {
-  return runtimeError(502, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID", "OpenCode role export did not prove the required Playwright MCP lifecycle.");
+function toolSequenceError({ counts, eventIndex, predicate, role } = {}) {
+  const error = runtimeError(502, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID", "OpenCode role export did not prove the required Playwright MCP lifecycle.");
+  const safeRole = ["planner", "generator", "healer"].includes(role) ? role : "healer";
+  const safePredicate = TOOL_SEQUENCE_PREDICATES.has(predicate)
+    ? predicate
+    : `${safeRole.toUpperCase()}_LIFECYCLE_INVALID`;
+  error.details = {
+    ...(isPlainObject(counts) ? {
+      counts: Object.fromEntries(
+        ["planAnchor", "readLog", "setup", "write"].flatMap((key) => (
+          Number.isSafeInteger(counts[key]) && counts[key] >= 0 ? [[key, counts[key]]] : []
+        )),
+      ),
+    } : {}),
+    ...(Number.isSafeInteger(eventIndex) && eventIndex >= 0 ? { eventIndex } : {}),
+    predicate: safePredicate,
+    role: safeRole,
+    statusCategory: "completed",
+  };
+  return error;
 }
 
 async function cleanupRun({
@@ -7141,6 +8075,7 @@ function validateTranscriptReceipt({
   request,
   output,
   supported,
+  expectedMcpSetupBinding,
   expectedStaticBindings,
 }) {
   const expectedRoles = [
@@ -7157,6 +8092,7 @@ function validateTranscriptReceipt({
     outputDigest: digest(outputWithoutReceipt),
     ...expectedStaticBindings,
   };
+  const currentMcpBindingRequired = expectedMcpSetupBinding !== undefined;
   if (
     !hasExactKeys(receipt, [
       "bindings", "digest", "generationEvidence", "protocols", "roles", "schemaVersion", "status", "transcriptDigest",
@@ -7164,7 +8100,10 @@ function validateTranscriptReceipt({
     || ![
       "intranet-opencode-transcript-receipt.v2",
       "intranet-opencode-transcript-receipt.v3",
+      "intranet-opencode-transcript-receipt.v4",
     ].includes(receipt.schemaVersion)
+    || (currentMcpBindingRequired
+      && receipt.schemaVersion !== "intranet-opencode-transcript-receipt.v4")
     || receipt.status !== "passed"
     || !hasExactKeys(receipt.protocols, ["events", "export", "output", "roles"])
     || receipt.protocols.events !== supported.cliContractVersion
@@ -7178,8 +8117,11 @@ function validateTranscriptReceipt({
     || !Object.values(receipt.bindings).every((value) => SHA256_PATTERN.test(String(value || "")))
     || canonicalJson(receipt.bindings) !== canonicalJson(expectedBindings)
     || !validTranscriptReceiptRoles(receipt, expectedRoles)
-    || !validReceiptGenerationEvidence(receipt.generationEvidence, outputWithoutReceipt, request)
-    || !validV3ProvisionalReceiptBinding(receipt)
+    || !validReceiptGenerationEvidence(receipt.generationEvidence, outputWithoutReceipt, request, {
+      expectedMcpSetupBinding,
+      receiptSchemaVersion: receipt.schemaVersion,
+    })
+    || !validProvisionalReceiptBinding(receipt)
     || !SHA256_PATTERN.test(String(receipt.transcriptDigest || ""))
     || !SHA256_PATTERN.test(String(receipt.digest || ""))
   ) throw runtimeError(409, "GENERATION_TRANSCRIPT_RECEIPT_INVALID", "The OpenCode transcript receipt is invalid.");
@@ -7193,7 +8135,10 @@ function validateTranscriptReceipt({
 function validTranscriptReceiptRoles(receipt, expectedRoles) {
   if (!Array.isArray(receipt?.roles) || receipt.roles.length !== expectedRoles.length) return false;
   const legacy = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v2";
-  const current = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v3";
+  const current = [
+    "intranet-opencode-transcript-receipt.v3",
+    "intranet-opencode-transcript-receipt.v4",
+  ].includes(receipt.schemaVersion);
   if (!legacy && !current) return false;
   return receipt.roles.every((conclusion, index) => {
     if (
@@ -7215,8 +8160,11 @@ function validTranscriptReceiptRoles(receipt, expectedRoles) {
   });
 }
 
-function validV3ProvisionalReceiptBinding(receipt) {
-  if (receipt?.schemaVersion !== "intranet-opencode-transcript-receipt.v3") return true;
+function validProvisionalReceiptBinding(receipt) {
+  if (![
+    "intranet-opencode-transcript-receipt.v3",
+    "intranet-opencode-transcript-receipt.v4",
+  ].includes(receipt?.schemaVersion)) return true;
   const generatorConclusion = receipt.roles?.[1];
   if (generatorConclusion?.provisionalErrorToolPartCount === 0) return true;
   const checkpoint = receipt.generationEvidence?.generator?.checkpoint;
@@ -7231,15 +8179,38 @@ function validV3ProvisionalReceiptBinding(receipt) {
     && officialValidation?.disposition === "executable";
 }
 
-function validReceiptGenerationEvidence(evidence, output, request) {
+function validReceiptGenerationEvidence(evidence, output, request, {
+  expectedMcpSetupBinding,
+  receiptSchemaVersion,
+}) {
   const checkpoint = evidence?.generator?.checkpoint;
   const healer = evidence?.healer;
   const officialValidation = healer?.officialValidation;
+  const v4 = receiptSchemaVersion === "intranet-opencode-transcript-receipt.v4";
+  let expectedSetupBinding = null;
+  if (v4) {
+    try {
+      expectedSetupBinding = createMcpSetupBinding({
+        ...expectedMcpSetupBinding,
+        planDigest: rawDigest(String(output?.plan?.content || "")),
+      });
+    } catch {
+      return false;
+    }
+  }
   if (
     !hasExactKeys(evidence, ["generator", "healer", "planner", "schemaVersion"])
-    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v3"
+    || evidence.schemaVersion !== (v4
+      ? "intranet-opencode-generation-evidence.v4"
+      : "intranet-opencode-generation-evidence.v3")
     || !hasExactKeys(evidence.planner, ["planDigest", "saveInputDigest"])
-    || !hasExactKeys(evidence.generator, ["checkpoint", "planDigest"])
+    || !hasExactKeys(evidence.generator, v4
+      ? ["checkpoint", "planDigest", "setupBinding"]
+      : ["checkpoint", "planDigest"])
+    || (v4 && (
+      !validMcpSetupBinding(evidence.generator.setupBinding)
+      || canonicalJson(evidence.generator.setupBinding) !== canonicalJson(expectedSetupBinding)
+    ))
     || !hasExactKeys(checkpoint, ["content", "path", "sha256"])
     || !hasExactKeys(healer, [
       "changedSpec", "debugCount", "editCount", "finalSpecDigest", "lastMcpRunInputDigest",

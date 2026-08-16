@@ -40,10 +40,21 @@ const OFFICIAL_ROLE_FILES = Object.freeze([
   Object.freeze({ role: "healer", path: "config/intranet-opencode/prompts/playwright-test-healer.md" }),
 ]);
 
+const SAFE_RECOVERY_TOOL_CLASSES = new Set([
+  "setup", "browser-navigation", "browser-action", "browser-observation",
+  "browser-assertion", "plan-save", "file-read", "generator-log",
+  "generator-write", "test-run", "test-debug", "file-edit", "unknown-allowed",
+]);
+const SAFE_RECOVERY_ERROR_CLASSES = new Set([
+  "target-bootstrap", "navigation-unreachable", "navigation-invalid",
+  "assertion-not-satisfied", "timeout", "write-failed", "test-failed", "tool-execution",
+]);
+
 export function createOpenCodeGenerationAdapter({
   supportedCombination,
   configuration,
   doctorReceipt,
+  expectedMcpSetupBinding,
   trustedReceiptBinding,
   processHarness,
   now = () => new Date().toISOString(),
@@ -128,7 +139,9 @@ export function createOpenCodeGenerationAdapter({
       }
       try {
         return validateGenerationResult(await processHarness.run(request), request, {
+          expectedMcpSetupBinding,
           requireTranscriptReceipt: false,
+          supportedCombination,
         });
       } catch (error) {
         throw mapGenerationProcessError(error);
@@ -136,7 +149,11 @@ export function createOpenCodeGenerationAdapter({
     },
 
     async validate({ request, output } = {}) {
-      return validateGenerationResult(output, request, { requireTranscriptReceipt: true });
+      return validateGenerationResult(output, request, {
+        expectedMcpSetupBinding,
+        requireTranscriptReceipt: true,
+        supportedCombination,
+      });
     },
   });
 }
@@ -190,15 +207,178 @@ function mapGenerationProcessError(error) {
   if (typeof error?.triggerCode === "string" && /^PROCESS_[A-Z_]+$/.test(error.triggerCode)) {
     details.triggerCode = error.triggerCode;
   }
+  if (["planner", "generator", "healer"].includes(error?.details?.role)) {
+    details.role = error.details.role;
+  }
+  if ([
+    "final-playwright-validation",
+    "next-role-budget",
+    "parent-continuity-export",
+    "role-run",
+    "role-transcript-export",
+    "role-transcript-settle",
+  ].includes(error?.details?.stage)) {
+    details.stage = error.details.stage;
+  }
+  const recoveryAttempts = safeRecoveryAttempts(error?.details?.attempts);
+  if (recoveryAttempts.length > 0) details.attempts = recoveryAttempts;
   return generationError(selected[0], selected[1], selected[2], details);
+}
+
+function safeRecoveryAttempts(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 6).flatMap((attempt) => (
+    isPlainObject(attempt)
+    && Number.isSafeInteger(attempt.attempt)
+    && attempt.attempt >= 1
+    && ["planner", "generator", "healer"].includes(attempt.role)
+    && SAFE_RECOVERY_TOOL_CLASSES.has(attempt.toolClass)
+    && SAFE_RECOVERY_ERROR_CLASSES.has(attempt.errorClass)
+      ? [{
+          attempt: attempt.attempt,
+          errorClass: attempt.errorClass,
+          role: attempt.role,
+          toolClass: attempt.toolClass,
+        }]
+      : []
+  ));
 }
 
 export function digestGenerationCombination(value) {
   return digest(publicCombination(value || {}));
 }
 
+export function deriveExpectedMcpSetupBinding({ doctorReceipt } = {}) {
+  const sha256Pattern = /^[a-f0-9]{64}$/;
+  const capabilityBinding = doctorReceipt?.capabilityBinding;
+  const seedBundle = capabilityBinding?.seedBundle;
+  const seedFiles = seedBundle?.files;
+  const windowsJobRunner = capabilityBinding?.windowsJobRunner;
+  const { digest: claimedDoctorDigest, ...doctorPayload } = isPlainObject(doctorReceipt)
+    ? doctorReceipt
+    : {};
+  if (
+    !isPlainObject(doctorReceipt)
+    || ![
+      "intranet-opencode-runtime-doctor.v3",
+      "intranet-opencode-runtime-doctor.v4",
+    ].includes(doctorReceipt.schemaVersion)
+    || doctorReceipt.status !== "passed"
+    || !sha256Pattern.test(String(claimedDoctorDigest || ""))
+    || digest(doctorPayload) !== claimedDoctorDigest
+    || !isPlainObject(capabilityBinding)
+    || !sha256Pattern.test(String(doctorReceipt.capabilityBindingDigest || ""))
+    || digest(capabilityBinding) !== doctorReceipt.capabilityBindingDigest
+    || !hasExactKeys(seedBundle, ["bundleDigest", "entry", "files", "id", "manifestDigest"])
+    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(String(seedBundle.id || ""))
+    || !isSafeRelativePath(seedBundle.entry)
+    || !sha256Pattern.test(String(seedBundle.manifestDigest || ""))
+    || !sha256Pattern.test(String(seedBundle.bundleDigest || ""))
+    || !Array.isArray(seedFiles)
+    || seedFiles.length < 1
+    || seedFiles.length > 32
+    || seedFiles.some((file) => (
+      !hasExactKeys(file, ["path", "sha256"])
+      || !isSafeRelativePath(file.path)
+      || !sha256Pattern.test(String(file.sha256 || ""))
+    ))
+    || new Set(seedFiles.map(({ path: filePath }) => filePath)).size !== seedFiles.length
+    || !sha256Pattern.test(String(doctorReceipt.mcpLauncherDigest || ""))
+    || !sha256Pattern.test(String(doctorReceipt.seedDigest || ""))
+    || !hasExactKeys(windowsJobRunner, ["contractVersion", "executableDigest", "manifestDigest"])
+    || windowsJobRunner.contractVersion !== "intranet-windows-job-runner.v1"
+    || !sha256Pattern.test(String(windowsJobRunner.executableDigest || ""))
+    || !sha256Pattern.test(String(windowsJobRunner.manifestDigest || ""))
+    || doctorReceipt.windowsJobRunnerContractVersion !== windowsJobRunner.contractVersion
+    || doctorReceipt.windowsJobRunnerExecutableDigest !== windowsJobRunner.executableDigest
+    || doctorReceipt.windowsJobRunnerManifestDigest !== windowsJobRunner.manifestDigest
+  ) {
+    throw generationError(
+      409,
+      "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+      "The generation target cannot establish the expected MCP setup binding.",
+    );
+  }
+  const matchingSeedFiles = seedFiles.filter(({ path: filePath }) => filePath === seedBundle.entry);
+  if (
+    matchingSeedFiles.length !== 1
+    || matchingSeedFiles[0].sha256 !== doctorReceipt.seedDigest
+  ) {
+    throw generationError(
+      409,
+      "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+      "The generation target cannot establish the expected MCP setup binding.",
+    );
+  }
+  return {
+    launcherDigest: doctorReceipt.mcpLauncherDigest,
+    project: "chromium",
+    seedDigest: doctorReceipt.seedDigest,
+    seedPath: seedBundle.entry,
+    windowsJobRunnerManifestDigest: windowsJobRunner.manifestDigest,
+  };
+}
+
+function resolveExpectedMcpSetupBinding({
+  configuredBinding,
+  doctorReceipt,
+  supportedCombination,
+}) {
+  const supportedLauncherDigest = String(supportedCombination?.mcpLauncherDigest || "");
+  const supportedJobRunnerManifestDigest = String(
+    supportedCombination?.windowsJobRunnerManifestDigest || "",
+  );
+  if (
+    !/^[a-f0-9]{64}$/.test(supportedLauncherDigest)
+    || !/^[a-f0-9]{64}$/.test(supportedJobRunnerManifestDigest)
+    || supportedCombination?.windowsJobRunnerContractVersion !== "intranet-windows-job-runner.v1"
+  ) throw invalidExpectedMcpSetupBinding();
+
+  let derivedBinding = null;
+  try {
+    derivedBinding = deriveExpectedMcpSetupBinding({ doctorReceipt });
+  } catch {
+    throw invalidExpectedMcpSetupBinding();
+  }
+  if (configuredBinding === undefined || configuredBinding === null) {
+    if (
+      derivedBinding === null
+      || derivedBinding.launcherDigest !== supportedLauncherDigest
+      || derivedBinding.windowsJobRunnerManifestDigest !== supportedJobRunnerManifestDigest
+    ) throw invalidExpectedMcpSetupBinding();
+    return derivedBinding;
+  }
+  if (
+    !validExpectedMcpSetupBinding(configuredBinding)
+    || configuredBinding.launcherDigest !== supportedLauncherDigest
+    || configuredBinding.windowsJobRunnerManifestDigest !== supportedJobRunnerManifestDigest
+    || !isDigestBoundObject(doctorReceipt)
+    || doctorReceipt.status !== "passed"
+    || doctorReceipt.mcpLauncherDigest !== configuredBinding.launcherDigest
+    || doctorReceipt.windowsJobRunnerManifestDigest !== configuredBinding.windowsJobRunnerManifestDigest
+    || doctorReceipt.seedDigest !== configuredBinding.seedDigest
+    || canonicalJson(derivedBinding) !== canonicalJson(configuredBinding)
+  ) throw invalidExpectedMcpSetupBinding();
+  return structuredClone(configuredBinding);
+}
+
+function isDigestBoundObject(value) {
+  if (!isPlainObject(value) || !/^[a-f0-9]{64}$/.test(String(value.digest || ""))) return false;
+  const { digest: claimedDigest, ...payload } = value;
+  return digest(payload) === claimedDigest;
+}
+
+function invalidExpectedMcpSetupBinding() {
+  return generationError(
+    409,
+    "GENERATION_TRANSCRIPT_RECEIPT_INVALID",
+    "The generation target cannot establish the expected MCP setup binding.",
+  );
+}
+
 export function validateGenerationTranscriptReceipt(receipt, {
   expectedEnabledRecordCount,
+  expectedMcpSetupBinding,
   output,
 } = {}) {
   if (receipt === undefined || receipt === null) {
@@ -224,7 +404,13 @@ export function validateGenerationTranscriptReceipt(receipt, {
     || ![
       "intranet-opencode-transcript-receipt.v2",
       "intranet-opencode-transcript-receipt.v3",
+      "intranet-opencode-transcript-receipt.v4",
     ].includes(receipt.schemaVersion)
+    || (
+      expectedMcpSetupBinding !== undefined
+      && expectedMcpSetupBinding !== null
+      && receipt.schemaVersion !== "intranet-opencode-transcript-receipt.v4"
+    )
     || receipt.status !== "passed"
     || !hasExactKeys(receipt.protocols, ["events", "export", "output", "roles"])
     || !Object.values(receipt.protocols).every((value) => contractIdentifier.test(String(value || "")))
@@ -246,6 +432,10 @@ export function validateGenerationTranscriptReceipt(receipt, {
       receipt.generationEvidence,
       outputWithoutReceipt,
       expectedEnabledRecordCount,
+      {
+        expectedMcpSetupBinding,
+        receiptSchemaVersion: receipt.schemaVersion,
+      },
     )
     || !validV3ProvisionalReceiptBinding(receipt)
     || !/^[a-f0-9]{64}$/.test(String(receipt.transcriptDigest || ""))
@@ -271,7 +461,10 @@ export function validateGenerationTranscriptReceipt(receipt, {
 function validTranscriptReceiptRoles(receipt, expectedRoles) {
   if (!Array.isArray(receipt?.roles) || receipt.roles.length !== expectedRoles.length) return false;
   const legacy = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v2";
-  const current = receipt.schemaVersion === "intranet-opencode-transcript-receipt.v3";
+  const current = [
+    "intranet-opencode-transcript-receipt.v3",
+    "intranet-opencode-transcript-receipt.v4",
+  ].includes(receipt.schemaVersion);
   if (!legacy && !current) return false;
   return receipt.roles.every((conclusion, index) => {
     if (
@@ -294,7 +487,9 @@ function validTranscriptReceiptRoles(receipt, expectedRoles) {
 }
 
 function validV3ProvisionalReceiptBinding(receipt) {
-  if (receipt?.schemaVersion !== "intranet-opencode-transcript-receipt.v3") return true;
+  if (!["intranet-opencode-transcript-receipt.v3", "intranet-opencode-transcript-receipt.v4"].includes(
+    receipt?.schemaVersion,
+  )) return true;
   const generatorConclusion = receipt.roles?.[1];
   if (generatorConclusion?.provisionalErrorToolPartCount === 0) return true;
   const checkpoint = receipt.generationEvidence?.generator?.checkpoint;
@@ -309,17 +504,42 @@ function validV3ProvisionalReceiptBinding(receipt) {
     && officialValidation?.disposition === "executable";
 }
 
-function validTranscriptGenerationEvidence(evidence, output, expectedEnabledRecordCount) {
+function validTranscriptGenerationEvidence(evidence, output, expectedEnabledRecordCount, {
+  expectedMcpSetupBinding,
+  receiptSchemaVersion,
+} = {}) {
   const checkpoint = evidence?.generator?.checkpoint;
   const healer = evidence?.healer;
   const officialValidation = healer?.officialValidation;
   const planContent = output?.plan?.content;
   const specContent = output?.spec?.content;
+  const v4 = receiptSchemaVersion === "intranet-opencode-transcript-receipt.v4";
+  const expectedSetupBinding = v4 && validExpectedMcpSetupBinding(expectedMcpSetupBinding)
+    ? {
+        schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+        source: "product-mcp-bridge",
+        launcherDigest: expectedMcpSetupBinding.launcherDigest,
+        planDigest: typeof planContent === "string" ? digestRaw(planContent) : "",
+        project: expectedMcpSetupBinding.project,
+        seedDigest: expectedMcpSetupBinding.seedDigest,
+        seedPath: expectedMcpSetupBinding.seedPath,
+        windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
+      }
+    : null;
   if (
     !hasExactKeys(evidence, ["generator", "healer", "planner", "schemaVersion"])
-    || evidence.schemaVersion !== "intranet-opencode-generation-evidence.v3"
+    || evidence.schemaVersion !== (v4
+      ? "intranet-opencode-generation-evidence.v4"
+      : "intranet-opencode-generation-evidence.v3")
     || !hasExactKeys(evidence.planner, ["planDigest", "saveInputDigest"])
-    || !hasExactKeys(evidence.generator, ["checkpoint", "planDigest"])
+    || !hasExactKeys(evidence.generator, v4
+      ? ["checkpoint", "planDigest", "setupBinding"]
+      : ["checkpoint", "planDigest"])
+    || (v4 && (
+      expectedSetupBinding === null
+      || !validMcpSetupBinding(evidence.generator.setupBinding)
+      || canonicalJson(evidence.generator.setupBinding) !== canonicalJson(expectedSetupBinding)
+    ))
     || !hasExactKeys(checkpoint, ["content", "path", "sha256"])
     || !hasExactKeys(healer, [
       "changedSpec", "debugCount", "editCount", "finalSpecDigest", "lastMcpRunInputDigest",
@@ -357,6 +577,36 @@ function validTranscriptGenerationEvidence(evidence, output, expectedEnabledReco
     ) return false;
   }
   return true;
+}
+
+function validExpectedMcpSetupBinding(value) {
+  return hasExactKeys(value, [
+    "launcherDigest", "project", "seedDigest", "seedPath", "windowsJobRunnerManifestDigest",
+  ])
+    && value.project === "chromium"
+    && /^[a-f0-9]{64}$/.test(String(value.launcherDigest || ""))
+    && /^[a-f0-9]{64}$/.test(String(value.seedDigest || ""))
+    && /^[a-f0-9]{64}$/.test(String(value.windowsJobRunnerManifestDigest || ""))
+    && isSafeRelativePath(value.seedPath);
+}
+
+function validMcpSetupBinding(value) {
+  return hasExactKeys(value, [
+    "launcherDigest", "planDigest", "project", "schemaVersion", "seedDigest", "seedPath", "source",
+    "windowsJobRunnerManifestDigest",
+  ])
+    && value.schemaVersion === "intranet-opencode-mcp-setup-binding.v1"
+    && value.source === "product-mcp-bridge"
+    && value.project === "chromium"
+    && [
+      value.launcherDigest,
+      value.planDigest,
+      value.seedDigest,
+      value.windowsJobRunnerManifestDigest,
+    ].every((entry) => (
+      /^[a-f0-9]{64}$/.test(String(entry || ""))
+    ))
+    && isSafeRelativePath(value.seedPath);
 }
 
 function validOfficialPlaywrightValidationReceipt(receipt, {
@@ -709,7 +959,11 @@ function isWithin(root, candidate) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function validateGenerationResult(result, request, { requireTranscriptReceipt = false } = {}) {
+function validateGenerationResult(result, request, {
+  expectedMcpSetupBinding,
+  requireTranscriptReceipt = false,
+  supportedCombination,
+} = {}) {
   if (
     !isPlainObject(result)
     || !["playwright-role-output.v1", "playwright-role-output.v2"].includes(result.protocolVersion)
@@ -729,6 +983,16 @@ function validateGenerationResult(result, request, { requireTranscriptReceipt = 
     ? validateGenerationTranscriptReceipt(result.transcriptReceipt, {
         expectedEnabledRecordCount: Array.isArray(request?.frozenInput?.dataset?.records)
           ? request.frozenInput.dataset.records.filter((record) => record?.enabled !== false).length
+          : undefined,
+        expectedMcpSetupBinding: (
+          expectedMcpSetupBinding !== undefined
+          && expectedMcpSetupBinding !== null
+        ) || result.transcriptReceipt?.schemaVersion === "intranet-opencode-transcript-receipt.v4"
+          ? resolveExpectedMcpSetupBinding({
+              configuredBinding: expectedMcpSetupBinding,
+              doctorReceipt: request?.frozenInput?.doctorReceipt,
+              supportedCombination,
+            })
           : undefined,
         output: result,
       })
@@ -2950,10 +3214,26 @@ function outputFile(value, kind) {
 }
 
 function isSafeRelativePath(filePath) {
-  return Boolean(filePath)
+  return typeof filePath === "string"
+    && Boolean(filePath)
+    && filePath.length <= 240
+    && filePath === filePath.replaceAll("\\", "/")
     && !filePath.startsWith("/")
     && !/^[a-zA-Z]:\//.test(filePath)
-    && !filePath.split("/").some((segment) => !segment || segment === "." || segment === "..");
+    && filePath.split("/").every(isSafePathSegment);
+}
+
+function isSafePathSegment(segment) {
+  if (
+    !segment
+    || segment === "."
+    || segment === ".."
+    || segment !== segment.normalize("NFC")
+    || /[<>:"|?*\u0000-\u001f]/u.test(segment)
+    || /[. ]$/u.test(segment)
+  ) return false;
+  const stem = segment.split(".")[0].toLowerCase();
+  return !/^(?:aux|clock\$|com[1-9]|con|conin\$|conout\$|lpt[1-9]|nul|prn)$/u.test(stem);
 }
 
 function isPlainObject(value) {
