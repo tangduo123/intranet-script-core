@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { existsSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createServer as createNetServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,7 +147,7 @@ test("the OpenCode product template is target-independent and routes governed co
   assert.equal(Object.hasOwn(capabilityProbe, "variant"), false);
 
   for (const expected of ROLE_CONTRACTS) {
-    const officialTools = await readOfficialOpenCodeTools(expected.officialSpec);
+    const officialTools = await readGovernedOpenCodeTools(expected.officialSpec);
     const role = config.agent[expected.name];
     assert.equal(role.mode, "subagent", expected.name);
     assert.equal(role.prompt, expected.prompt, expected.name);
@@ -176,6 +178,8 @@ test("the OpenCode product template is target-independent and routes governed co
   assert.equal(healer.write, true);
   assert.equal("playwright-test*browser_file_upload" in healer, false);
   assert.equal("playwright-test*browser_run_code_unsafe" in healer, false);
+  assert.equal("playwright-test*test_list" in healer, false);
+  assert.equal("playwright-test*test_list" in config.agent["playwright-test-healer"].permission, false);
 });
 
 test("the packaged role prompts are the LF-normalized Playwright 1.61 official assets", async () => {
@@ -212,17 +216,17 @@ test("the support matrix identifies the exact Playwright 1.61 official OpenCode 
   assert.doesNotMatch(combination.id, /loopback|(?:^|-)pg(?:-|$)/);
   assert.match(combination.roleContractVersion, /official-pgh/);
   assert.doesNotMatch(combination.roleContractVersion, /loopback/);
-  assert.equal(combination.promptPolicyVersion, "target-independent-official-v7");
+  assert.equal(combination.promptPolicyVersion, "target-independent-official-v8");
   assert.doesNotMatch(combination.promptPolicyVersion, /loopback|no-secret/);
   assert.equal(
     combination.agentToolContractVersion,
-    "playwright-1.61.0-opencode-exact-official-v1",
+    "playwright-1.61.0-opencode-governed-v2",
   );
   const officialTools = [];
   for (const role of ROLE_CONTRACTS) {
     officialTools.push({
       role: role.name,
-      tools: await readOfficialOpenCodeTools(role.officialSpec),
+      tools: await readGovernedOpenCodeTools(role.officialSpec),
     });
   }
   assert.equal(combination.agentToolContractDigest, digest(officialTools));
@@ -256,6 +260,13 @@ test("the support matrix binds the canonical LF bytes shipped to clean release c
       `${contract.name} support-matrix digest`,
     );
   }
+  const stagedTemplate = structuredClone(JSON.parse(await fs.readFile(templatePath, "utf8")));
+  stagedTemplate.default_agent = "intranet-script-core-orchestrator";
+  assert.equal(
+    rawDigest(`${JSON.stringify(stagedTemplate, null, 2)}\n`),
+    combination.configDigest,
+    "staged OpenCode config support-matrix digest",
+  );
 });
 
 test("the Windows Job Runner source, normalized executable, and manifest reproduce exactly", {
@@ -813,6 +824,1349 @@ test("the governed MCP launcher rejects every incomplete Generator binding befor
       await assert.rejects(fs.access(childStartedPath), missingKey);
     });
   }
+});
+
+test("the governed MCP launcher requires a complete Healer pretest binding before spawning the child", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-binding-required-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const childStartedPath = path.join(stage, "child-started.txt");
+  await fs.mkdir(outputDirectory, { recursive: true });
+  await fs.writeFile(fakeCli, [
+    'import { writeFileSync } from "node:fs";',
+    'writeFileSync("child-started.txt", "started");',
+    "process.exit(0);",
+    "",
+  ].join("\n"), "utf8");
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input: "",
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REQUIRED\n");
+  await assert.rejects(fs.access(childStartedPath));
+});
+
+test("the governed MCP launcher rejects a non-canonical Healer broker token before connecting", async (t) => {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-token-invalid-"));
+  t.after(() => fs.rm(stage, { recursive: true, force: true }));
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+  const childStartedPath = path.join(stage, "child-started.txt");
+  await fs.mkdir(outputDirectory, { recursive: true });
+  await fs.writeFile(fakeCli, [
+    'import { writeFileSync } from "node:fs";',
+    'writeFileSync("child-started.txt", "started");',
+    "process.exit(0);",
+    "",
+  ].join("\n"), "utf8");
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: process.platform === "win32"
+        ? "\\\\.\\pipe\\intranet-healer-pretest-unused"
+        : path.join(stage, "unused.sock"),
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: "AB".repeat(32),
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input: "",
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_INVALID\n");
+  await assert.rejects(fs.access(childStartedPath));
+});
+
+test("the governed MCP launcher withholds unauthenticated or malformed Healer broker responses", async (t) => {
+  const scenarios = [
+    {
+      name: "wrong response MAC",
+      mutate({ response }) {
+        return `${canonicalJson({ ...response, mac: "00".repeat(32) })}\n`;
+      },
+    },
+    {
+      name: "signed wrong nonce",
+      mutate({ response }) {
+        const unsigned = { ...response, nonce: "11".repeat(32) };
+        delete unsigned.mac;
+        return `${canonicalJson({ ...unsigned, mac: brokerMac("fe".repeat(32), unsigned) })}\n`;
+      },
+    },
+    {
+      name: "signed application rejection",
+      mutate({ response }) {
+        const unsigned = { ...response, accepted: false, result: {} };
+        delete unsigned.mac;
+        return `${canonicalJson({ ...unsigned, mac: brokerMac("fe".repeat(32), unsigned) })}\n`;
+      },
+    },
+    {
+      name: "noncanonical JSON",
+      mutate({ response }) {
+        return `${JSON.stringify(response)}\n`;
+      },
+    },
+    {
+      name: "multiple response frames",
+      mutate({ response }) {
+        const frame = `${canonicalJson(response)}\n`;
+        return `${frame}${frame}`;
+      },
+    },
+    {
+      name: "oversized response",
+      mutate() {
+        return Buffer.alloc((16 * 1024) + 1, 0x20);
+      },
+    },
+    {
+      name: "response EOF without a frame",
+      mutate() {
+        return Buffer.alloc(0);
+      },
+    },
+    {
+      name: "response timeout",
+      mutate() {
+        return null;
+      },
+      minimumDurationMs: 4_500,
+    },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-broker-reject-"));
+      t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+      const stagingRoot = path.join(fixtureRoot, "staging");
+      const stage = path.join(stagingRoot, "generation-fixture");
+      const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+      const configPath = path.join(workingDirectory, "playwright.config.ts");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+      const childStartedPath = path.join(fixtureRoot, "child-started.txt");
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(workingDirectory, { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.writeFile(configPath, "export default {};\n", "utf8"),
+        fs.writeFile(fakeCli, [
+          'import { writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(childStartedPath)}, "started");`,
+          "process.exit(0);",
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+      const token = "fe".repeat(32);
+      const broker = await createFakeHealerPretestBroker(t, {
+        fixtureRoot,
+        token,
+        mutateResponse: scenario.mutate,
+        respond() {
+          return { configPath, workingDirectory };
+        },
+      });
+
+      const startedAt = Date.now();
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+          AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+          AIAUTOTEST_MCP_ROLE: "healer",
+        },
+        input: "",
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n", scenario.name);
+      assert.ok(Date.now() - startedAt >= (scenario.minimumDurationMs || 0), scenario.name);
+      assert.equal(broker.errors.length, 0, broker.errors[0]?.stack || scenario.name);
+      assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare"], scenario.name);
+      await assert.rejects(fs.access(childStartedPath), scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects unsafe Healer execution mirror identities before spawning", async (t) => {
+  const scenarios = [
+    {
+      name: "stage reused as mirror",
+      resolve({ stage }) {
+        return { configPath: path.join(stage, "playwright.config.ts"), workingDirectory: stage };
+      },
+    },
+    {
+      name: "mirror outside staging root",
+      resolve({ fixtureRoot }) {
+        const workingDirectory = path.join(fixtureRoot, "outside-mirror");
+        return { configPath: path.join(workingDirectory, "playwright.config.ts"), workingDirectory };
+      },
+    },
+    {
+      name: "unexpected config basename",
+      resolve({ workingDirectory }) {
+        return { configPath: path.join(workingDirectory, "other.config.ts"), workingDirectory };
+      },
+    },
+    {
+      name: "multiply linked config",
+      resolve({ workingDirectory }) {
+        return { configPath: path.join(workingDirectory, "playwright.config.ts"), workingDirectory };
+      },
+      async mutate({ configPath, fixtureRoot }) {
+        await fs.link(configPath, path.join(fixtureRoot, "config-hardlink.ts"));
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-mirror-invalid-"));
+      t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+      const stagingRoot = path.join(fixtureRoot, "staging");
+      const stage = path.join(stagingRoot, "generation-fixture");
+      const defaultWorkingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+      const childStartedPath = path.join(fixtureRoot, "child-started.txt");
+      const resolved = scenario.resolve({
+        fixtureRoot,
+        stage,
+        workingDirectory: defaultWorkingDirectory,
+      });
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(resolved.workingDirectory, { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.writeFile(resolved.configPath, "export default {};\n", "utf8"),
+        fs.writeFile(fakeCli, [
+          'import { writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(childStartedPath)}, "started");`,
+          "process.exit(0);",
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+      await scenario.mutate?.({ ...resolved, fixtureRoot });
+      const token = "fd".repeat(32);
+      const broker = await createFakeHealerPretestBroker(t, {
+        fixtureRoot,
+        token,
+        respond() {
+          return resolved;
+        },
+      });
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+          AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+          AIAUTOTEST_MCP_ROLE: "healer",
+        },
+        input: "",
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n", scenario.name);
+      assert.equal(broker.errors.length, 0, broker.errors[0]?.stack || scenario.name);
+      await assert.rejects(fs.access(childStartedPath), scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher authenticates Healer prepare before spawning in a broker-provided private mirror", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-broker-prepare-"));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-observation.json");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { writeFileSync } from "node:fs";',
+      `writeFileSync(${JSON.stringify(childObservationPath)}, JSON.stringify({`,
+      "  argv: process.argv.slice(2),",
+      "  controlKeys: Object.keys(process.env).filter((key) => key.startsWith('AIAUTOTEST_HEALER_PRETEST_')).sort(),",
+      "  cwd: process.cwd(),",
+      "}));",
+      "process.stdin.pipe(process.stdout);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "ab".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      assert.equal(existsSync(childObservationPath), false, "child spawned before prepare completed");
+      assert.deepEqual(request.arguments, {});
+      assert.equal(request.operation, "prepare");
+      return { configPath, workingDirectory };
+    },
+  });
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input: "",
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+  assert.equal(broker.requests.length, 1);
+  const observation = JSON.parse(await fs.readFile(childObservationPath, "utf8"));
+  assert.equal(path.resolve(observation.cwd), path.resolve(workingDirectory));
+  assert.deepEqual(observation.argv, [
+    "run-test-mcp-server", "--headless", "--config", configPath,
+  ]);
+  assert.deepEqual(observation.controlKeys, []);
+});
+
+test("the governed MCP launcher replaces a governed Healer test_run with broker snapshot arguments", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-broker-run-"));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-run-frame.json");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { writeFileSync } from "node:fs";',
+      "const chunks = [];",
+      "process.stdin.on('data', (chunk) => chunks.push(Buffer.from(chunk)));",
+      "process.stdin.once('end', () => {",
+      "  const bytes = Buffer.concat(chunks);",
+      `  writeFileSync(${JSON.stringify(childObservationPath)}, bytes);`,
+      '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 21, result: {} }) + "\\n");',
+      "});",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "cd".repeat(32);
+  const originalArguments = {
+    locations: ["tests/generated/AUT-000001.spec.ts"],
+    projects: ["chromium"],
+  };
+  const snapshotDigest = "ef".repeat(32);
+  const snapshotArguments = {
+    locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+    projects: ["chromium"],
+  };
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      assert.equal(request.operation, "test_run");
+      assert.deepEqual(request.arguments, originalArguments);
+      return { arguments: snapshotArguments, snapshotDigest };
+    },
+  });
+  const inputMessage = {
+    jsonrpc: "2.0",
+    id: 21,
+    method: "tools/call",
+    params: { name: "test_run", arguments: originalArguments },
+  };
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input: `${JSON.stringify(inputMessage)}\n`,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare", "test_run"]);
+  const forwarded = JSON.parse(await fs.readFile(childObservationPath, "utf8"));
+  assert.deepEqual(forwarded, {
+    ...inputMessage,
+    params: { ...inputMessage.params, arguments: snapshotArguments },
+  });
+  assert.deepEqual(JSON.parse(result.stdout), { jsonrpc: "2.0", id: 21, result: {} });
+});
+
+test("the governed MCP launcher withholds a concurrent Healer test-loading request until the matching response", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-inflight-"));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-inflight-frames.txt");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { appendFileSync } from "node:fs";',
+      "let newlineCount = 0;",
+      "process.stdin.on('data', (chunk) => {",
+      `  appendFileSync(${JSON.stringify(childObservationPath)}, chunk);`,
+      "  newlineCount += Buffer.from(chunk).filter((byte) => byte === 0x0a).length;",
+      "  if (newlineCount >= 2) process.exit(0);",
+      "});",
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "12".repeat(32);
+  const snapshotDigest = "34".repeat(32);
+  const runArguments = {
+    locations: ["tests/generated/AUT-000001.spec.ts"],
+    projects: ["chromium"],
+  };
+  const debugArguments = { test: { id: "fixture-id", title: "fixture title" } };
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      if (request.operation === "test_run") {
+        return {
+          arguments: {
+            locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+            projects: ["chromium"],
+          },
+          snapshotDigest,
+        };
+      }
+      return { arguments: debugArguments, snapshotDigest };
+    },
+  });
+  const input = [
+    {
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: { name: "test_run", arguments: runArguments },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: { name: "test_debug", arguments: debugArguments },
+    },
+  ].map((message) => `${JSON.stringify(message)}\n`).join("");
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input,
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare", "test_run"]);
+  const observed = await fs.readFile(childObservationPath, "utf8").catch(() => "");
+  assert.equal(observed.includes('"id":32'), false);
+});
+
+test("the governed MCP launcher preserves different-id ordinary traffic and releases only on the matching Healer response", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-response-release-"));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-release-frames.txt");
+  let launcher;
+  t.after(async () => {
+    try {
+      launcher?.kill("SIGTERM");
+    } catch {}
+    await removeFixtureDirectory(fixtureRoot);
+  });
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  const ordinaryResponse = '{"jsonrpc":"2.0","id":40,"result":{"tools":[]}}\n';
+  const firstResponse = ' { "jsonrpc" : "2.0", "id" : 41, "error" : { "code" : -32000 } }\r\n';
+  const secondResponse = '{"jsonrpc":"2.0","id":42,"result":{"ok":true}}\n';
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { appendFileSync } from "node:fs";',
+      "let source = '';",
+      "let handled = 0;",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  source += chunk;",
+      "  for (;;) {",
+      "    const newline = source.indexOf('\\n');",
+      "    if (newline < 0) break;",
+      "    const line = source.slice(0, newline + 1);",
+      "    source = source.slice(newline + 1);",
+      `    appendFileSync(${JSON.stringify(childObservationPath)}, line);`,
+      "    handled += 1;",
+      `    if (handled === 2) process.stdout.write(${JSON.stringify(`${ordinaryResponse}${firstResponse}`)});`,
+      `    if (handled === 3) { process.stdout.write(${JSON.stringify(secondResponse)}); process.exit(0); }`,
+      "  }",
+      "});",
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "56".repeat(32);
+  const snapshotDigest = "78".repeat(32);
+  const runArguments = {
+    locations: ["tests/generated/AUT-000001.spec.ts"],
+    projects: ["chromium"],
+  };
+  const debugArguments = { test: { id: "fixture-id", title: "fixture title" } };
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      if (request.operation === "test_run") {
+        return {
+          arguments: {
+            locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+            projects: ["chromium"],
+          },
+          snapshotDigest,
+        };
+      }
+      assert.equal(request.operation, "test_debug");
+      assert.deepEqual(request.arguments, debugArguments);
+      return { arguments: debugArguments, snapshotDigest };
+    },
+  });
+  launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+  launcher.stderr.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
+  await writeStreamChunk(launcher.stdin, Buffer.from(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 41,
+    method: "tools/call",
+    params: { name: "test_run", arguments: runArguments },
+  })}\n`));
+  await writeStreamChunk(launcher.stdin, Buffer.from(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 40,
+    method: "tools/list",
+    params: {},
+  })}\n`));
+  await waitForCapturedBytes(
+    stdoutChunks,
+    Buffer.byteLength(`${ordinaryResponse}${firstResponse}`),
+    10_000,
+  );
+  launcher.stdin.end(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 42,
+    method: "tools/call",
+    params: { name: "test_debug", arguments: debugArguments },
+  })}\n`);
+  const status = await waitForClose(launcher, 15_000);
+
+  assert.equal(status, 0, Buffer.concat(stderrChunks).toString("utf8"));
+  assert.equal(Buffer.concat(stderrChunks).toString("utf8"), "");
+  assert.equal(
+    Buffer.concat(stdoutChunks).toString("utf8"),
+    `${ordinaryResponse}${firstResponse}${secondResponse}`,
+  );
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), [
+    "prepare", "test_run", "test_debug",
+  ]);
+  const forwarded = (await fs.readFile(childObservationPath, "utf8")).trim().split(/\r?\n/u).map(JSON.parse);
+  assert.deepEqual(forwarded.map(({ id }) => id), [41, 40, 42]);
+  assert.deepEqual(forwarded[2].params.arguments, debugArguments);
+});
+
+test("the governed MCP launcher rejects reuse of a completed Healer request id", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-request-id-reuse-"));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-id-frames.txt");
+  let launcher;
+  t.after(async () => {
+    try {
+      launcher?.kill("SIGTERM");
+    } catch {}
+    await removeFixtureDirectory(fixtureRoot);
+  });
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  const response = '{"jsonrpc":"2.0","id":"governed-1","result":{}}\n';
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { appendFileSync } from "node:fs";',
+      "process.stdin.once('data', (chunk) => {",
+      `  appendFileSync(${JSON.stringify(childObservationPath)}, chunk);`,
+      `  process.stdout.write(${JSON.stringify(response)});`,
+      "});",
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "57".repeat(32);
+  const snapshotDigest = "79".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      return {
+        arguments: {
+          locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+          projects: ["chromium"],
+        },
+        snapshotDigest,
+      };
+    },
+  });
+  const request = {
+    jsonrpc: "2.0",
+    id: "governed-1",
+    method: "tools/call",
+    params: {
+      name: "test_run",
+      arguments: {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+      },
+    },
+  };
+  launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+  launcher.stderr.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
+  await writeStreamChunk(launcher.stdin, Buffer.from(`${JSON.stringify(request)}\n`));
+  await waitForCapturedBytes(stdoutChunks, Buffer.byteLength(response), 10_000);
+  launcher.stdin.end(`${JSON.stringify(request)}\n`);
+  const status = await waitForClose(launcher, 15_000);
+
+  assert.equal(status, 70, Buffer.concat(stderrChunks).toString("utf8"));
+  assert.equal(Buffer.concat(stdoutChunks).toString("utf8"), response);
+  assert.equal(Buffer.concat(stderrChunks).toString("utf8"), "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare", "test_run"]);
+  const forwarded = (await fs.readFile(childObservationPath, "utf8")).trim().split(/\r?\n/u);
+  assert.equal(forwarded.length, 1);
+});
+
+test("the governed MCP launcher does not let a same-id ordinary request release a pending Healer test", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-pending-id-alias-"));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-pending-id-frames.txt");
+  let launcher;
+  t.after(async () => {
+    try {
+      launcher?.kill("SIGTERM");
+    } catch {}
+    await removeFixtureDirectory(fixtureRoot);
+  });
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  const aliasedResponse = '{"jsonrpc":"2.0","id":81,"result":{}}\n';
+  const finalResponse = '{"jsonrpc":"2.0","id":82,"result":{}}\n';
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { appendFileSync } from "node:fs";',
+      "let source = '';",
+      "let handled = 0;",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  source += chunk;",
+      "  for (;;) {",
+      "    const newline = source.indexOf('\\n');",
+      "    if (newline < 0) break;",
+      "    const line = source.slice(0, newline + 1);",
+      "    source = source.slice(newline + 1);",
+      `    appendFileSync(${JSON.stringify(childObservationPath)}, line);`,
+      "    handled += 1;",
+      `    if (handled === 2) process.stdout.write(${JSON.stringify(aliasedResponse)});`,
+      `    if (handled === 3) { process.stdout.write(${JSON.stringify(finalResponse)}); process.exit(0); }`,
+      "  }",
+      "});",
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "58".repeat(32);
+  const snapshotDigest = "7a".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      return {
+        arguments: {
+          locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+          projects: ["chromium"],
+        },
+        snapshotDigest,
+      };
+    },
+  });
+  const firstRun = {
+    jsonrpc: "2.0",
+    id: 81,
+    method: "tools/call",
+    params: {
+      name: "test_run",
+      arguments: {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+      },
+    },
+  };
+  const sameIdOrdinaryRequest = {
+    jsonrpc: "2.0",
+    id: 81,
+    method: "tools/list",
+    params: {},
+  };
+  const secondRun = {
+    ...firstRun,
+    id: 82,
+  };
+  launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+  launcher.stderr.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
+  const closePromise = waitForClose(launcher, 15_000);
+  await writeStreamChunk(launcher.stdin, Buffer.from(`${JSON.stringify(firstRun)}\n`));
+  await waitForFile(childObservationPath, 10_000);
+  await writeStreamChunk(launcher.stdin, Buffer.from(`${JSON.stringify(sameIdOrdinaryRequest)}\n`));
+  const aliasOutcome = await waitForCapturedBytesOrClose(
+    stdoutChunks,
+    Buffer.byteLength(aliasedResponse),
+    closePromise,
+    10_000,
+  );
+  if (!aliasOutcome.closed) launcher.stdin.end(`${JSON.stringify(secondRun)}\n`);
+  const status = aliasOutcome.closed ? aliasOutcome.status : await closePromise;
+
+  assert.equal(status, 70, Buffer.concat(stderrChunks).toString("utf8"));
+  assert.equal(Buffer.concat(stdoutChunks).length, 0);
+  assert.equal(Buffer.concat(stderrChunks).toString("utf8"), "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare", "test_run"]);
+  const forwarded = (await fs.readFile(childObservationPath, "utf8")).trim().split(/\r?\n/u).map(JSON.parse);
+  assert.deepEqual(forwarded.map(({ id }) => id), [81]);
+});
+
+test("the governed MCP launcher fails closed when a Healer child exits without the matching response", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-unresolved-"));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  const wrongResponse = ' { "jsonrpc" : "2.0", "id" : 99, "result" : {} }\r\n';
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      "process.stdin.once('data', () => {",
+      `  process.stdout.write(${JSON.stringify(wrongResponse)});`,
+      "  process.exit(0);",
+      "});",
+      "process.stdin.resume();",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "9a".repeat(32);
+  const snapshotDigest = "bc".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      return {
+        arguments: {
+          locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+          projects: ["chromium"],
+        },
+        snapshotDigest,
+      };
+    },
+  });
+  const input = `${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 51,
+    method: "tools/call",
+    params: {
+      name: "test_run",
+      arguments: {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+      },
+    },
+  })}\n`;
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input,
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, wrongResponse);
+  assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+});
+
+test("the governed MCP launcher withholds malformed or duplicate Healer child responses", async (t) => {
+  const validResponse = '{"jsonrpc":"2.0","id":51,"result":{}}\n';
+  const scenarios = [
+    {
+      name: "malformed JSON",
+      output: "{not-json}\n",
+      expectedCode: "MCP_LAUNCHER_PROTOCOL_INVALID",
+      expectedStdout: "",
+    },
+    {
+      name: "response batch",
+      output: `[${validResponse.trim()}]\n`,
+      expectedCode: "MCP_LAUNCHER_PROTOCOL_INVALID",
+      expectedStdout: "",
+    },
+    {
+      name: "response with an extra field",
+      output: '{"extra":true,"id":51,"jsonrpc":"2.0","result":{}}\n',
+      expectedCode: "MCP_LAUNCHER_PROTOCOL_INVALID",
+      expectedStdout: "",
+    },
+    {
+      name: "duplicate terminal response",
+      output: `${validResponse}${validResponse}`,
+      expectedCode: "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+      expectedStdout: "",
+    },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-child-response-"));
+      t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+      const stagingRoot = path.join(fixtureRoot, "staging");
+      const stage = path.join(stagingRoot, "generation-fixture");
+      const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+      const configPath = path.join(workingDirectory, "playwright.config.ts");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(workingDirectory, { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.writeFile(configPath, "export default {};\n", "utf8"),
+        fs.writeFile(fakeCli, [
+          "process.stdin.once('data', () => {",
+          `  process.stdout.write(${JSON.stringify(scenario.output)});`,
+          "  setTimeout(() => process.exit(0), 25);",
+          "});",
+          "process.stdin.resume();",
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+      const token = "9b".repeat(32);
+      const snapshotDigest = "bd".repeat(32);
+      const broker = await createFakeHealerPretestBroker(t, {
+        fixtureRoot,
+        token,
+        respond(request) {
+          if (request.operation === "prepare") return { configPath, workingDirectory };
+          return {
+            arguments: {
+              locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+              projects: ["chromium"],
+            },
+            snapshotDigest,
+          };
+        },
+      });
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+          AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+          AIAUTOTEST_MCP_ROLE: "healer",
+        },
+        input: `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 51,
+          method: "tools/call",
+          params: {
+            name: "test_run",
+            arguments: {
+              locations: ["tests/generated/AUT-000001.spec.ts"],
+              projects: ["chromium"],
+            },
+          },
+        })}\n`,
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, scenario.expectedStdout, scenario.name);
+      assert.equal(result.stderr, `${scenario.expectedCode}\n`, scenario.name);
+      assert.equal(broker.errors.length, 0, broker.errors[0]?.stack || scenario.name);
+    });
+  }
+});
+
+test("the governed MCP launcher rejects every Healer JSON-RPC batch before child forwarding", async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-batch-"));
+  t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const childObservationPath = path.join(fixtureRoot, "child-batch-received.txt");
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { writeFileSync } from "node:fs";',
+      "process.stdin.once('data', (chunk) => {",
+      `  writeFileSync(${JSON.stringify(childObservationPath)}, chunk);`,
+      "  process.exit(0);",
+      "});",
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "de".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      assert.equal(request.operation, "prepare");
+      return { configPath, workingDirectory };
+    },
+  });
+  const input = `${JSON.stringify([
+    { jsonrpc: "2.0", id: 61, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 62, method: "tools/call", params: { name: "browser_snapshot", arguments: {} } },
+  ])}\n`;
+
+  const result = await runProcessWithInput(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    input,
+  });
+
+  assert.equal(result.status, 70);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare"]);
+  await assert.rejects(fs.access(childObservationPath));
+});
+
+test("the governed MCP launcher rejects removed or malformed Healer test tools before broker forwarding", async (t) => {
+  const scenarios = [
+    { name: "removed test_list", toolName: "test_list", arguments: {} },
+    { name: "unknown test tool", toolName: "test_watch", arguments: {} },
+    {
+      name: "test_run extra argument",
+      toolName: "test_run",
+      arguments: {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+        repeatEach: 2,
+      },
+    },
+    {
+      name: "test_debug empty identity",
+      toolName: "test_debug",
+      arguments: { test: { id: "", title: "fixture title" } },
+    },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-tool-invalid-"));
+      t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+      const stagingRoot = path.join(fixtureRoot, "staging");
+      const stage = path.join(stagingRoot, "generation-fixture");
+      const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+      const configPath = path.join(workingDirectory, "playwright.config.ts");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+      const childReceivedPath = path.join(fixtureRoot, "child-received.txt");
+      await Promise.all([
+        fs.mkdir(outputDirectory, { recursive: true }),
+        fs.mkdir(workingDirectory, { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.writeFile(configPath, "export default {};\n", "utf8"),
+        fs.writeFile(fakeCli, [
+          'import { writeFileSync } from "node:fs";',
+          "process.stdin.once('data', () => {",
+          `  writeFileSync(${JSON.stringify(childReceivedPath)}, "received");`,
+          "  process.exit(0);",
+          "});",
+          "process.stdin.resume();",
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"), "utf8"),
+      ]);
+      const token = "de".repeat(32);
+      const broker = await createFakeHealerPretestBroker(t, {
+        fixtureRoot,
+        token,
+        respond(request) {
+          assert.equal(request.operation, "prepare");
+          return { configPath, workingDirectory };
+        },
+      });
+      const result = await runProcessWithInput(process.execPath, [
+        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+          AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+          AIAUTOTEST_MCP_ROLE: "healer",
+        },
+        input: `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 61,
+          method: "tools/call",
+          params: { name: scenario.toolName, arguments: scenario.arguments },
+        })}\n`,
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n", scenario.name);
+      assert.equal(broker.errors.length, 0, broker.errors[0]?.stack || scenario.name);
+      assert.deepEqual(broker.requests.map(({ operation }) => operation), ["prepare"], scenario.name);
+      await assert.rejects(fs.access(childReceivedPath), scenario.name);
+    });
+  }
+});
+
+test("a broker-rejected Healer request terminates the complete Windows Playwright child tree", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-healer-tree-reject-"));
+  const stagingRoot = path.join(fixtureRoot, "staging");
+  const stage = path.join(stagingRoot, "generation-fixture");
+  const workingDirectory = path.join(stagingRoot, "healer-execution-fixture");
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  const outputDirectory = path.join(stage, ".playwright-mcp");
+  const fakeCli = path.join(fixtureRoot, "fake-playwright-cli.mjs");
+  const readyPath = path.join(fixtureRoot, "child.ready");
+  const descendantPidPath = path.join(fixtureRoot, "descendant.pid");
+  let descendantPid = null;
+  let launcher;
+  t.after(async () => {
+    try {
+      launcher?.kill("SIGTERM");
+    } catch {}
+    if (descendantPid) {
+      try {
+        process.kill(descendantPid, "SIGTERM");
+      } catch {}
+    }
+    await removeFixtureDirectory(fixtureRoot);
+  });
+  await Promise.all([
+    fs.mkdir(outputDirectory, { recursive: true }),
+    fs.mkdir(workingDirectory, { recursive: true }),
+  ]);
+  await Promise.all([
+    fs.writeFile(configPath, "export default {};\n", "utf8"),
+    fs.writeFile(fakeCli, [
+      'import { spawn } from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      'const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });',
+      `writeFileSync(${JSON.stringify(descendantPidPath)}, String(descendant.pid));`,
+      `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
+      "process.stdin.resume();",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"), "utf8"),
+  ]);
+  const token = "fa".repeat(32);
+  const broker = await createFakeHealerPretestBroker(t, {
+    fixtureRoot,
+    token,
+    respond(request) {
+      if (request.operation === "prepare") return { configPath, workingDirectory };
+      return {};
+    },
+    mutateResponse({ request, response }) {
+      if (request.operation === "prepare") return `${canonicalJson(response)}\n`;
+      const unsigned = { ...response, accepted: false, result: {} };
+      delete unsigned.mac;
+      return `${canonicalJson({ ...unsigned, mac: brokerMac(token, unsigned) })}\n`;
+    },
+  });
+  launcher = spawn(process.execPath, [
+    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    process.execPath,
+    fakeCli,
+    "run-test-mcp-server",
+  ], {
+    cwd: stage,
+    env: {
+      ...process.env,
+      AIAUTOTEST_HEALER_PRETEST_ENDPOINT: broker.endpoint,
+      AIAUTOTEST_HEALER_PRETEST_TOKEN: token,
+      AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+      AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+      AIAUTOTEST_MCP_ROLE: "healer",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  launcher.stdout.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+  launcher.stderr.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
+  await waitForFile(readyPath, 10_000);
+  descendantPid = Number(await fs.readFile(descendantPidPath, "utf8"));
+  launcher.stdin.end(`${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 71,
+    method: "tools/call",
+    params: {
+      name: "test_run",
+      arguments: {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+      },
+    },
+  })}\n`);
+  const status = await waitForClose(launcher, 15_000);
+
+  assert.equal(status, 70, Buffer.concat(stderrChunks).toString("utf8"));
+  assert.equal(Buffer.concat(stdoutChunks).length, 0);
+  assert.equal(Buffer.concat(stderrChunks).toString("utf8"), "MCP_LAUNCHER_HEALER_PRETEST_REJECTED\n");
+  assert.equal(broker.errors.length, 0, broker.errors[0]?.stack);
+  assert.equal(await waitForProcessExit(descendantPid, 5_000), true);
 });
 
 test("the governed MCP launcher rejects missing, changed, or multiply-linked Job Runner assets without fallback", {
@@ -2131,6 +3485,13 @@ async function readOfficialOpenCodeTools(fileName) {
     });
 }
 
+async function readGovernedOpenCodeTools(fileName) {
+  const tools = await readOfficialOpenCodeTools(fileName);
+  return fileName === "playwright-test-healer.agent.md"
+    ? tools.filter((tool) => tool !== "playwright-test*test_list")
+    : tools;
+}
+
 function digest(value) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
@@ -2189,6 +3550,32 @@ async function waitForCapturedBytes(chunks, expectedLength, timeoutMs) {
   throw new Error("timed out waiting for captured fixture bytes");
 }
 
+function waitForCapturedBytesOrClose(chunks, expectedLength, closePromise, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(interval);
+      clearTimeout(timeout);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const inspect = () => {
+      if (chunks.reduce((total, chunk) => total + chunk.length, 0) >= expectedLength) {
+        finish(null, { closed: false });
+      }
+    };
+    const interval = setInterval(inspect, 10);
+    const timeout = setTimeout(() => finish(new Error("timed out waiting for fixture bytes or exit")), timeoutMs);
+    closePromise.then(
+      (status) => finish(null, { closed: true, status }),
+      (error) => finish(error),
+    );
+    inspect();
+  });
+}
+
 async function readOptionalPid(filePath) {
   try {
     const value = Number(await fs.readFile(filePath, "utf8"));
@@ -2208,6 +3595,123 @@ function canonicalJson(value) {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+async function createFakeHealerPretestBroker(t, {
+  fixtureRoot,
+  mutateResponse,
+  respond,
+  token,
+}) {
+  const endpoint = process.platform === "win32"
+    ? `\\\\.\\pipe\\intranet-healer-pretest-${rawDigest(fixtureRoot).slice(0, 40)}`
+    : path.join(fixtureRoot, "healer-pretest.sock");
+  const errors = [];
+  const requests = [];
+  const sockets = new Set();
+  const server = createNetServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    const chunks = [];
+    let bytes = 0;
+    let handled = false;
+    const handleRequest = async () => {
+      if (handled) return;
+      handled = true;
+      try {
+        const source = Buffer.concat(chunks).toString("utf8");
+        assert.equal(source.includes("\r"), false);
+        assert.equal(source.endsWith("\n"), true);
+        assert.equal(source.slice(0, -1).includes("\n"), false);
+        const request = JSON.parse(source.slice(0, -1));
+        assert.equal(source, `${canonicalJson(request)}\n`);
+        assert.deepEqual(Object.keys(request).sort(), [
+          "arguments", "mac", "nonce", "operation", "schemaVersion",
+        ]);
+        assert.equal(request.schemaVersion, "intranet-opencode-healer-pretest-request.v1");
+        assert.match(request.nonce, /^[a-f0-9]{64}$/u);
+        const unsignedRequest = {
+          arguments: request.arguments,
+          nonce: request.nonce,
+          operation: request.operation,
+          schemaVersion: request.schemaVersion,
+        };
+        assert.equal(request.mac, brokerMac(token, unsignedRequest));
+        requests.push(request);
+        const result = await respond(request);
+        const unsignedResponse = {
+          accepted: true,
+          nonce: request.nonce,
+          result,
+          schemaVersion: "intranet-opencode-healer-pretest-response.v1",
+        };
+        const response = {
+          ...unsignedResponse,
+          mac: brokerMac(token, unsignedResponse),
+        };
+        const responseBytes = mutateResponse
+          ? await mutateResponse({ request, response, unsignedResponse })
+          : `${canonicalJson(response)}\n`;
+        if (responseBytes !== null) socket.end(responseBytes);
+      } catch (error) {
+        errors.push(error);
+        socket.destroy();
+      }
+    };
+    socket.on("data", (chunk) => {
+      if (handled) {
+        errors.push(new Error("broker client sent bytes after its complete request frame"));
+        socket.destroy();
+        return;
+      }
+      bytes += chunk.length;
+      if (bytes > 16 * 1024) {
+        errors.push(new Error("broker request exceeded 16 KiB"));
+        socket.destroy();
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+      const framed = Buffer.concat(chunks, bytes);
+      const newline = framed.indexOf(0x0a);
+      if (newline >= 0) {
+        if (newline !== framed.length - 1) {
+          errors.push(new Error("broker client sent residue after its request frame"));
+          socket.destroy();
+          return;
+        }
+        void handleRequest();
+      }
+    });
+    socket.once("end", () => {
+      if (!handled) errors.push(new Error("broker client ended before one complete frame"));
+    });
+    socket.once("error", (error) => errors.push(error));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(endpoint, resolve);
+  });
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    if (process.platform !== "win32") await fs.rm(endpoint, { force: true }).catch(() => {});
+  });
+  return { endpoint, errors, requests };
+}
+
+function brokerMac(token, unsignedMessage) {
+  return createHmac("sha256", Buffer.from(token, "hex"))
+    .update(canonicalJson(unsignedMessage), "utf8")
+    .digest("hex");
+}
+
+async function fileExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function runProcess(command, args, { cwd, env, timeout = 20_000 }) {

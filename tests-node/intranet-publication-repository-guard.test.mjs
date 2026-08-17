@@ -38,6 +38,7 @@ import {
   PRODUCTION_FROZEN_RC32,
   PRODUCTION_FROZEN_RC33,
   PRODUCTION_FROZEN_RC34,
+  PRODUCTION_FROZEN_RC35,
   PRODUCTION_SUPERSEDED_RC20_ATTEMPTS,
 } from "../scripts/intranet-publication-repository-guard.mjs";
 
@@ -72,6 +73,7 @@ const expectedRc32Tag = "intranet-script-core-0.1.0-rc.32";
 const expectedRc33Tag = "intranet-script-core-0.1.0-rc.33";
 const expectedRc34Tag = "intranet-script-core-0.1.0-rc.34";
 const expectedRc35Tag = "intranet-script-core-0.1.0-rc.35";
+const expectedRc36Tag = "intranet-script-core-0.1.0-rc.36";
 const gitIdentity = [
   "-c", "user.name=AIAutoTest Guard",
   "-c", "user.email=guard@example.invalid",
@@ -104,6 +106,7 @@ const frozenRc31ByFixtureRoot = new Map();
 const frozenRc32ByFixtureRoot = new Map();
 const frozenRc33ByFixtureRoot = new Map();
 const frozenRc34ByFixtureRoot = new Map();
+const frozenRc35ByFixtureRoot = new Map();
 
 function guardRepository(root, options = {}) {
   return guardRepositoryImplementation(root, {
@@ -135,6 +138,7 @@ function guardRepository(root, options = {}) {
     frozenRc32: options.frozenRc32 || frozenRc32ByFixtureRoot.get(root),
     frozenRc33: options.frozenRc33 || frozenRc33ByFixtureRoot.get(root),
     frozenRc34: options.frozenRc34 || frozenRc34ByFixtureRoot.get(root),
+    frozenRc35: options.frozenRc35 || frozenRc35ByFixtureRoot.get(root),
   });
 }
 
@@ -399,6 +403,8 @@ async function createRc8ParentDriftHistory() {
   frozenRc33ByFixtureRoot.set(fixture.root, frozenRc33);
   const frozenRc34 = await appendFrozenRc34(fixture.root, frozenRc33.commit);
   frozenRc34ByFixtureRoot.set(fixture.root, frozenRc34);
+  const frozenRc35 = await appendFrozenRc35(fixture.root, frozenRc34.commit);
+  frozenRc35ByFixtureRoot.set(fixture.root, frozenRc35);
   return {
     ...fixture,
     frozenRc8,
@@ -427,6 +433,7 @@ async function createRc8ParentDriftHistory() {
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
     alternateParent,
   };
 }
@@ -958,6 +965,18 @@ async function appendFrozenRc34(root, parent) {
   return frozenRc34;
 }
 
+async function appendFrozenRc35(root, parent) {
+  await writeEntry(root, "README.md", "# Intranet Script Core\n\nfailed rc.35 real-generation canary.\n");
+  runGit(root, ["add", "."]);
+  runGit(root, [...gitIdentity, "commit", "-m", "failed rc.35 real-generation canary"]);
+  return {
+    commit: runGit(root, ["rev-parse", "HEAD"]),
+    commitCount: 31,
+    parent,
+    tree: runGit(root, ["rev-parse", "HEAD^{tree}"]),
+  };
+}
+
 async function createValidRc16CandidateHistory({ sealed = false, entries = {} } = {}) {
   const fixture = await createFrozenRc15History();
   await writeEntry(
@@ -1167,6 +1186,8 @@ async function createFrozenRc24History(entries = {}) {
   frozenRc33ByFixtureRoot.set(fixture.root, frozenRc33);
   const frozenRc34 = await appendFrozenRc34(fixture.root, frozenRc33.commit);
   frozenRc34ByFixtureRoot.set(fixture.root, frozenRc34);
+  const frozenRc35 = await appendFrozenRc35(fixture.root, frozenRc34.commit);
+  frozenRc35ByFixtureRoot.set(fixture.root, frozenRc35);
   return {
     ...fixture,
     frozenRc24,
@@ -1180,19 +1201,20 @@ async function createFrozenRc24History(entries = {}) {
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   };
 }
 
-async function createValidRc35CandidateHistory({ sealed = false, entries = {} } = {}) {
+async function createValidRc36CandidateHistory({ sealed = false, entries = {} } = {}) {
   const fixture = await createFrozenRc24History();
-  await writeEntry(fixture.root, "README.md", "# Intranet Script Core\n\nrc.35 fix-forward candidate.\n");
+  await writeEntry(fixture.root, "README.md", "# Intranet Script Core\n\nrc.36 fix-forward candidate.\n");
   for (const [relativePath, content] of Object.entries(entries)) {
     await writeEntry(fixture.root, relativePath, content);
   }
   runGit(fixture.root, ["add", "."]);
-  runGit(fixture.root, [...gitIdentity, "commit", "-m", "rc.35 fix-forward candidate"]);
+  runGit(fixture.root, [...gitIdentity, "commit", "-m", "rc.36 fix-forward candidate"]);
   if (sealed) {
-    runGit(fixture.root, [...gitIdentity, "tag", "-a", expectedRc35Tag, "-m", "rc.35 prerelease"]);
+    runGit(fixture.root, [...gitIdentity, "tag", "-a", expectedRc36Tag, "-m", "rc.36 prerelease"]);
   }
   return fixture;
 }
@@ -1235,6 +1257,13 @@ async function createRc34HeadDriftHistory() {
   );
   runGit(fixture.root, ["add", "."]);
   runGit(fixture.root, [...gitIdentity, "commit", "-m", "unauthorized thirtieth-commit rc.34 child"]);
+  await writeEntry(
+    fixture.root,
+    "README.md",
+    "# Intranet Script Core\n\nunauthorized thirty-first-commit rc.35 child.\n",
+  );
+  runGit(fixture.root, ["add", "."]);
+  runGit(fixture.root, [...gitIdentity, "commit", "-m", "unauthorized thirty-first-commit rc.35 child"]);
   return { ...fixture, alternateHead: runGit(fixture.root, ["rev-parse", "HEAD"]) };
 }
 
@@ -1270,6 +1299,7 @@ async function withCandidateFixture(entries, action) {
     frozenRc32ByFixtureRoot.delete(fixture.root);
     frozenRc33ByFixtureRoot.delete(fixture.root);
     frozenRc34ByFixtureRoot.delete(fixture.root);
+    frozenRc35ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -1828,8 +1858,8 @@ async function withFrozenRc27Fixture(entries, action) {
   return withFrozenRc26Fixture(entries, action);
 }
 
-async function withRc35CandidateFixture(options, action) {
-  const fixture = await createValidRc35CandidateHistory(options);
+async function withRc36CandidateFixture(options, action) {
+  const fixture = await createValidRc36CandidateHistory(options);
   try {
     await action(fixture);
   } finally {
@@ -1860,9 +1890,12 @@ async function withRc35CandidateFixture(options, action) {
     frozenRc32ByFixtureRoot.delete(fixture.root);
     frozenRc33ByFixtureRoot.delete(fixture.root);
     frozenRc34ByFixtureRoot.delete(fixture.root);
+    frozenRc35ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
+
+const withRc35CandidateFixture = withRc36CandidateFixture;
 
 async function withRc34HeadDriftFixture(action) {
   const fixture = await createRc34HeadDriftHistory();
@@ -1896,6 +1929,7 @@ async function withRc34HeadDriftFixture(action) {
     frozenRc32ByFixtureRoot.delete(fixture.root);
     frozenRc33ByFixtureRoot.delete(fixture.root);
     frozenRc34ByFixtureRoot.delete(fixture.root);
+    frozenRc35ByFixtureRoot.delete(fixture.root);
     await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
@@ -2094,10 +2128,10 @@ test("the production policy freezes published identities through rc.32 and faile
   ]);
 });
 
-test("the current production repository satisfies its actual rc.35 lifecycle stage", () => {
+test("the current production repository satisfies its actual rc.36 lifecycle stage", () => {
   const report = guardRepositoryImplementation(productionRepositoryRoot);
-  const hasCurrentCandidateTag = report.repository.tags.some(({ name }) => name === expectedRc35Tag);
-  const expectedLifecycleStage = report.repository.head === PRODUCTION_FROZEN_RC34.commit
+  const hasCurrentCandidateTag = report.repository.tags.some(({ name }) => name === expectedRc36Tag);
+  const expectedLifecycleStage = report.repository.head === PRODUCTION_FROZEN_RC35.commit
     ? "pre-candidate"
     : hasCurrentCandidateTag
       ? "candidate-sealed"
@@ -2142,6 +2176,9 @@ test("the current production repository satisfies its actual rc.35 lifecycle sta
   assert.equal(report.repository.frozenRc34Exists, true);
   assert.deepEqual(report.repository.frozenRc34Parents, [PRODUCTION_FROZEN_RC33.commit]);
   assert.equal(report.repository.frozenRc34Tree, PRODUCTION_FROZEN_RC34.tree);
+  assert.equal(report.repository.frozenRc35Exists, true);
+  assert.deepEqual(report.repository.frozenRc35Parents, [PRODUCTION_FROZEN_RC34.commit]);
+  assert.equal(report.repository.frozenRc35Tree, PRODUCTION_FROZEN_RC35.tree);
   assert.deepEqual(report.policy.frozenRc23, PRODUCTION_FROZEN_RC23);
   assert.deepEqual(report.policy.frozenRc24, PRODUCTION_FROZEN_RC24);
   assert.deepEqual(report.policy.frozenRc25, PRODUCTION_FROZEN_RC25);
@@ -2154,9 +2191,10 @@ test("the current production repository satisfies its actual rc.35 lifecycle sta
   assert.deepEqual(report.policy.frozenRc32, PRODUCTION_FROZEN_RC32);
   assert.deepEqual(report.policy.frozenRc33, PRODUCTION_FROZEN_RC33);
   assert.deepEqual(report.policy.frozenRc34, PRODUCTION_FROZEN_RC34);
-  assert.deepEqual(report.policy.currentRc35, {
-    expectedParent: PRODUCTION_FROZEN_RC34.commit,
-    expectedTag: expectedRc35Tag,
+  assert.deepEqual(report.policy.frozenRc35, PRODUCTION_FROZEN_RC35);
+  assert.deepEqual(report.policy.currentRc36, {
+    expectedParent: PRODUCTION_FROZEN_RC35.commit,
+    expectedTag: expectedRc36Tag,
   });
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc24Tag), false);
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc25Tag), true);
@@ -2169,19 +2207,20 @@ test("the current production repository satisfies its actual rc.35 lifecycle sta
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc32Tag), true);
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc33Tag), false);
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc34Tag), false);
+  assert.equal(report.repository.tags.some(({ name }) => name === expectedRc35Tag), false);
 
   if (report.repository.stage === "pre-candidate") {
-    assert.equal(report.repository.commitCount, 30);
-    assert.equal(report.repository.head, PRODUCTION_FROZEN_RC34.commit);
-    assert.deepEqual(report.repository.headParents, [PRODUCTION_FROZEN_RC33.commit]);
-    assert.equal(report.repository.currentRc35, null);
+    assert.equal(report.repository.commitCount, 31);
+    assert.equal(report.repository.head, PRODUCTION_FROZEN_RC35.commit);
+    assert.deepEqual(report.repository.headParents, [PRODUCTION_FROZEN_RC34.commit]);
+    assert.equal(report.repository.currentRc36, null);
     assert.equal(hasCurrentCandidateTag, false);
   } else {
-    assert.equal(report.repository.commitCount, 31);
-    assert.deepEqual(report.repository.headParents, [PRODUCTION_FROZEN_RC34.commit]);
-    assert.equal(report.repository.currentRc35.commit, report.repository.head);
-    assert.deepEqual(report.repository.currentRc35.parents, [PRODUCTION_FROZEN_RC34.commit]);
-    assert.equal(report.repository.currentRc35.tag === null, report.repository.stage === "candidate-draft");
+    assert.equal(report.repository.commitCount, 32);
+    assert.deepEqual(report.repository.headParents, [PRODUCTION_FROZEN_RC35.commit]);
+    assert.equal(report.repository.currentRc36.commit, report.repository.head);
+    assert.deepEqual(report.repository.currentRc36.parents, [PRODUCTION_FROZEN_RC35.commit]);
+    assert.equal(report.repository.currentRc36.tag === null, report.repository.stage === "candidate-draft");
     assert.equal(
       hasCurrentCandidateTag,
       report.repository.stage === "candidate-sealed",
@@ -2222,7 +2261,16 @@ test("the committed rc.33 failure remains the untagged frozen parent for rc.34",
   assert.equal(report.repository.tags.some(({ name }) => name === expectedRc33Tag), false);
 });
 
-test("the rc.34 failed-canary identity is frozen for rc.35 governance", () => {
+test("the rc.35 failed-canary identity is frozen for rc.36 governance", () => {
+  assert.deepEqual(PRODUCTION_FROZEN_RC35, {
+    commit: "08d4ca928d4eec5e96506cdaf726c64f14837924",
+    commitCount: 31,
+    parent: "c429bf69ea24a3a5325789701fca52faae9b0568",
+    tree: "b2d7f3c2a5fe53bc69c56ed7d3eee1f17b85ef55",
+  });
+});
+
+test("the rc.34 failed-canary identity remains frozen in rc.36 governance", () => {
   assert.deepEqual(PRODUCTION_FROZEN_RC34, {
     candidateMirrorTagObject: "9475247804a232d4f7e5867f8cd01a2d77ef8a25",
     commit: "c429bf69ea24a3a5325789701fca52faae9b0568",
@@ -2231,7 +2279,7 @@ test("the rc.34 failed-canary identity is frozen for rc.35 governance", () => {
   });
 });
 
-test("the repository guard preserves published history and failed releases inside rc.35 pre-candidate", async () => {
+test("the repository guard preserves published history and failed releases inside rc.36 pre-candidate", async () => {
   await withFrozenRc15Fixture({}, async ({
     root,
     frozenRc4,
@@ -2257,6 +2305,7 @@ test("the repository guard preserves published history and failed releases insid
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   }) => {
     const report = guardRepository(root, {
       frozenRc4,
@@ -2282,11 +2331,12 @@ test("the repository guard preserves published history and failed releases insid
       frozenRc32,
       frozenRc33,
       frozenRc34,
+      frozenRc35,
     });
     assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.head, frozenRc34.commit);
-    assert.equal(report.repository.commitCount, 30);
+    assert.equal(report.repository.head, frozenRc35.commit);
+    assert.equal(report.repository.commitCount, 31);
     assert.deepEqual(report.repository.frozenRc14Parents, [frozenRc14.parent]);
     assert.equal(report.repository.frozenRc14Tree, frozenRc14.tree);
     assert.deepEqual(report.repository.frozenRc15Parents, [frozenRc15.parent]);
@@ -2347,6 +2397,9 @@ test("the repository guard preserves published history and failed releases insid
     assert.deepEqual(report.repository.frozenRc34Parents, [frozenRc33.commit]);
     assert.equal(report.repository.frozenRc34Tree, frozenRc34.tree);
     assert.deepEqual(report.policy.frozenRc34, frozenRc34);
+    assert.deepEqual(report.repository.frozenRc35Parents, [frozenRc34.commit]);
+    assert.equal(report.repository.frozenRc35Tree, frozenRc35.tree);
+    assert.deepEqual(report.policy.frozenRc35, frozenRc35);
   });
 });
 
@@ -2358,7 +2411,7 @@ test("the repository guard rejects frozen rc.18 as an incomplete pre-candidate h
     assert.equal(report.repository.head, frozenRc18.commit);
     assert.deepEqual(report.violations, [{
       code: "HISTORY_COMMIT_COUNT_MISMATCH",
-      expected: 30,
+      expected: 31,
       actual: 15,
     }]);
   });
@@ -2380,7 +2433,7 @@ test("the repository guard rejects any authoritative rc.13 tag ref", async () =>
   });
 });
 
-test("the repository guard rejects canonical failed rc.20 alone as an incomplete rc.35 pre-candidate", async () => {
+test("the repository guard rejects canonical failed rc.20 alone as an incomplete rc.36 pre-candidate", async () => {
   await withFrozenRc20Fixture({}, async ({
     root,
     frozenRc4,
@@ -2419,7 +2472,7 @@ test("the repository guard rejects canonical failed rc.20 alone as an incomplete
     assert.equal(report.repository.frozenRc20Tree, frozenRc20.tree);
     assert.deepEqual(report.violations, [{
       code: "HISTORY_COMMIT_COUNT_MISMATCH",
-      expected: 30,
+      expected: 31,
       actual: 16,
     }]);
     assert.deepEqual(report.policy.frozenRc20, frozenRc20);
@@ -2435,27 +2488,27 @@ test("the repository guard rejects canonical failed rc.20 alone as an incomplete
   });
 });
 
-test("the repository guard accepts an untagged rc.35 sole child of frozen failed rc.34 as candidate-draft", async () => {
-  await withRc35CandidateFixture({ sealed: false }, async ({
+test("the repository guard accepts an untagged rc.36 sole child of frozen failed rc.35 as candidate-draft", async () => {
+  await withRc36CandidateFixture({ sealed: false }, async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc34,
+    frozenRc35,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.stage, "candidate-draft");
-    assert.equal(report.repository.commitCount, 31);
-    assert.deepEqual(report.repository.headParents, [frozenRc34.commit]);
-    assert.deepEqual(report.repository.currentRc35, {
+    assert.equal(report.repository.commitCount, 32);
+    assert.deepEqual(report.repository.headParents, [frozenRc35.commit]);
+    assert.deepEqual(report.repository.currentRc36, {
       commit: report.repository.head,
-      parents: [frozenRc34.commit],
+      parents: [frozenRc35.commit],
       tag: null,
     });
-    assert.deepEqual(report.policy.currentRc35, {
-      expectedParent: frozenRc34.commit,
-      expectedTag: expectedRc35Tag,
+    assert.deepEqual(report.policy.currentRc36, {
+      expectedParent: frozenRc35.commit,
+      expectedTag: expectedRc36Tag,
     });
     assert.equal(report.repository.tags.some(({ name }) => name === expectedRc20Tag), false);
     assert.equal(report.repository.tags.some(({ name }) => name === expectedRc21Tag), true);
@@ -2473,31 +2526,32 @@ test("the repository guard accepts an untagged rc.35 sole child of frozen failed
     assert.equal(report.repository.tags.some(({ name }) => name === expectedRc33Tag), false);
     assert.equal(report.repository.tags.some(({ name }) => name === expectedRc34Tag), false);
     assert.equal(report.repository.tags.some(({ name }) => name === expectedRc35Tag), false);
+    assert.equal(report.repository.tags.some(({ name }) => name === expectedRc36Tag), false);
   });
 });
 
-test("the repository guard accepts the same rc.35 commit with the exact annotated tag as candidate-sealed", async () => {
+test("the repository guard accepts the same rc.36 commit with the exact annotated tag as candidate-sealed", async () => {
   await withRc35CandidateFixture({ sealed: true }, async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc34,
+    frozenRc35,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.stage, "candidate-sealed");
-    assert.equal(report.repository.commitCount, 31);
-    const rc35Tag = report.repository.tags.find(({ name }) => name === expectedRc35Tag);
-    assert.deepEqual(report.repository.currentRc35, {
+    assert.equal(report.repository.commitCount, 32);
+    const rc36Tag = report.repository.tags.find(({ name }) => name === expectedRc36Tag);
+    assert.deepEqual(report.repository.currentRc36, {
       commit: report.repository.head,
-      parents: [frozenRc34.commit],
-      tag: rc35Tag,
+      parents: [frozenRc35.commit],
+      tag: rc36Tag,
     });
-    assert.equal(rc35Tag.objectType, "tag");
-    assert.equal(rc35Tag.embeddedTagName, expectedRc35Tag);
-    assert.equal(rc35Tag.targetObjectType, "commit");
-    assert.equal(rc35Tag.targetObjectId, report.repository.head);
+    assert.equal(rc36Tag.objectType, "tag");
+    assert.equal(rc36Tag.embeddedTagName, expectedRc36Tag);
+    assert.equal(rc36Tag.targetObjectType, "commit");
+    assert.equal(rc36Tag.targetObjectId, report.repository.head);
     assert.deepEqual(report.repository.tags.map(({ name }) => name), [
       expectedRc4Tag,
       expectedRc5Tag,
@@ -2520,17 +2574,17 @@ test("the repository guard accepts the same rc.35 commit with the exact annotate
       expectedRc27Tag,
       expectedRc31Tag,
       expectedRc32Tag,
-      expectedRc35Tag,
+      expectedRc36Tag,
     ]);
   });
 });
 
-test("the repository guard rejects a lightweight rc.35 candidate tag", async () => {
+test("the repository guard rejects a lightweight rc.36 candidate tag", async () => {
   await withRc35CandidateFixture({ sealed: false }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    runGit(root, ["tag", expectedRc35Tag, "HEAD"]);
+    runGit(root, ["tag", expectedRc36Tag, "HEAD"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
-    assert.deepEqual(report.violations, [{ code: "RC35_TAG_NOT_ANNOTATED", tag: expectedRc35Tag }]);
+    assert.deepEqual(report.violations, [{ code: "RC36_TAG_NOT_ANNOTATED", tag: expectedRc36Tag }]);
   });
 });
 
@@ -2569,7 +2623,28 @@ test("the repository guard rejects every authoritative rc.34 tag ref", async () 
   });
 });
 
-test("the repository guard rejects published rc.21 alone as an incomplete rc.35 pre-candidate", async () => {
+test("the repository guard rejects every authoritative rc.35 tag ref", async () => {
+  await withRc36CandidateFixture({ sealed: false }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc35,
+  }) => {
+    runGit(root, [
+      ...gitIdentity,
+      "tag", "-a", expectedRc35Tag, frozenRc35.commit, "-m", "forbidden authoritative rc.35 tag",
+    ]);
+    const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "RC35_TAG_REF_FORBIDDEN",
+      tag: expectedRc35Tag,
+    }]);
+  });
+});
+
+test("the repository guard rejects published rc.21 alone as an incomplete rc.36 pre-candidate", async () => {
   await withRc21CandidateFixture({ sealed: true }, async ({
     root,
     frozenRc4,
@@ -2597,16 +2672,16 @@ test("the repository guard rejects published rc.21 alone as an incomplete rc.35 
     assert.deepEqual(report.repository.frozenRc21Parents, [frozenRc20.commit]);
     assert.equal(report.repository.frozenRc21Tree, frozenRc21.tree);
     assert.deepEqual(report.policy.frozenRc21, frozenRc21);
-    assert.equal(report.repository.currentRc35, null);
+    assert.equal(report.repository.currentRc36, null);
     assert.deepEqual(report.violations, [{
       code: "HISTORY_COMMIT_COUNT_MISMATCH",
-      expected: 30,
+      expected: 31,
       actual: 17,
     }]);
   });
 });
 
-test("the repository guard treats the exact frozen failed rc.34 identity as the rc.35 pre-candidate", async () => {
+test("the repository guard treats the exact frozen failed rc.35 identity as the rc.36 pre-candidate", async () => {
   await withFrozenRc22Fixture({}, async ({
     root,
     frozenRc4,
@@ -2626,12 +2701,13 @@ test("the repository guard treats the exact frozen failed rc.34 identity as the 
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.commitCount, 30);
-    assert.equal(report.repository.head, frozenRc34.commit);
+    assert.equal(report.repository.commitCount, 31);
+    assert.equal(report.repository.head, frozenRc35.commit);
     assert.deepEqual(report.repository.frozenRc22Parents, [frozenRc21.commit]);
     assert.equal(report.repository.frozenRc22Tree, frozenRc22.tree);
     assert.deepEqual(report.policy.frozenRc22, frozenRc22);
@@ -2671,10 +2747,13 @@ test("the repository guard treats the exact frozen failed rc.34 identity as the 
     assert.deepEqual(report.repository.frozenRc34Parents, [frozenRc33.commit]);
     assert.equal(report.repository.frozenRc34Tree, frozenRc34.tree);
     assert.deepEqual(report.policy.frozenRc34, frozenRc34);
-    assert.equal(report.repository.currentRc35, null);
-    assert.deepEqual(report.policy.currentRc35, {
-      expectedParent: frozenRc34.commit,
-      expectedTag: expectedRc35Tag,
+    assert.deepEqual(report.repository.frozenRc35Parents, [frozenRc34.commit]);
+    assert.equal(report.repository.frozenRc35Tree, frozenRc35.tree);
+    assert.deepEqual(report.policy.frozenRc35, frozenRc35);
+    assert.equal(report.repository.currentRc36, null);
+    assert.deepEqual(report.policy.currentRc36, {
+      expectedParent: frozenRc35.commit,
+      expectedTag: expectedRc36Tag,
     });
   });
 });
@@ -2759,6 +2838,8 @@ test("the repository guard rejects frozen rc.22 unless frozen rc.21 is its direc
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -2899,6 +2980,8 @@ test("the repository guard binds frozen rc.23 directly to frozen rc.22", async (
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -3122,6 +3205,8 @@ test("the repository guard binds frozen failed rc.24 directly to published rc.23
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -3407,6 +3492,8 @@ test("the repository guard binds frozen rc.20 directly to frozen rc.18", async (
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -3474,6 +3561,8 @@ test("the repository guard rejects frozen rc.21 unless canonical rc.20 is its di
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -3499,7 +3588,7 @@ test("the repository guard rejects frozen rc.21 unless canonical rc.20 is its di
   });
 });
 
-test("the repository guard rejects a multi-parent rc.35 commit", async () => {
+test("the repository guard rejects a multi-parent rc.36 commit", async () => {
   await withFrozenRc22Fixture({}, async ({
     root,
     frozenRc4,
@@ -3516,13 +3605,14 @@ test("the repository guard rejects a multi-parent rc.35 commit", async () => {
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   }) => {
     const mergeHead = runGit(root, [
       ...gitIdentity,
       "commit-tree", "HEAD^{tree}",
+      "-p", frozenRc35.commit,
       "-p", frozenRc34.commit,
-      "-p", frozenRc33.commit,
-      "-m", "forbidden multi-parent rc.35",
+      "-m", "forbidden multi-parent rc.36",
     ]);
     runGit(root, ["reset", "--hard", mergeHead]);
     const report = guardRepository(root, {
@@ -3539,7 +3629,7 @@ test("the repository guard rejects a multi-parent rc.35 commit", async () => {
   });
 });
 
-test("the repository guard rejects rc.35 unless frozen failed rc.34 is its sole direct parent", async () => {
+test("the repository guard rejects rc.36 unless frozen failed rc.35 is its sole direct parent", async () => {
   await withFrozenRc22Fixture({}, async ({
     root,
     frozenRc4,
@@ -3558,21 +3648,22 @@ test("the repository guard rejects rc.35 unless frozen failed rc.34 is its sole 
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   }) => {
-    runGit(root, ["checkout", "--detach", frozenRc33.commit]);
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized rc.34 sibling.\n");
+    runGit(root, ["checkout", "--detach", frozenRc34.commit]);
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized rc.35 sibling.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized rc.34 sibling"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized rc.35 sibling"]);
     const alternateParent = runGit(root, ["rev-parse", "HEAD"]);
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nrc.35 with wrong direct parent.\n");
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nrc.36 with wrong direct parent.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "rc.35 with wrong direct parent"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "rc.36 with wrong direct parent"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.repository.stage, "candidate-draft");
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_PARENT_COMMIT_MISMATCH",
-      expected: frozenRc34.commit,
+      code: "RC36_PARENT_COMMIT_MISMATCH",
+      expected: frozenRc35.commit,
       actual: alternateParent,
     }]);
   });
@@ -3587,7 +3678,7 @@ test("the repository guard rejects frozen rc.12 as an incomplete pre-candidate h
     assert.equal(report.repository.commitCount, 9);
     assert.deepEqual(report.violations, [{
       code: "HISTORY_COMMIT_COUNT_MISMATCH",
-      expected: 30,
+      expected: 31,
       actual: 9,
     }]);
   });
@@ -3624,7 +3715,7 @@ test("the repository guard rejects frozen rc.11 as an incomplete pre-candidate h
     assert.equal(report.repository.commitCount, 8);
     assert.deepEqual(report.violations, [{
       code: "HISTORY_COMMIT_COUNT_MISMATCH",
-      expected: 30,
+      expected: 31,
       actual: 8,
     }]);
   });
@@ -3678,7 +3769,7 @@ test("the repository guard rejects a recreated frozen rc.11 annotated tag object
   });
 });
 
-test("the repository guard preserves the exact rc.4 through frozen failed rc.34 ancestry", async () => {
+test("the repository guard preserves the exact rc.4 through frozen failed rc.35 ancestry", async () => {
   await withCandidateFixture({}, async ({
     root,
     frozenRc4,
@@ -3711,12 +3802,13 @@ test("the repository guard preserves the exact rc.4 through frozen failed rc.34 
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, true, JSON.stringify(report.violations));
     assert.equal(report.repository.root, root);
     assert.equal(report.repository.stage, "pre-candidate");
-    assert.equal(report.repository.commitCount, 30);
+    assert.equal(report.repository.commitCount, 31);
     assert.equal(report.repository.rootCommit, frozenRc4.commit);
     assert.equal(report.repository.rootTree, frozenRc4.tree);
     assert.deepEqual(report.repository.frozenRc5Parents, [frozenRc4.commit]);
@@ -3757,9 +3849,11 @@ test("the repository guard preserves the exact rc.4 through frozen failed rc.34 
     assert.deepEqual(report.repository.frozenRc33Parents, [frozenRc32.commit]);
     assert.equal(report.repository.frozenRc33Tree, frozenRc33.tree);
     assert.deepEqual(report.repository.frozenRc34Parents, [frozenRc33.commit]);
+    assert.deepEqual(report.repository.frozenRc35Parents, [frozenRc34.commit]);
     assert.equal(report.repository.frozenRc34Tree, frozenRc34.tree);
-    assert.deepEqual(report.repository.headParents, [frozenRc33.commit]);
-    assert.equal(report.repository.head, frozenRc34.commit);
+    assert.equal(report.repository.frozenRc35Tree, frozenRc35.tree);
+    assert.deepEqual(report.repository.headParents, [frozenRc34.commit]);
+    assert.equal(report.repository.head, frozenRc35.commit);
     assert.deepEqual(
       report.repository.tags.map(({ name }) => name),
       [
@@ -3856,6 +3950,8 @@ test("the repository guard rejects rc.12 unless frozen rc.11 is its direct paren
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -3992,6 +4088,8 @@ test("the repository guard rejects rc.13 unless frozen rc.12 is its sole direct 
     frozenRc33ByFixtureRoot.set(root, frozenRc33);
     const frozenRc34 = await appendFrozenRc34(root, frozenRc33.commit);
     frozenRc34ByFixtureRoot.set(root, frozenRc34);
+    const frozenRc35 = await appendFrozenRc35(root, frozenRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, frozenRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -4117,6 +4215,8 @@ test("the repository guard rejects rc.14 unless frozen rc.13 is its sole direct 
     frozenRc33ByFixtureRoot.set(root, driftedRc33);
     const driftedRc34 = await appendFrozenRc34(root, driftedRc33.commit);
     frozenRc34ByFixtureRoot.set(root, driftedRc34);
+    const driftedRc35 = await appendFrozenRc35(root, driftedRc34.commit);
+    frozenRc35ByFixtureRoot.set(root, driftedRc35);
     const report = guardRepository(root, {
       frozenRc4,
       frozenRc5,
@@ -4195,7 +4295,7 @@ test("the repository guard rejects drift in the frozen rc.9 tag direct commit ta
   });
 });
 
-test("the repository guard reports a thirtieth-commit rc.34 HEAD drift as pre-candidate", async () => {
+test("the repository guard reports a pre-rc.36 HEAD drift as pre-candidate", async () => {
   await withRc34HeadDriftFixture(async ({
     root,
     frozenRc4,
@@ -4206,14 +4306,15 @@ test("the repository guard reports a thirtieth-commit rc.34 HEAD drift as pre-ca
     frozenRc32,
     frozenRc33,
     frozenRc34,
+    frozenRc35,
     alternateHead,
   }) => {
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.repository.stage, "pre-candidate");
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC34_PRE_CANDIDATE_HEAD_MISMATCH",
-      expected: frozenRc34.commit,
+      code: "RC35_PRE_CANDIDATE_HEAD_MISMATCH",
+      expected: frozenRc35.commit,
       actual: alternateHead,
     }]);
   });
@@ -4622,13 +4723,13 @@ test("the repository guard rejects a moved recreation of the frozen rc.7 tag", a
   });
 });
 
-test("the repository guard rejects an rc.35 tag without its thirty-first commit", async () => {
+test("the repository guard rejects an rc.36 tag without its thirty-second commit", async () => {
   await withFrozenRc23Fixture({}, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    runGit(root, [...gitIdentity, "tag", "-a", expectedRc35Tag, "-m", "rc.35 without commit"]);
+    runGit(root, [...gitIdentity, "tag", "-a", expectedRc36Tag, "-m", "rc.36 without commit"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_PRE_CANDIDATE_TAG_SET_MISMATCH",
+      code: "RC36_PRE_CANDIDATE_TAG_SET_MISMATCH",
       expected: [
         expectedRc4Tag,
         expectedRc5Tag,
@@ -4674,7 +4775,7 @@ test("the repository guard rejects an rc.35 tag without its thirty-first commit"
         expectedRc27Tag,
         expectedRc31Tag,
         expectedRc32Tag,
-        expectedRc35Tag,
+        expectedRc36Tag,
       ],
     }]);
   });
@@ -5778,8 +5879,8 @@ test("the repository guard rejects drift in the frozen failed rc.34 commit ident
       { code: "RC34_COMMIT_MISSING", expected: missingCommit },
       {
         code: "RC35_PARENT_COMMIT_MISMATCH",
-        expected: missingCommit,
-        actual: frozenRc34.commit,
+        expected: [missingCommit],
+        actual: [frozenRc34.commit],
       },
     ]);
   });
@@ -5834,37 +5935,113 @@ test("the repository guard binds frozen failed rc.34 directly to frozen failed r
   });
 });
 
-test("the repository guard rejects an rc.35 ref whose annotated object embeds another name", async () => {
+test("the repository guard rejects drift in the frozen failed rc.35 commit identity", async () => {
+  await withRc36CandidateFixture({ sealed: false }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc35,
+  }) => {
+    const missingCommit = "0".repeat(40);
+    const report = guardRepository(root, {
+      frozenRc4,
+      frozenRc5,
+      frozenRc6,
+      frozenRc35: { ...frozenRc35, commit: missingCommit },
+    });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [
+      { code: "RC35_COMMIT_MISSING", expected: missingCommit },
+      {
+        code: "RC36_PARENT_COMMIT_MISMATCH",
+        expected: missingCommit,
+        actual: frozenRc35.commit,
+      },
+    ]);
+  });
+});
+
+test("the repository guard rejects drift in the frozen failed rc.35 tree identity", async () => {
+  await withRc36CandidateFixture({ sealed: false }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc35,
+  }) => {
+    const expectedTree = "0".repeat(40);
+    const report = guardRepository(root, {
+      frozenRc4,
+      frozenRc5,
+      frozenRc6,
+      frozenRc35: { ...frozenRc35, tree: expectedTree },
+    });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "RC35_TREE_MISMATCH",
+      expected: expectedTree,
+      actual: frozenRc35.tree,
+    }]);
+  });
+});
+
+test("the repository guard binds frozen failed rc.35 directly to frozen failed rc.34", async () => {
+  await withRc36CandidateFixture({ sealed: false }, async ({
+    root,
+    frozenRc4,
+    frozenRc5,
+    frozenRc6,
+    frozenRc33,
+    frozenRc34,
+    frozenRc35,
+  }) => {
+    const report = guardRepository(root, {
+      frozenRc4,
+      frozenRc5,
+      frozenRc6,
+      frozenRc35: { ...frozenRc35, parent: frozenRc33.commit },
+    });
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.violations, [{
+      code: "RC35_PARENT_COMMIT_MISMATCH",
+      expected: [frozenRc34.commit],
+      actual: [frozenRc34.commit],
+    }]);
+  });
+});
+
+test("the repository guard rejects an rc.36 ref whose annotated object embeds another name", async () => {
   await withRc35CandidateFixture({ sealed: true }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    const wrongTagName = "wrong-rc35-object-name";
-    runGit(root, [...gitIdentity, "tag", "-a", wrongTagName, "-m", "wrong rc.35 embedded name"]);
+    const wrongTagName = "wrong-rc36-object-name";
+    runGit(root, [...gitIdentity, "tag", "-a", wrongTagName, "-m", "wrong rc.36 embedded name"]);
     const wrongTagObject = runGit(root, ["rev-parse", `refs/tags/${wrongTagName}`]);
-    runGit(root, ["update-ref", `refs/tags/${expectedRc35Tag}`, wrongTagObject]);
+    runGit(root, ["update-ref", `refs/tags/${expectedRc36Tag}`, wrongTagObject]);
     runGit(root, ["tag", "-d", wrongTagName]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_TAG_NAME_MISMATCH",
-      tag: expectedRc35Tag,
-      expected: expectedRc35Tag,
+      code: "RC36_TAG_NAME_MISMATCH",
+      tag: expectedRc36Tag,
+      expected: expectedRc36Tag,
       actual: wrongTagName,
     }]);
   });
 });
 
-test("the repository guard rejects an rc.35 annotated tag that directly targets another tag", async () => {
+test("the repository guard rejects an rc.36 annotated tag that directly targets another tag", async () => {
   await withRc35CandidateFixture({ sealed: true }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
     const head = runGit(root, ["rev-parse", "HEAD"]);
-    const innerTagName = "rc35-inner-tag";
-    runGit(root, [...gitIdentity, "tag", "-a", innerTagName, "-m", "inner rc.35 target"]);
+    const innerTagName = "rc36-inner-tag";
+    runGit(root, [...gitIdentity, "tag", "-a", innerTagName, "-m", "inner rc.36 target"]);
     const innerTagObject = runGit(root, ["rev-parse", `refs/tags/${innerTagName}`]);
-    runGit(root, [...gitIdentity, "tag", "-f", "-a", expectedRc35Tag, innerTagName, "-m", "nested rc.35 tag"]);
+    runGit(root, [...gitIdentity, "tag", "-f", "-a", expectedRc36Tag, innerTagName, "-m", "nested rc.36 tag"]);
     runGit(root, ["tag", "-d", innerTagName]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_TAG_TARGET_MISMATCH",
-      tag: expectedRc35Tag,
+      code: "RC36_TAG_TARGET_MISMATCH",
+      tag: expectedRc36Tag,
       expectedType: "commit",
       actualType: "tag",
       expectedObject: head,
@@ -5873,52 +6050,52 @@ test("the repository guard rejects an rc.35 annotated tag that directly targets 
   });
 });
 
-test("the repository guard rejects an rc.35 annotated tag moved away from HEAD", async () => {
+test("the repository guard rejects an rc.36 annotated tag moved away from HEAD", async () => {
   await withRc35CandidateFixture({ sealed: true }, async ({
     root,
     frozenRc4,
     frozenRc5,
     frozenRc6,
-    frozenRc34,
+    frozenRc35,
   }) => {
     const head = runGit(root, ["rev-parse", "HEAD"]);
     runGit(root, [
       ...gitIdentity,
-      "tag", "-f", "-a", expectedRc35Tag, frozenRc34.commit, "-m", "moved rc.35 tag",
+      "tag", "-f", "-a", expectedRc36Tag, frozenRc35.commit, "-m", "moved rc.36 tag",
     ]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_TAG_COMMIT_MISMATCH",
-      tag: expectedRc35Tag,
+      code: "RC36_TAG_COMMIT_MISMATCH",
+      tag: expectedRc36Tag,
       expected: head,
-      actual: frozenRc34.commit,
+      actual: frozenRc35.commit,
     }]);
   });
 });
 
-test("the repository guard rejects an extra thirty-second commit after rc.35", async () => {
+test("the repository guard rejects an extra thirty-third commit after rc.36", async () => {
   await withRc35CandidateFixture({ sealed: false }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
-    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized thirty-second commit.\n");
+    await writeEntry(root, "README.md", "# Intranet Script Core\n\nunauthorized thirty-third commit.\n");
     runGit(root, ["add", "README.md"]);
-    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized thirty-second commit"]);
+    runGit(root, [...gitIdentity, "commit", "-m", "unauthorized thirty-third commit"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_EXTRA_COMMIT",
-      expected: 31,
-      actual: 32,
+      code: "RC36_EXTRA_COMMIT",
+      expected: 32,
+      actual: 33,
     }]);
   });
 });
 
-test("the repository guard rejects any tag outside the exact rc.35 candidate-draft set", async () => {
+test("the repository guard rejects any tag outside the exact rc.36 candidate-draft set", async () => {
   await withRc35CandidateFixture({ sealed: false }, async ({ root, frozenRc4, frozenRc5, frozenRc6 }) => {
     runGit(root, [...gitIdentity, "tag", "-a", "unexpected-tag", "-m", "unexpected"]);
     const report = guardRepository(root, { frozenRc4, frozenRc5, frozenRc6 });
     assert.equal(report.ok, false);
     assert.deepEqual(report.violations, [{
-      code: "RC35_TAG_SET_MISMATCH",
+      code: "RC36_TAG_SET_MISMATCH",
       expected: [
         expectedRc4Tag,
         expectedRc5Tag,

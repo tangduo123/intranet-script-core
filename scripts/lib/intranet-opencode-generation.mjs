@@ -48,7 +48,37 @@ const SAFE_RECOVERY_TOOL_CLASSES = new Set([
 const SAFE_RECOVERY_ERROR_CLASSES = new Set([
   "target-bootstrap", "navigation-unreachable", "navigation-invalid",
   "assertion-not-satisfied", "timeout", "write-failed", "test-failed", "tool-execution",
+  "static-validation",
 ]);
+
+const GENERATION_SPEC_STATIC_BLOCKER_CODES = new Set([
+  "CANDIDATE_IMPORT_INVALID",
+  "CANDIDATE_RUNTIME_ACCESS_FORBIDDEN",
+  "DATASET_LOADER_MISSING",
+  "DATASET_REF_MISMATCH",
+  "DYNAMIC_CODE_EXECUTION_FORBIDDEN",
+  "DYNAMIC_TEST_API_FORBIDDEN",
+  "HARDCODED_DATA_VALUE",
+  "HEALER_FIXME_PROVENANCE_MISSING",
+  "HEALER_FIXME_SHAPE_INVALID",
+  "INLINE_URL_FORBIDDEN",
+  "NON_EXECUTING_OR_FOCUSED_TEST",
+  "PLAYWRIGHT_IMPORT_MISSING",
+  "PLAYWRIGHT_TEST_BINDING_INVALID",
+  "RECORD_DATA_REFERENCE_MISSING",
+  "RECORD_TEST_SHAPE_INVALID",
+  "RUNTIME_AI_FORBIDDEN",
+  "SPEC_SYNTAX_INVALID",
+  "TEST_INFO_ACCESS_FORBIDDEN",
+]);
+
+export function normalizeGenerationSpecStaticBlockers(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.flatMap((entry) => {
+    const code = String(entry || "");
+    return GENERATION_SPEC_STATIC_BLOCKER_CODES.has(code) ? [code] : [];
+  }))].sort();
+}
 
 export function createOpenCodeGenerationAdapter({
   supportedCombination,
@@ -1078,9 +1108,9 @@ function validateGenerationResult(result, request, {
   }
   const generatorCheckpoint = transcriptReceipt?.generationEvidence?.generator?.checkpoint?.content;
   if (generatorCheckpoint !== undefined) {
-    validateStaticSpec(generatorCheckpoint, request, { healerCompleted: false });
+    validateGenerationSpecContent(generatorCheckpoint, request, { healerCompleted: false });
   }
-  validateStaticSpec(spec.content, request, {
+  validateGenerationSpecContent(spec.content, request, {
     healerCompleted: roles.some(({ role }) => role === "healer"),
     healerFixmeProvenance: Boolean(
       transcriptReceipt
@@ -1125,7 +1155,7 @@ function isProtectedLogicalPath(filePath) {
     || normalized.startsWith("test-data/");
 }
 
-function validateStaticSpec(content, request, {
+export function validateGenerationSpecContent(content, request, {
   healerCompleted = false,
   healerFixmeProvenance = false,
 } = {}) {

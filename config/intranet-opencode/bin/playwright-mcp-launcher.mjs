@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
+import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough, Transform } from "node:stream";
@@ -14,9 +15,12 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_CHILD_STDERR_BYTES = 1024 * 1024;
 const MAX_PLAN_BYTES = 1024 * 1024;
 const MAX_SEED_BYTES = 1024 * 1024;
+const MAX_HEALER_PRETEST_CONFIG_BYTES = 2 * 1024 * 1024;
+const MAX_HEALER_PRETEST_MESSAGE_BYTES = 16 * 1024;
 const MAX_MCP_MESSAGE_BYTES = 8 * 1024 * 1024;
 const MAX_MCP_FRAGMENT_COUNT = 4_096;
 const MAX_LOGICAL_PATH_BYTES = 512;
+const MAX_HEALER_TEST_IDENTITY_BYTES = 1_024;
 const CHILD_TERMINATION_GRACE_MS = 2_000;
 const WINDOWS_JOB_READY_TIMEOUT_MS = 5_000;
 const WINDOWS_JOB_MANIFEST_SHA256 = "a77100b3fc0d7fb8c6a2756a369b107292510d71bf11177018138d7cdef52c70";
@@ -27,7 +31,15 @@ const MAX_WINDOWS_COMMAND_LINE_CHARS = 32_767;
 const MAX_WINDOWS_ENVIRONMENT_CHARS = 32_767;
 const MAX_WINDOWS_JOB_ENTRIES = 1_024;
 const MAX_WINDOWS_JOB_STRING_BYTES = 256 * 1024;
+const HEALER_PRETEST_TIMEOUT_MS = 5_000;
 const MCP_ROLES = new Set(["planner", "generator", "healer"]);
+const HEALER_PRETEST_ENV_KEYS = Object.freeze([
+  "AIAUTOTEST_HEALER_PRETEST_ENDPOINT",
+  "AIAUTOTEST_HEALER_PRETEST_TOKEN",
+]);
+const HEALER_SPEC_LOADING_TOOLS = new Set(["test_debug", "test_run"]);
+const HEALER_PRETEST_REQUEST_SCHEMA_VERSION = "intranet-opencode-healer-pretest-request.v1";
+const HEALER_PRETEST_RESPONSE_SCHEMA_VERSION = "intranet-opencode-healer-pretest-response.v1";
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const SAFE_PROJECT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u;
 const SAFE_PATH_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
@@ -65,6 +77,9 @@ async function main(input) {
   );
   if (!isStrictlyInside(stageDirectory, outputDirectory)) fail("MCP_LAUNCHER_OUTPUT_INVALID");
   const policy = await loadMcpPolicy(stageDirectory);
+  const childWorkingDirectory = policy.role === "healer"
+    ? policy.binding.prepare.workingDirectory
+    : stageDirectory;
 
   const childEnvironment = {};
   for (const key of SYSTEM_ENV_KEYS) {
@@ -76,7 +91,9 @@ async function main(input) {
   copyOptionalEnvironment(childEnvironment, "AIAUTOTEST_BROWSER_PROXY");
   childEnvironment.PLAYWRIGHT_MCP_OUTPUT_DIR = outputDirectory;
   childEnvironment.PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE = String(MAX_OUTPUT_BYTES);
-  const targetArguments = [trustedCli, serverCommand, "--headless"];
+  const targetArguments = policy.role === "healer"
+    ? [trustedCli, serverCommand, "--headless", "--config", policy.binding.prepare.configPath]
+    : [trustedCli, serverCommand, "--headless"];
   const windowsJobRunner = process.platform === "win32"
     ? await loadWindowsJobRunner()
     : null;
@@ -85,7 +102,7 @@ async function main(input) {
       arguments: targetArguments,
       command: trustedCommand,
       environment: childEnvironment,
-      workingDirectory: stageDirectory,
+      workingDirectory: childWorkingDirectory,
     })
     : null;
   const supervisorEnvironment = windowsJobRunner
@@ -95,7 +112,7 @@ async function main(input) {
     windowsJobRunner || trustedCommand,
     windowsJobRunner ? [] : targetArguments,
     {
-    cwd: stageDirectory,
+    cwd: childWorkingDirectory,
     detached: process.platform !== "win32",
     env: supervisorEnvironment,
     stdio: ["pipe", "pipe", "pipe"],
@@ -133,7 +150,17 @@ async function main(input) {
   process.once("SIGINT", onSigint);
   process.once("SIGTERM", onSigterm);
 
-  const stdoutForward = forwardBytes(child.stdout, process.stdout).catch((error) => {
+  const responseBridge = policy.role === "healer" ? new McpResponseBridge(policy.binding) : null;
+  const observedStdout = responseBridge ? child.stdout.pipe(responseBridge) : child.stdout;
+  responseBridge?.once("error", (error) => {
+    recordFailure(error, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    child.stdout.unpipe(responseBridge);
+    input.unpipe(bridge);
+    bridge.unpipe(child.stdin);
+    child.stdin.destroy();
+    void terminate();
+  });
+  const stdoutForward = forwardBytes(observedStdout, process.stdout).catch((error) => {
     recordFailure(error, "MCP_LAUNCHER_OUTPUT_STREAM_FAILED");
     void terminate();
   });
@@ -192,6 +219,12 @@ async function main(input) {
     child.stdin.destroy();
   }
   await Promise.all([stdoutForward, stderrDrain]);
+  if (policy.role === "healer" && policy.binding.conversation.inFlight !== null) {
+    recordFailure(
+      launcherFailure("MCP_LAUNCHER_HEALER_PRETEST_REJECTED"),
+      "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+    );
+  }
   await validateOutputDirectory(outputDirectory).catch(() => {
     recordFailure(null, "MCP_LAUNCHER_OUTPUT_LIMIT_EXCEEDED");
   });
@@ -520,6 +553,17 @@ async function loadMcpPolicy(stageDirectory) {
   const role = String(process.env.AIAUTOTEST_MCP_ROLE || "");
   if (!role) return Object.freeze({ binding: null, role: null, stageDirectory });
   if (!MCP_ROLES.has(role)) fail("MCP_LAUNCHER_POLICY_INVALID");
+  if (role === "healer") {
+    const environmentBinding = Object.fromEntries(HEALER_PRETEST_ENV_KEYS.map((key) => [
+      key,
+      String(process.env[key] || ""),
+    ]));
+    if (Object.values(environmentBinding).some((value) => !value)) {
+      fail("MCP_LAUNCHER_HEALER_PRETEST_REQUIRED");
+    }
+    const binding = await loadHealerPretestBinding(stageDirectory, environmentBinding);
+    return Object.freeze({ binding: Object.freeze(binding), role, stageDirectory });
+  }
   if (role !== "generator") return Object.freeze({ binding: null, role, stageDirectory });
 
   const values = {
@@ -540,6 +584,188 @@ async function loadMcpPolicy(stageDirectory) {
   const controlled = await readControlledBindings(stageDirectory, values);
   const binding = Object.freeze({ ...values, plan: controlled.plan });
   return Object.freeze({ binding, role, stageDirectory });
+}
+
+async function loadHealerPretestBinding(stageDirectory, environmentBinding) {
+  const endpoint = environmentBinding.AIAUTOTEST_HEALER_PRETEST_ENDPOINT;
+  const token = environmentBinding.AIAUTOTEST_HEALER_PRETEST_TOKEN;
+  if (!validHealerPretestEndpoint(endpoint) || !SHA256_PATTERN.test(token)) {
+    fail("MCP_LAUNCHER_HEALER_PRETEST_INVALID");
+  }
+  const binding = {
+    conversation: {
+      completedIds: new Set(),
+      inFlight: null,
+      requestIds: new Set(),
+    },
+    endpoint,
+    token: Buffer.from(token, "hex"),
+    usedNonces: new Set(),
+  };
+  let prepare;
+  try {
+    prepare = await requestHealerPretestBroker(binding, "prepare", {});
+    prepare = await validateHealerPrepareResult(stageDirectory, prepare);
+  } catch (error) {
+    if (error instanceof LauncherFailure) throw error;
+    fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  }
+  return Object.freeze({ ...binding, prepare });
+}
+
+function validHealerPretestEndpoint(value) {
+  if (
+    typeof value !== "string"
+    || value.length === 0
+    || Buffer.byteLength(value, "utf8") > 1_024
+    || /[\0\r\n]/u.test(value)
+  ) return false;
+  if (process.platform === "win32") return value.startsWith("\\\\.\\pipe\\") && value.length > 9;
+  return path.isAbsolute(value) && path.normalize(value) === value;
+}
+
+async function validateHealerPrepareResult(stageDirectory, value) {
+  if (
+    !isPlainObject(value)
+    || !hasExactKeys(value, ["configPath", "workingDirectory"])
+    || !path.isAbsolute(String(value.configPath || ""))
+    || !path.isAbsolute(String(value.workingDirectory || ""))
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  const workingDirectory = await regularDirectoryPath(
+    value.workingDirectory,
+    "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+  );
+  const stagingRoot = path.dirname(stageDirectory);
+  if (
+    pathEquals(workingDirectory, stageDirectory)
+    || !pathEquals(path.dirname(workingDirectory), stagingRoot)
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  const configPath = path.resolve(value.configPath);
+  if (!pathEquals(configPath, path.join(workingDirectory, "playwright.config.ts"))) {
+    fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  }
+  await readStableAbsoluteFile(
+    configPath,
+    MAX_HEALER_PRETEST_CONFIG_BYTES,
+    "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+  );
+  return Object.freeze({ configPath, workingDirectory });
+}
+
+async function requestHealerPretestBroker(binding, operation, argumentsValue) {
+  const nonce = freshHealerPretestNonce(binding.usedNonces);
+  const unsignedRequest = {
+    arguments: argumentsValue,
+    nonce,
+    operation,
+    schemaVersion: HEALER_PRETEST_REQUEST_SCHEMA_VERSION,
+  };
+  const request = {
+    ...unsignedRequest,
+    mac: healerPretestMac(binding.token, unsignedRequest),
+  };
+  const response = await exchangeHealerPretestMessage(
+    binding.endpoint,
+    Buffer.from(`${canonicalJson(request)}\n`, "utf8"),
+  );
+  if (
+    !isPlainObject(response)
+    || !hasExactKeys(response, ["accepted", "mac", "nonce", "result", "schemaVersion"])
+    || typeof response.accepted !== "boolean"
+    || response.nonce !== nonce
+    || !isPlainObject(response.result)
+    || response.schemaVersion !== HEALER_PRETEST_RESPONSE_SCHEMA_VERSION
+    || !SHA256_PATTERN.test(String(response.mac || ""))
+  ) throw new Error("invalid broker response");
+  const unsignedResponse = {
+    accepted: response.accepted,
+    nonce: response.nonce,
+    result: response.result,
+    schemaVersion: response.schemaVersion,
+  };
+  if (!equalHealerPretestMac(response.mac, healerPretestMac(binding.token, unsignedResponse))) {
+    throw new Error("invalid broker response authentication");
+  }
+  if (!response.accepted) throw new Error("broker rejected request");
+  return response.result;
+}
+
+function freshHealerPretestNonce(usedNonces) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const nonce = randomBytes(32).toString("hex");
+    if (!usedNonces.has(nonce)) {
+      usedNonces.add(nonce);
+      return nonce;
+    }
+  }
+  throw new Error("nonce generation failed");
+}
+
+function healerPretestMac(token, unsignedMessage) {
+  return createHmac("sha256", token).update(canonicalJson(unsignedMessage), "utf8").digest("hex");
+}
+
+function equalHealerPretestMac(left, right) {
+  const leftBytes = Buffer.from(left, "hex");
+  const rightBytes = Buffer.from(right, "hex");
+  return leftBytes.length === 32 && rightBytes.length === 32 && timingSafeEqual(leftBytes, rightBytes);
+}
+
+function exchangeHealerPretestMessage(endpoint, requestBytes) {
+  if (requestBytes.length > MAX_HEALER_PRETEST_MESSAGE_BYTES) {
+    return Promise.reject(new Error("broker request too large"));
+  }
+  return new Promise((resolve, reject) => {
+    const socket = connect({ allowHalfOpen: true, path: endpoint });
+    const chunks = [];
+    let responseBytes = 0;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (error) {
+        socket.destroy();
+        reject(error);
+      } else {
+        socket.destroy();
+        resolve(value);
+      }
+    };
+    socket.setTimeout(HEALER_PRETEST_TIMEOUT_MS, () => finish(new Error("broker timeout")));
+    socket.once("connect", () => {
+      socket.write(requestBytes, (error) => {
+        if (error) finish(error);
+      });
+    });
+    socket.on("data", (chunk) => {
+      responseBytes += chunk.length;
+      if (responseBytes > MAX_HEALER_PRETEST_MESSAGE_BYTES) {
+        finish(new Error("broker response too large"));
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    });
+    socket.once("error", (error) => finish(error));
+    socket.once("end", () => {
+      try {
+        const bytes = Buffer.concat(chunks, responseBytes);
+        const source = decodeUtf8(bytes, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+        if (
+          source.includes("\r")
+          || !source.endsWith("\n")
+          || source.slice(0, -1).includes("\n")
+        ) throw new Error("invalid broker framing");
+        const response = JSON.parse(source.slice(0, -1));
+        if (source !== `${canonicalJson(response)}\n`) throw new Error("noncanonical broker response");
+        finish(null, response);
+      } catch (error) {
+        finish(error);
+      }
+    });
+    socket.once("close", () => {
+      if (!settled) finish(new Error("broker closed without response"));
+    });
+  });
 }
 
 async function readControlledBindings(stageDirectory, binding) {
@@ -694,6 +920,100 @@ class McpPolicyBridge extends Transform {
   }
 }
 
+class McpResponseBridge extends Transform {
+  constructor(binding) {
+    super();
+    this.binding = binding;
+    this.fragments = [];
+    this.remainderBytes = 0;
+  }
+
+  _transform(chunk, _encoding, callback) {
+    try {
+      this.drainChunk(Buffer.from(chunk));
+      callback();
+    } catch (error) {
+      callback(error);
+    }
+  }
+
+  drainChunk(chunk) {
+    let cursor = 0;
+    while (cursor < chunk.length) {
+      const newlineIndex = chunk.indexOf(0x0a, cursor);
+      const end = newlineIndex === -1 ? chunk.length : newlineIndex;
+      const fragment = chunk.subarray(cursor, end);
+      if (fragment.length > 0) {
+        this.fragments.push(fragment);
+        this.remainderBytes += fragment.length;
+      }
+      if (
+        this.remainderBytes > MAX_MCP_MESSAGE_BYTES
+        || this.fragments.length > MAX_MCP_FRAGMENT_COUNT
+      ) fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+      if (newlineIndex === -1) return;
+      const payload = this.fragments.length === 1
+        ? this.fragments[0]
+        : Buffer.concat(this.fragments, this.remainderBytes);
+      this.fragments = [];
+      this.remainderBytes = 0;
+      observeHealerMcpResponse(payload, this.binding.conversation);
+      this.push(Buffer.concat([payload, Buffer.from("\n")]));
+      cursor = newlineIndex + 1;
+    }
+  }
+
+  _flush(callback) {
+    if (this.remainderBytes !== 0 || this.fragments.length !== 0) {
+      callback(launcherFailure("MCP_LAUNCHER_PROTOCOL_INVALID"));
+      return;
+    }
+    callback();
+  }
+}
+
+function observeHealerMcpResponse(payload, conversation) {
+  if (payload.length === 0) fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+  let message;
+  try {
+    message = JSON.parse(decodeUtf8(payload, "MCP_LAUNCHER_PROTOCOL_INVALID"));
+  } catch (error) {
+    if (error instanceof LauncherFailure) throw error;
+    fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+  }
+  if (Array.isArray(message) || !isPlainObject(message) || message.jsonrpc !== "2.0") {
+    fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+  }
+  const hasResult = Object.hasOwn(message, "result");
+  const hasError = Object.hasOwn(message, "error");
+  if (hasResult || hasError) {
+    if (hasResult === hasError || Object.hasOwn(message, "method")) {
+      fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+    }
+    const responseId = governedMcpRequestId(message);
+    const responseKey = mcpRequestIdKey(responseId);
+    if (conversation.completedIds.has(responseKey)) {
+      fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    }
+    if (conversation.inFlight?.key === responseKey) {
+      const responseField = hasResult ? "result" : "error";
+      if (!hasExactKeys(message, ["id", "jsonrpc", responseField])) {
+        fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+      }
+      conversation.completedIds.add(responseKey);
+      conversation.inFlight = null;
+    }
+    return;
+  }
+  if (typeof message.method !== "string" || message.method.length === 0) {
+    fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+  }
+  if (
+    Object.hasOwn(message, "id")
+    && conversation.inFlight?.key === mcpRequestIdKey(governedMcpRequestId(message))
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+}
+
 async function rewriteMcpFrame(payload, policy) {
   if (payload.length === 0) fail("MCP_LAUNCHER_PROTOCOL_INVALID");
   const source = decodeUtf8(payload, "MCP_LAUNCHER_PROTOCOL_INVALID");
@@ -703,12 +1023,70 @@ async function rewriteMcpFrame(payload, policy) {
   } catch {
     fail("MCP_LAUNCHER_PROTOCOL_INVALID");
   }
+  if (policy.role === "healer" && Array.isArray(message)) {
+    fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  }
+  if (
+    policy.role === "healer"
+    && policy.binding?.conversation.inFlight !== null
+    && isPlainObject(message)
+    && Object.hasOwn(message, "id")
+    && mcpRequestIdKey(governedMcpRequestId(message))
+      === policy.binding.conversation.inFlight.key
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
   if (
     !isPlainObject(message)
     || message.method !== "tools/call"
     || !isPlainObject(message.params)
-    || message.params.name !== "generator_setup_page"
   ) return Buffer.concat([payload, Buffer.from("\n")]);
+  const toolName = message.params.name;
+  if (policy.role === "healer" && typeof toolName === "string" && toolName.startsWith("test_")) {
+    if (!HEALER_SPEC_LOADING_TOOLS.has(toolName) || !policy.binding) {
+      fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    }
+    const governedArguments = validateHealerPretestToolArguments(
+      toolName,
+      message.params.arguments,
+    );
+    const requestId = governedMcpRequestId(message);
+    const requestIdKey = mcpRequestIdKey(requestId);
+    if (
+      policy.binding.conversation.inFlight !== null
+      || policy.binding.conversation.requestIds.has(requestIdKey)
+    ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    policy.binding.conversation.requestIds.add(requestIdKey);
+    let brokerResult;
+    try {
+      brokerResult = await requestHealerPretestBroker(
+        policy.binding,
+        toolName,
+        governedArguments,
+      );
+    } catch {
+      fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    }
+    const rewrittenArguments = validateHealerPretestToolResult(
+      toolName,
+      governedArguments,
+      brokerResult,
+    );
+    policy.binding.conversation.inFlight = Object.freeze({ id: requestId, key: requestIdKey });
+    const rewritten = Buffer.from(JSON.stringify({
+      ...message,
+      params: {
+        ...message.params,
+        arguments: rewrittenArguments,
+      },
+    }), "utf8");
+    if (rewritten.length > MAX_MCP_MESSAGE_BYTES) fail("MCP_LAUNCHER_PROTOCOL_INVALID");
+    return Buffer.concat([
+      rewritten,
+      payload.at(-1) === 0x0d ? Buffer.from("\r\n") : Buffer.from("\n"),
+    ]);
+  }
+  if (toolName !== "generator_setup_page") {
+    return Buffer.concat([payload, Buffer.from("\n")]);
+  }
   if (policy.role !== "generator" || !policy.binding) {
     fail("MCP_LAUNCHER_GENERATOR_BINDING_REQUIRED");
   }
@@ -730,11 +1108,111 @@ async function rewriteMcpFrame(payload, policy) {
   ]);
 }
 
+function validateHealerPretestToolArguments(toolName, value) {
+  if (!isPlainObject(value)) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  if (toolName === "test_run") {
+    if (
+      !hasExactKeys(value, ["locations", "projects"])
+      || !Array.isArray(value.locations)
+      || value.locations.length !== 1
+      || !validGovernedSpecLocation(value.locations[0])
+      || !Array.isArray(value.projects)
+      || value.projects.length !== 1
+      || value.projects[0] !== "chromium"
+    ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    return value;
+  }
+  if (
+    toolName !== "test_debug"
+    || !hasExactKeys(value, ["test"])
+    || !isPlainObject(value.test)
+    || !hasExactKeys(value.test, ["id", "title"])
+    || !validBoundedHealerIdentity(value.test.id)
+    || !validBoundedHealerIdentity(value.test.title)
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  return value;
+}
+
+function validGovernedSpecLocation(value) {
+  if (
+    typeof value !== "string"
+    || Buffer.byteLength(value, "utf8") > MAX_LOGICAL_PATH_BYTES
+    || value.includes("\\")
+  ) return false;
+  const segments = value.split("/");
+  return segments.length === 3
+    && segments[0] === "tests"
+    && segments[1] === "generated"
+    && SAFE_PATH_SEGMENT_PATTERN.test(segments[2])
+    && segments[2].endsWith(".spec.ts");
+}
+
+function validBoundedHealerIdentity(value) {
+  return typeof value === "string"
+    && value.length > 0
+    && Buffer.byteLength(value, "utf8") <= MAX_HEALER_TEST_IDENTITY_BYTES
+    && !value.includes("\0");
+}
+
+function governedMcpRequestId(message) {
+  if (message.jsonrpc !== "2.0" || !Object.hasOwn(message, "id")) {
+    fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  }
+  if (Number.isSafeInteger(message.id)) return message.id;
+  if (
+    typeof message.id === "string"
+    && message.id.length > 0
+    && Buffer.byteLength(message.id, "utf8") <= 1_024
+  ) return message.id;
+  fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+}
+
+function mcpRequestIdKey(value) {
+  return `${typeof value === "number" ? "n" : "s"}:${value}`;
+}
+
+function validateHealerPretestToolResult(toolName, originalArguments, value) {
+  if (
+    !isPlainObject(value)
+    || !hasExactKeys(value, ["arguments", "snapshotDigest"])
+    || !SHA256_PATTERN.test(String(value.snapshotDigest || ""))
+    || !isPlainObject(value.arguments)
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  if (toolName === "test_run") {
+    const expectedLocation = `tests/generated/${value.snapshotDigest}.spec.ts`;
+    if (
+      !hasExactKeys(value.arguments, ["locations", "projects"])
+      || !Array.isArray(value.arguments.locations)
+      || value.arguments.locations.length !== 1
+      || value.arguments.locations[0] !== expectedLocation
+      || !Array.isArray(value.arguments.projects)
+      || value.arguments.projects.length !== 1
+      || value.arguments.projects[0] !== "chromium"
+    ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+    return value.arguments;
+  }
+  if (
+    toolName !== "test_debug"
+    || canonicalJson(value.arguments) !== canonicalJson(originalArguments)
+  ) fail("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  return value.arguments;
+}
+
 function decodeUtf8(bytes, code) {
   const decoder = new StringDecoder("utf8");
   const value = `${decoder.write(bytes)}${decoder.end()}`;
   if (!Buffer.from(value, "utf8").equals(bytes)) fail(code);
   return value;
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => (
+      `${JSON.stringify(key)}:${canonicalJson(value[key])}`
+    )).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 async function forwardBytes(source, target) {

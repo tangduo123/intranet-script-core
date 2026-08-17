@@ -144,6 +144,32 @@ test("the default role harness accepts the complete Playwright 1.61 official rol
   assert.deepEqual(await fs.readdir(fixture.stagingRoot), []);
 });
 
+test("the default role harness rejects Healer test_list before accepting role evidence", async (t) => {
+  let replaced = false;
+  const fixture = await readyFixtureHarness(t, "happy", {
+    mutateResult(options, result) {
+      if (options.args.at(-3) !== "healer") return result;
+      const lines = String(result.stdout || "").trimEnd().split("\n").map((line) => {
+        const event = JSON.parse(line);
+        if (!replaced && event.type === "tool.called" && event.tool === "test_debug") {
+          replaced = true;
+          return JSON.stringify({ ...event, tool: "test_list" });
+        }
+        return line;
+      });
+      return { ...result, stdout: `${lines.join("\n")}\n` };
+    },
+  });
+
+  await assert.rejects(
+    fixture.harness.run(fixtureRequest(fixture.doctorReceipt)),
+    (error) => error?.code === "ROLE_TOOL_FORBIDDEN" && error?.details?.role === "healer",
+  );
+  assert.equal(replaced, true);
+  assert.deepEqual(fixture.calls.map(({ args }) => args.at(-3)), ["planner", "generator", "healer"]);
+  assert.deepEqual(await fs.readdir(fixture.stagingRoot), []);
+});
+
 test("the frozen doctor receipt binds proof, CLI, args, environment values, staging, and canonical expiry", async (t) => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-role-receipt-"));
   const stagingRoot = path.join(tempRoot, "staging");
@@ -457,7 +483,30 @@ async function readyFixtureHarness(t, behavior, overrides = {}) {
   const runProcess = async (options) => {
     calls.push(structuredClone({ args: options.args, cwd: options.cwd, env: options.env, timeoutMs: options.timeoutMs }));
     try {
-      return await runManagedProcess(options);
+      if (!overrides.mutateResult) return await runManagedProcess(options);
+      let pendingStdout = Buffer.alloc(0);
+      const result = await runManagedProcess({
+        ...options,
+        inspectChunk(event) {
+          if (event.stream !== "stdout") return options.inspectChunk?.(event);
+          pendingStdout = Buffer.concat([pendingStdout, Buffer.from(event.chunk)]);
+          let newline;
+          let inspectionResult;
+          while ((newline = pendingStdout.indexOf(0x0a)) >= 0) {
+            const frame = pendingStdout.subarray(0, newline + 1);
+            pendingStdout = pendingStdout.subarray(newline + 1);
+            const mutated = overrides.mutateResult(options, { stdout: frame.toString("utf8") });
+            inspectionResult = options.inspectChunk?.({
+              stream: "stdout",
+              chunk: Buffer.from(mutated.stdout, "utf8"),
+            });
+            if (inspectionResult !== undefined) return inspectionResult;
+          }
+          return undefined;
+        },
+      });
+      assert.equal(pendingStdout.length, 0);
+      return result;
     } catch (error) {
       overrides.observeError?.(error);
       throw error;
@@ -469,7 +518,9 @@ async function readyFixtureHarness(t, behavior, overrides = {}) {
       runProcess,
       prefixArgs: [fakeCli, "official-role", behavior],
     }),
-    ...Object.fromEntries(Object.entries(overrides).filter(([key]) => key !== "observeError")),
+    ...Object.fromEntries(Object.entries(overrides).filter(([key]) => (
+      key !== "observeError" && key !== "mutateResult"
+    ))),
   };
   const proofDecision = fixtureProofDecision();
   const doctorReceipt = await validReceipt(base, proofDecision);

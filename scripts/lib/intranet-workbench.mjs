@@ -6,6 +6,7 @@ import {
   classifyGenerationSpecExecution,
   containsPlaywrightFixme,
   deriveExpectedMcpSetupBinding,
+  normalizeGenerationSpecStaticBlockers,
   resolveDoctorCapabilityBindingDigest,
   validateGenerationPlanContent,
   validateGenerationSensitiveContent,
@@ -13,7 +14,7 @@ import {
 } from "./intranet-opencode-generation.mjs";
 
 const STATE_VERSION = 4;
-const MCP_SETUP_BINDING_PROMPT_POLICIES = new Set(["target-independent-official-v7"]);
+const MCP_SETUP_BINDING_PROMPT_POLICIES = new Set(["target-independent-official-v8"]);
 const RUNNER_RESULT_SCHEMA_VERSION = "intranet-playwright-runner-result.v2";
 const RUN_CLASSIFICATION_POLICY_VERSION = "intranet-run-classification.v2";
 const ARTIFACT_RETENTION_POLICY_ID = "NFR-014";
@@ -39,8 +40,10 @@ const GENERATION_COMPATIBILITY_STATUSES = new Set([
   "unsupported",
 ]);
 const SAFE_GENERATION_TOOL_PREDICATES = new Set([
+  "GENERATOR_CHECKPOINT_STATIC_INVALID",
+  "HEALER_FINAL_STATIC_INVALID",
   "HEALER_LIFECYCLE_INVALID",
-  "PLAN_ANCHOR_MISSING",
+  "PLAN_READ_INPUT_INVALID",
   "PLANNER_LIFECYCLE_INVALID",
   "READ_LOG_COUNT_INVALID",
   "READ_LOG_INPUT_INVALID",
@@ -88,6 +91,11 @@ const SAFE_GENERATION_ERROR_CLASSES = new Set([
   "write-failed",
   "test-failed",
   "tool-execution",
+  "static-validation",
+]);
+const SAFE_GENERATION_SECONDARY_FAILURE_CODES = new Set([
+  "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+  "GENERATION_TOOL_IDENTITY_CHANGED",
 ]);
 const SAFE_GENERATION_TIMEOUT_STAGES = new Set([
   "final-playwright-validation",
@@ -4072,10 +4080,26 @@ function hasReviewedGenerationAccess(profile, diagnosis) {
     diagnosis?.supportedCombination?.promptPolicyVersion,
   ].some((policy) => MCP_SETUP_BINDING_PROMPT_POLICIES.has(policy));
   return receipt?.schemaVersion === "intranet-opencode-runtime-doctor.v3"
+    && hasCurrentGenerationPromptPolicy(diagnosis)
     && receipt.status === "passed"
     && isValidHistoricalDoctorReceipt(receipt)
     && receipt.generationProfileDigest === profile.digest
     && hasExactRuntimeCapabilityBinding(profile, capabilityBinding, { requiresWindowsJobRunner });
+}
+
+function hasCurrentGenerationPromptPolicy(diagnosis) {
+  const toolchainPolicies = [
+    diagnosis?.combination?.promptPolicyVersion,
+    diagnosis?.supportedCombination?.promptPolicyVersion,
+  ];
+  const receiptPolicy = diagnosis?.doctorReceipt?.protocols?.promptPolicy;
+  return toolchainPolicies.every((policy) => (
+    typeof policy === "string" && MCP_SETUP_BINDING_PROMPT_POLICIES.has(policy)
+  ))
+    && (
+      receiptPolicy === undefined
+      || MCP_SETUP_BINDING_PROMPT_POLICIES.has(receiptPolicy)
+    );
 }
 
 function hasExactRuntimeCapabilityBinding(profile, binding, { requiresWindowsJobRunner }) {
@@ -5056,7 +5080,7 @@ function safeGenerationFailureDetails(error) {
   if (SAFE_GENERATION_TOOL_PREDICATES.has(source.predicate)) details.predicate = source.predicate;
   if (isPlainObject(source.counts)) {
     const counts = Object.fromEntries(
-      ["planAnchor", "readLog", "setup", "write"].flatMap((key) => (
+      ["readLog", "setup", "write"].flatMap((key) => (
         Number.isSafeInteger(source.counts[key]) && source.counts[key] >= 0
           ? [[key, source.counts[key]]]
           : []
@@ -5094,12 +5118,19 @@ function safeGenerationFailureDetails(error) {
   if (["failed", "interrupted", "timedout"].includes(source.validationStatus)) {
     details.validationStatus = source.validationStatus;
   }
-  for (const key of ["blockers", "secondaryFailureCodes"]) {
-    if (!Array.isArray(source[key])) continue;
-    const codes = [...new Set(source[key]
+  if (Array.isArray(source.blockers)) {
+    const blockers = error?.code === "GENERATION_SPEC_STATIC_VALIDATION_FAILED"
+      ? normalizeGenerationSpecStaticBlockers(source.blockers)
+      : [...new Set(source.blockers
+          .map((value) => String(value || ""))
+          .filter((value) => /^[A-Z][A-Z0-9_]{2,127}$/.test(value)))].sort();
+    if (blockers.length > 0) details.blockers = blockers;
+  }
+  if (Array.isArray(source.secondaryFailureCodes)) {
+    const secondaryFailureCodes = [...new Set(source.secondaryFailureCodes
       .map((value) => String(value || ""))
-      .filter((value) => /^[A-Z][A-Z0-9_]{2,127}$/.test(value)))].sort();
-    if (codes.length > 0) details[key] = codes;
+      .filter((value) => SAFE_GENERATION_SECONDARY_FAILURE_CODES.has(value)))].sort();
+    if (secondaryFailureCodes.length > 0) details.secondaryFailureCodes = secondaryFailureCodes;
   }
   return details;
 }

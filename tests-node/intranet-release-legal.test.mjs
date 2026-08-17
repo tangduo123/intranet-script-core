@@ -72,9 +72,12 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.35";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.36";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-16T05:49:13Z";
+const EXPECTED_SBOM_CREATED = "2026-08-16T15:06:22Z";
+const FROZEN_RC35_NOTES_BYTES = 97609;
+const FROZEN_RC35_NOTES_SHA256 =
+  "cd37177f573ecb8657960568c8134b6936f06972d79ef8797b50de72a9a6f57f";
 const FROZEN_RC34_NOTES_BYTES = 88375;
 const FROZEN_RC34_NOTES_SHA256 =
   "01f5200e8eeba8ca419fdaf88224fea585686490478684e326c48d439b843500";
@@ -101,7 +104,7 @@ test("the rc.28 notes block preserves the immutable published rc.27 suffix and d
   const releaseNotes = await readFile(releaseNotesPath);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.35",
+    "# intranet-script-core 0.1.0-rc.36",
   );
 
   const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
@@ -467,6 +470,91 @@ test("the rc.35 release notes freeze the failed rc.34 canary and preserve its ex
   assert.match(rc35Notes, /No rc\.35 publication claim is made here/iu);
 });
 
+test("the rc.36 release notes freeze the failed rc.35 canary and preserve its exact suffix", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc35Heading = Buffer.from("# intranet-script-core 0.1.0-rc.35", "utf8");
+  const rc35Offset = releaseNotes.indexOf(rc35Heading);
+  assert.notEqual(rc35Offset, -1);
+
+  const frozenRc35Suffix = releaseNotes.subarray(rc35Offset);
+  assert.equal(frozenRc35Suffix.byteLength, FROZEN_RC35_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc35Suffix).digest("hex"),
+    FROZEN_RC35_NOTES_SHA256,
+  );
+
+  const rc36Notes = releaseNotes.subarray(0, rc35Offset).toString("utf8").replace(/\s+/gu, " ");
+  assert.match(rc36Notes, /request `GEN-09BF7CD132E508B05A3F2A88`/iu);
+  assert.match(rc36Notes, /preflightReady=`true`.*stage `develop`.*developAttempts=`1`.*176,729 ms/isu);
+  assert.match(
+    rc36Notes,
+    /`GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID`.*role `generator`.*predicate `ROLE_EVIDENCE_INVALID`/isu,
+  );
+  assert.match(rc36Notes, /no ScriptVersion.*state and last-good.*unchanged/isu);
+  assert.match(
+    rc36Notes,
+    /source aggregate.*`1161bc2d4ea15e26ad86089f2d23cff1af047b94680bcd7a0ece14323ad18b0a`/u,
+  );
+  assert.match(rc36Notes, /staging.*empty after cleanup.*no retry or top-up/isu);
+  assert.match(rc36Notes, /caller-selected external model.*no product model default/isu);
+  assert.match(
+    rc36Notes,
+    /commit `08d4ca928d4eec5e96506cdaf726c64f14837924`.*tree `b2d7f3c2a5fe53bc69c56ed7d3eee1f17b85ef55`.*sole parent `c429bf69ea24a3a5325789701fca52faae9b0568`.*31-commit history/isu,
+  );
+  assert.match(rc36Notes, /no authoritative rc\.35 tag.*no push.*no GitHub Release/isu);
+  assert.match(rc36Notes, /58.*59.*60 GitHub Core API requests/isu);
+  assert.match(
+    rc36Notes,
+    /before the Healer.*full static and execution-policy gate.*exactly one.*clean-stage regeneration.*original deadline.*cleanup/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /final Healer spec.*full static and execution-policy gate.*before official Playwright validation/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /runtime-internal.*authenticated broker.*canonical JSONL.*HMAC.*launcher.*prepare.*before.*spawn.*stage-external.*private execution mirror/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /stable-reads.*current governed spec.*frozen stage manifest.*full static policy.*digest-named.*validated snapshot.*Healer-only.*config.*`test_run`.*exact governed spec.*project binding/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /`test_list`.*disabled.*tool.*permission.*role harness.*launcher.*reject/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /one.*`test_[*]`.*in flight.*matching.*response id.*release.*same.*pending id.*reject.*batch.*malformed.*duplicate.*fail-closed/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /owner marker.*mirror.*stage.*PID.*token.*orphan.*expired.*dead.*inactive/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /`target-independent-official-v8`.*`playwright-1\.61\.0-opencode-governed-v2`.*`playwright-1\.61\.0-official-pgh-v6`/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /does not claim.*separate malicious process.*same OS user/isu,
+  );
+  assert.doesNotMatch(
+    rc36Notes,
+    /(?:external|boundary) module.{0,120}digest|digest-bound pre-forward full-static gate covers.{0,120}`test_list`/isu,
+  );
+  assert.match(
+    rc36Notes,
+    /`setupBinding`.*plan authority.*zero explicit plan reads.*late or sliced.*plan-like alias.*validated/isu,
+  );
+  assert.match(rc36Notes, /bounded safe diagnostic.*predicate.*counts.*no raw role content/isu);
+  assert.match(
+    rc36Notes,
+    /OpenCode.*external prerequisite.*`PATH`.*caller-selected.*no executable location.*version.*model selection.*target configuration.*embedded/isu,
+  );
+  assert.match(rc36Notes, /No rc\.36 publication claim is made here/iu);
+});
+
 test("the rc.27 release notes preserve the immutable published rc.26 suffix and document the bounded Playwright fixes", async () => {
   const releaseNotes = await readFile(releaseNotesPath);
   const rc27Heading = Buffer.from("# intranet-script-core 0.1.0-rc.27", "utf8");
@@ -762,8 +850,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.35 candidate declares one product identity and preserves frozen rc.34 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.35";
+test("the rc.36 candidate declares one product identity and preserves frozen rc.35 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.36";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -807,7 +895,7 @@ test("the rc.35 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.35",
+    "# intranet-script-core 0.1.0-rc.36",
   );
 
   const rc21Heading = Buffer.from("# intranet-script-core 0.1.0-rc.21", "utf8");
@@ -980,7 +1068,7 @@ test("the rc.35 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.35 product identity", async () => {
+test("the source and distributable metadata declare one rc.36 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -1026,7 +1114,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.35");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.36");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);
@@ -1182,7 +1270,7 @@ test("the public guides require a deployment-owned OpenCode selection and preser
     recoveryGuide,
     currentNotes,
   ]) {
-    assert.doesNotMatch(currentSurface, /opencode-go|gpt-5\.6-luna|`max`/iu);
+    assert.doesNotMatch(currentSurface, /\bopencode-go\b|gpt-5\.6-luna|`max`/iu);
     assert.doesNotMatch(currentSurface, /\bOpenCode\s+v?\d+\.\d+(?:\.\d+)?\b/iu);
   }
 

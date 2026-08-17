@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,9 @@ const canonicalPositioning = [
   "OpenCode drives Playwright to generate an automation script from a test case.",
   "输入用例，生成 Playwright 自动化脚本。",
 ].join("\n");
+const frozenRc35Marker = Buffer.from("# intranet-script-core 0.1.0-rc.35\n", "utf8");
+const frozenRc35SuffixBytes = 97_609;
+const frozenRc35SuffixSha256 = "cd37177f573ecb8657960568c8134b6936f06972d79ef8797b50de72a9a6f57f";
 
 function runGuard(root) {
   return spawnSync(process.execPath, [cli, "--root", root], {
@@ -37,10 +41,192 @@ async function createPositionedFixture(overrides = {}) {
   for (const relativePath of requiredPositioningFiles) {
     const absolutePath = path.join(root, relativePath);
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, overrides[relativePath] ?? canonicalPositioning, "utf8");
+    const defaultContent = relativePath === "RELEASE-NOTES.md"
+      ? releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc35Suffix())
+      : canonicalPositioning;
+    await fs.writeFile(absolutePath, overrides[relativePath] ?? defaultContent, "utf8");
   }
   return root;
 }
+
+async function readFrozenRc35Suffix() {
+  const releaseNotes = await fs.readFile(path.join(repositoryRoot, "RELEASE-NOTES.md"));
+  const boundary = releaseNotes.length - frozenRc35SuffixBytes;
+  assert.ok(boundary >= 0);
+  const suffix = releaseNotes.subarray(boundary);
+  assert.equal(suffix.length, frozenRc35SuffixBytes);
+  assert.equal(suffix.subarray(0, frozenRc35Marker.length).equals(frozenRc35Marker), true);
+  assert.equal(createHash("sha256").update(suffix).digest("hex"), frozenRc35SuffixSha256);
+  return Buffer.from(suffix);
+}
+
+function releaseNotesWithPrefix(prefix, suffix) {
+  return Buffer.concat([Buffer.from(prefix, "utf8"), suffix]);
+}
+
+function replaceAllSameLength(source, from, to) {
+  const fromBytes = Buffer.from(from, "utf8");
+  const toBytes = Buffer.from(to, "utf8");
+  assert.equal(fromBytes.length, toBytes.length);
+  const result = Buffer.from(source);
+  let count = 0;
+  let offset = 0;
+  while ((offset = result.indexOf(fromBytes, offset)) >= 0) {
+    toBytes.copy(result, offset);
+    count += 1;
+    offset += toBytes.length;
+  }
+  return { count, result };
+}
+
+function withCrlf(source) {
+  const bytes = [];
+  for (const byte of source) {
+    if (byte === 0x0a) bytes.push(0x0d);
+    bytes.push(byte);
+  }
+  return Buffer.from(bytes);
+}
+
+test("the positioning guard accepts the current repository with its exact frozen rc35 history", () => {
+  const execution = runGuard(repositoryRoot);
+  assert.equal(execution.error, undefined);
+  assert.equal(execution.status, 0, `${execution.stdout}\n${execution.stderr}`);
+  assert.equal(execution.stderr, "", execution.stderr);
+  assert.equal(JSON.parse(execution.stdout).ok, true);
+});
+
+test("the frozen rc35 suffix is exempt only behind a safe current release-notes prefix", async () => {
+  const root = await createPositionedFixture({
+    "RELEASE-NOTES.md": releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc35Suffix()),
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 0, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the frozen rc35 history does not exempt a forbidden term in the current release-notes prefix", async () => {
+  const root = await createPositionedFixture({
+    "RELEASE-NOTES.md": releaseNotesWithPrefix(
+      `${canonicalPositioning}\nTrack this defect.\n`,
+      await readFrozenRc35Suffix(),
+    ),
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [{
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: "RELEASE-NOTES.md",
+      rule: "UNRELATED_ISSUE_RECORD",
+      lines: [3],
+    }]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the positioning guard rejects equal-length frozen suffix drift even after both forbidden tokens are removed", async () => {
+  const frozenSuffix = await readFrozenRc35Suffix();
+  const replacement = replaceAllSameLength(frozenSuffix, "defect", "detail");
+  assert.equal(replacement.count, 2);
+  assert.equal(replacement.result.length, frozenSuffix.length);
+  assert.equal(replacement.result.includes(Buffer.from("defect", "utf8")), false);
+  const root = await createPositionedFixture({
+    "RELEASE-NOTES.md": releaseNotesWithPrefix(`${canonicalPositioning}\n`, replacement.result),
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [{
+      code: "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH",
+      path: "RELEASE-NOTES.md",
+    }]);
+    assert.equal(execution.stdout.includes("official OpenCode `read` compatibility"), false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("the frozen rc35 suffix identity fails closed for every raw-byte boundary drift", async (t) => {
+  const frozenSuffix = await readFrozenRc35Suffix();
+  const byteFlip = Buffer.from(frozenSuffix);
+  byteFlip[frozenRc35Marker.length + 8] ^= 0x01;
+  const markerDrift = Buffer.from(frozenSuffix);
+  markerDrift[0] = 0x21;
+  const scenarios = [
+    { name: "one byte flip", suffix: byteFlip },
+    { name: "one byte append", suffix: Buffer.concat([frozenSuffix, Buffer.from("x")]) },
+    { name: "one byte truncate", suffix: frozenSuffix.subarray(0, -1) },
+    { name: "CRLF rewrite", suffix: withCrlf(frozenSuffix) },
+    { name: "boundary marker drift", suffix: markerDrift },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const root = await createPositionedFixture({
+        "RELEASE-NOTES.md": releaseNotesWithPrefix(`${canonicalPositioning}\n`, scenario.suffix),
+      });
+      try {
+        const execution = runGuard(root);
+        assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+        const { violations } = JSON.parse(execution.stdout);
+        assert.ok(violations.some((violation) => (
+          violation.code === "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH"
+          && violation.path === "RELEASE-NOTES.md"
+        )));
+        assert.ok(violations.some((violation) => (
+          violation.code === "FORBIDDEN_FIRST_PARTY_TERM"
+          && violation.path === "RELEASE-NOTES.md"
+          && violation.rule === "UNRELATED_ISSUE_RECORD"
+        )));
+      } finally {
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    });
+  }
+});
+
+test("a duplicate rc35 heading in the prefix receives no historical exemption", async () => {
+  const root = await createPositionedFixture({
+    "RELEASE-NOTES.md": releaseNotesWithPrefix(
+      `${canonicalPositioning}\n${frozenRc35Marker.toString("utf8")}Track this defect.\n`,
+      await readFrozenRc35Suffix(),
+    ),
+  });
+  try {
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.deepEqual(JSON.parse(execution.stdout).violations, [{
+      code: "FORBIDDEN_FIRST_PARTY_TERM",
+      path: "RELEASE-NOTES.md",
+      rule: "UNRELATED_ISSUE_RECORD",
+      lines: [4],
+    }]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("copying the frozen rc35 suffix to another first-party file grants no exemption", async () => {
+  const root = await createPositionedFixture();
+  try {
+    await fs.mkdir(path.join(root, "source"), { recursive: true });
+    await fs.writeFile(path.join(root, "source", "copied-release-history.md"), await readFrozenRc35Suffix());
+    const execution = runGuard(root);
+    assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
+    assert.ok(JSON.parse(execution.stdout).violations.some((violation) => (
+      violation.code === "FORBIDDEN_FIRST_PARTY_TERM"
+      && violation.path === "source/copied-release-history.md"
+      && violation.rule === "UNRELATED_ISSUE_RECORD"
+    )));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 
 test("the positioning guard requires the simple test-case to Playwright-script journey", async () => {
   const root = await createPositionedFixture({ "README.md": "# Intranet Script Core\n" });

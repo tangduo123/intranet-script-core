@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   lstat,
   mkdir,
@@ -14,7 +14,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { isIP } from "node:net";
+import { createServer, isIP } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -27,7 +27,9 @@ import {
   classifyGenerationSpecExecution,
   containsPlaywrightFixme,
   createOpenCodeGenerationAdapter,
+  normalizeGenerationSpecStaticBlockers,
   PLAYWRIGHT_SPEC_PARSER_IDENTITY,
+  validateGenerationSpecContent,
 } from "./intranet-opencode-generation.mjs";
 
 const PROFILE_PATH_ENV = "INTRANET_GENERATION_PROFILE_PATH";
@@ -52,6 +54,18 @@ const MCP_SEED_PATH_ENV = "AIAUTOTEST_MCP_SEED_PATH";
 const MCP_PROJECT_ENV = "AIAUTOTEST_MCP_PROJECT";
 const MCP_PLAN_SHA256_ENV = "AIAUTOTEST_MCP_PLAN_SHA256";
 const MCP_SEED_SHA256_ENV = "AIAUTOTEST_MCP_SEED_SHA256";
+const HEALER_PRETEST_ENDPOINT_ENV = "AIAUTOTEST_HEALER_PRETEST_ENDPOINT";
+const HEALER_PRETEST_TOKEN_ENV = "AIAUTOTEST_HEALER_PRETEST_TOKEN";
+const HEALER_PRETEST_REQUEST_SCHEMA_VERSION = "intranet-opencode-healer-pretest-request.v1";
+const HEALER_PRETEST_RESPONSE_SCHEMA_VERSION = "intranet-opencode-healer-pretest-response.v1";
+const HEALER_PRETEST_MAX_MESSAGE_BYTES = 16 * 1024;
+const HEALER_PRETEST_OPERATION_TIMEOUT_MS = 4_500;
+const HEALER_PRETEST_TRANSPORT_TIMEOUT_MS = 5_000;
+const HEALER_EXECUTION_PREFIX = "healer-execution-";
+const HEALER_EXECUTION_NAME_PATTERN = /^healer-execution-[a-zA-Z0-9_-]{6,128}$/u;
+const HEALER_EXECUTION_OWNER_FILE = ".aiautotest-healer-execution-owner.json";
+const HEALER_EXECUTION_OWNER_SCHEMA_VERSION = "intranet-opencode-healer-execution-owner.v1";
+const HEALER_EXECUTION_SCAN_LIMIT = 4_096;
 const GENERATION_STDIN_LIMIT = 768 * 1024;
 const GENERATION_INSPECTOR_LINE_LIMIT = 8 * 1024 * 1024;
 const GENERATION_ROLE_TIMEOUT_MS = 30 * 60 * 1_000;
@@ -146,11 +160,16 @@ const ROLE_EXPORT_SETTLE_ATTEMPTS = 5;
 const ROLE_EXPORT_SETTLE_DELAY_MS = 250;
 const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
 const ROLE_TOOL_FAILURE_RECOVERY = new WeakMap();
+const HEALER_PRETEST_BROKER_STATE = new WeakMap();
 const ROLE_TOOL_FAILURE_ATTEMPT_LIMIT = 6;
 const GENERATION_ROLE_PHASES = Object.freeze(["planner", "generator", "healer"]);
+const SAFE_GENERATION_SECONDARY_FAILURE_CODES = new Set([
+  "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+  "GENERATION_TOOL_IDENTITY_CHANGED",
+]);
 const TOOL_SEQUENCE_PREDICATES = new Set([
   "HEALER_LIFECYCLE_INVALID",
-  "PLAN_ANCHOR_MISSING",
+  "PLAN_READ_INPUT_INVALID",
   "PLANNER_LIFECYCLE_INVALID",
   "READ_LOG_COUNT_INVALID",
   "READ_LOG_INPUT_INVALID",
@@ -637,6 +656,7 @@ export async function createInstalledOpenCodeRuntime({
         };
         const recoveryContext = recoveryState
           ? {
+              blockerCodes: normalizeGenerationSpecStaticBlockers(recoveryState.blockerCodes),
               role: recoveryState.activeRole,
               toolClass: recoveryState.toolClass,
               errorClass: recoveryState.errorClass,
@@ -677,6 +697,7 @@ export async function createInstalledOpenCodeRuntime({
           tooling,
           prefix: "generation-",
           datasetFixture: createDatasetFixture(request),
+          healerPreTestPolicy: { generationDeadline, request, specPath: paths.spec },
           mutablePaths: [paths.plan, paths.spec, "test-results/.last-run.json"],
           requiredMutablePaths: [paths.plan, paths.spec],
         });
@@ -743,6 +764,7 @@ export async function createInstalledOpenCodeRuntime({
                   planDigest: plannerPlanDigest,
                   role: roleTask.phase,
                   seedDigest: generationTarget.seed.sha256,
+                  healerPreTest: stage.healerPreTest,
                 }),
                 stdin: roleTask.prompt,
                 maxStdinBytes: GENERATION_STDIN_LIMIT,
@@ -866,12 +888,24 @@ export async function createInstalledOpenCodeRuntime({
               stageDirectory: stage.directory,
               stdout: roleTranscriptStdout,
             });
-            conclusions.push(roleConclusion);
             addRoleErrorToolPartCount(
               stageObservedErrorToolPartCounts,
               exportedRoleCategory(roleConclusion.role),
               roleConclusion.observedErrorToolPartCount,
             );
+            if (roleTask.phase === "generator") {
+              if (roleConclusion.lifecycleEvidence.checkpoint.content !== roleOutput.spec.content) {
+                throw toolSequenceError({ role: "generator", predicate: "ROLE_EVIDENCE_INVALID" });
+              }
+              validateRoleStaticSpec({
+                content: roleOutput.spec.content,
+                predicate: "GENERATOR_CHECKPOINT_STATIC_INVALID",
+                request,
+                role: "generator",
+                toolClass: "generator-write",
+              });
+            }
+            conclusions.push(roleConclusion);
           }
           await verifyStageManifest(stage);
           const materialized = await materializeStagedOutput({
@@ -898,6 +932,19 @@ export async function createInstalledOpenCodeRuntime({
             stageDirectory: stage.directory,
           });
           const healerEvidence = transcript.roleEvidence.healer;
+          validateRoleStaticSpec({
+            content: output.spec.content,
+            healerCompleted: true,
+            healerFixmeProvenance: Boolean(
+              healerEvidence.changedSpec
+              && healerEvidence.debugCount > 0
+              && healerEvidence.editCount > 0
+            ),
+            predicate: "HEALER_FINAL_STATIC_INVALID",
+            request,
+            role: "healer",
+            toolClass: "file-edit",
+          });
           const provisionalBrowserAssertionCount = conclusions.reduce((count, conclusion) => (
             count + (conclusion.provisionalBrowserAssertionCount || 0)
           ), 0);
@@ -1074,6 +1121,7 @@ export async function createInstalledOpenCodeRuntime({
               activeRole: failedRole,
               attemptedRoles: [...attemptedRoles, failedRole],
               attempts: failureAttempts,
+              blockerCodes: normalizeGenerationSpecStaticBlockers(primaryError.details?.blockers),
               errorClass: primaryError.details?.errorClass,
               generationDeadline,
               observedErrorToolPartCounts,
@@ -3409,6 +3457,15 @@ async function sweepOrphanStages({ stagingRoot, isProcessAlive }) {
   }
   const cutoff = Date.now() - ORPHAN_STAGE_TTL_MS;
   for (const entry of entries) {
+    if (HEALER_EXECUTION_NAME_PATTERN.test(entry.name)) {
+      await sweepOrphanHealerExecution({
+        cutoff,
+        entry,
+        isProcessAlive,
+        stagingRoot,
+      });
+      continue;
+    }
     if (!/^(?:doctor|generation)-[a-zA-Z0-9_-]{6,128}$/.test(entry.name)) continue;
     const directory = path.join(stagingRoot, entry.name);
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
@@ -3454,6 +3511,81 @@ async function sweepOrphanStages({ stagingRoot, isProcessAlive }) {
       throw blocker("GENERATION_STAGING_ORPHAN_CLEANUP_FAILED");
     }
   }
+}
+
+async function sweepOrphanHealerExecution({ cutoff, entry, isProcessAlive, stagingRoot }) {
+  if (!entry.isDirectory() || entry.isSymbolicLink()) return;
+  const directory = path.join(stagingRoot, entry.name);
+  let owner;
+  try {
+    const directoryInfo = await lstat(directory);
+    if (
+      !directoryInfo.isDirectory()
+      || directoryInfo.isSymbolicLink()
+      || !isStrictlyInside(stagingRoot, directory)
+      || !pathEquals(await realpath(directory), directory)
+    ) return;
+    owner = await readHealerExecutionOwner(directory);
+  } catch {
+    return;
+  }
+  const createdAtMs = Date.parse(owner.createdAt);
+  if (!Number.isFinite(createdAtMs) || createdAtMs > cutoff) return;
+  let alive = true;
+  try {
+    alive = await isProcessAlive(owner.pid);
+  } catch {
+    alive = true;
+  }
+  if (alive || !(await healerExecutionOwnerStageIsInactive({ cutoff, owner, stagingRoot }))) {
+    return;
+  }
+  try {
+    await safeRemoveHealerExecutionMirror({
+      directory: path.join(stagingRoot, owner.mirrorName),
+      owner,
+      stagingRoot,
+    });
+  } catch {
+    throw blocker("GENERATION_STAGING_ORPHAN_CLEANUP_FAILED");
+  }
+}
+
+async function healerExecutionOwnerStageIsInactive({ cutoff, owner, stagingRoot }) {
+  const stageDirectory = path.join(stagingRoot, owner.stageName);
+  let stageMarker;
+  try {
+    const info = await lstat(stageDirectory);
+    if (
+      !info.isDirectory()
+      || info.isSymbolicLink()
+      || !isStrictlyInside(stagingRoot, stageDirectory)
+      || !pathEquals(await realpath(stageDirectory), stageDirectory)
+    ) return false;
+    const markerBytes = await readRegularFile(path.join(stageDirectory, STAGE_OWNER_FILE), {
+      blockerCode: "GENERATION_STAGING_ORPHAN_CLEANUP_FAILED",
+      maxBytes: 4_096,
+      requirePathIdentity: true,
+    });
+    stageMarker = JSON.parse(markerBytes.toString("utf8"));
+  } catch (error) {
+    return error?.code === "ENOENT";
+  }
+  const stageCreatedAt = Date.parse(String(stageMarker?.createdAt || ""));
+  if (
+    !hasExactKeys(stageMarker, ["createdAt", "kind", "ownerToken", "pid", "schemaVersion"])
+    || stageMarker.schemaVersion !== "intranet-opencode-stage-owner.v1"
+    || stageMarker.kind !== "generation"
+    || !Number.isSafeInteger(stageMarker.pid)
+    || stageMarker.pid <= 0
+    || !SHA256_PATTERN.test(String(stageMarker.ownerToken || ""))
+    || !Number.isFinite(stageCreatedAt)
+  ) return false;
+  if (
+    stageMarker.ownerToken !== owner.stageOwnerToken
+    || stageMarker.pid !== owner.pid
+  ) return true;
+  return stageCreatedAt <= cutoff;
 }
 
 function defaultProcessAlive(pid) {
@@ -3824,6 +3956,7 @@ async function createStage({
   assets,
   datasetFixture = null,
   env,
+  healerPreTestPolicy = null,
   inheritOpenCodeUserEnvironment = false,
   model = null,
   stagingRoot,
@@ -3834,6 +3967,7 @@ async function createStage({
   requiredMutablePaths = [],
 }) {
   let directory;
+  let healerPreTest = null;
   try {
     directory = await mkdtemp(path.join(stagingRoot, prefix));
     const info = await lstat(directory);
@@ -3924,6 +4058,11 @@ async function createStage({
       deterministicPlaywrightConfig(target),
       { encoding: "utf8", flag: "wx" },
     );
+    await writeFile(
+      path.join(directory, "playwright.healer.config.ts"),
+      deterministicHealerPlaywrightConfig(target),
+      { encoding: "utf8", flag: "wx" },
+    );
     const userEnvironment = inheritOpenCodeUserEnvironment
       ? openCodeUserEnvironment(env, runtimePaths)
       : {
@@ -3976,6 +4115,7 @@ async function createStage({
       "src/data/testData.ts",
       ...(datasetFixture ? [datasetFixture.path] : []),
       "playwright.config.ts",
+      "playwright.healer.config.ts",
     ];
     const manifest = await createStageManifest({
       directory,
@@ -3984,19 +4124,858 @@ async function createStage({
       requiredMutablePaths,
       seedBundleDigest: target.seedBundle.digest,
     });
+    healerPreTest = healerPreTestPolicy
+      ? await startHealerPreTestBroker({
+          datasetFixture,
+          directory,
+          generationDeadline: healerPreTestPolicy.generationDeadline,
+          manifest,
+          request: healerPreTestPolicy.request,
+          specPath: healerPreTestPolicy.specPath,
+          stageOwner: ownerPayload,
+          stagingRoot,
+        })
+      : null;
     return Object.freeze({
       directory,
       environment: Object.freeze(environment),
+      healerPreTest,
       openCodeExecution,
       playwrightEnvironment,
       manifest,
       stagingRoot,
     });
   } catch (error) {
+    await closeHealerPreTestBroker(healerPreTest).catch(() => {});
     await safeRemoveStage({ directory, stagingRoot }).catch(() => {});
     if (Number.isInteger(error?.status) || error?.blockerCode) throw error;
     throw runtimeError(503, "GENERATION_STAGING_CREATE_FAILED", "The governed OpenCode stage could not be materialized.");
   }
+}
+
+async function startHealerPreTestBroker({
+  datasetFixture,
+  directory,
+  generationDeadline,
+  manifest,
+  request,
+  specPath,
+  stageOwner,
+  stagingRoot,
+}) {
+  const normalizedSpecPath = normalizeStageLogicalPath(specPath);
+  if (
+    !manifest.mutable.includes(normalizedSpecPath)
+    || !manifest.requiredMutable.includes(normalizedSpecPath)
+  ) throw stageManifestError();
+  const validationRequest = createHealerPreTestValidationRequest(request);
+  let state = null;
+  try {
+    const mirror = await createHealerExecutionMirror({
+      datasetFixture,
+      manifest,
+      stageOwner,
+      stageDirectory: directory,
+      stagingRoot,
+    });
+    const endpoint = createHealerPreTestEndpoint(mirror.directory);
+    const token = randomBytes(32).toString("hex");
+    state = {
+      activeSnapshotDigest: null,
+      closing: false,
+      cleanupFailed: false,
+      endpoint,
+      generationDeadline,
+      inFlight: false,
+      manifest,
+      mirror,
+      operations: new Set(),
+      request: validationRequest,
+      server: null,
+      snapshotDigests: new Set(),
+      sockets: new Set(),
+      specPath: normalizedSpecPath,
+      stageDirectory: directory,
+      stagingRoot,
+      tokenBytes: Buffer.from(token, "hex"),
+      usedNonces: new Set(),
+    };
+    const server = createServer({ allowHalfOpen: true }, (socket) => {
+      handleHealerPreTestConnection(state, socket);
+    });
+    state.server = server;
+    await listenHealerPreTestBroker(server, endpoint);
+    const broker = Object.freeze({ endpoint, token });
+    HEALER_PRETEST_BROKER_STATE.set(broker, state);
+    return broker;
+  } catch (error) {
+    await closeHealerPreTestBrokerState(state).catch(() => {});
+    if (Number.isInteger(error?.status) || error?.blockerCode) throw error;
+    throw runtimeError(
+      503,
+      "GENERATION_HEALER_PRETEST_BROKER_FAILED",
+      "The Healer pre-test boundary could not be prepared.",
+    );
+  }
+}
+
+function createHealerPreTestValidationRequest(request) {
+  let records;
+  try {
+    records = JSON.parse(JSON.stringify(request?.frozenInput?.dataset?.records));
+  } catch {
+    throw runtimeError(409, "GENERATION_DATASET_BINDING_INVALID", "The frozen dataset binding is invalid.");
+  }
+  const datasetId = String(request?.frozenInput?.dataset?.ref?.datasetId || "");
+  if (
+    !/^DATA-[A-Z0-9][A-Z0-9._-]{5,74}$/u.test(datasetId)
+    || !validHealerPreTestRecords(records)
+  ) throw runtimeError(409, "GENERATION_DATASET_BINDING_INVALID", "The frozen dataset binding is invalid.");
+  return Object.freeze({
+    frozenInput: Object.freeze({
+      dataset: Object.freeze({
+        records: Object.freeze(records),
+        ref: Object.freeze({ datasetId }),
+      }),
+    }),
+  });
+}
+
+async function createHealerExecutionMirror({
+  datasetFixture,
+  manifest,
+  stageOwner,
+  stageDirectory,
+  stagingRoot,
+}) {
+  let directory = null;
+  let owner = null;
+  try {
+    directory = await mkdtemp(path.join(stagingRoot, HEALER_EXECUTION_PREFIX));
+    const info = await lstat(directory);
+    if (
+      !info.isDirectory()
+      || info.isSymbolicLink()
+      || path.dirname(directory) !== stagingRoot
+      || !isStrictlyInside(stagingRoot, directory)
+      || !pathEquals(await realpath(directory), directory)
+      || pathEquals(directory, stageDirectory)
+    ) throw new Error("unsafe Healer execution mirror");
+    owner = createHealerExecutionOwner({ directory, stageDirectory, stageOwner });
+    const ownerBytes = Buffer.from(`${canonicalJson(owner)}\n`, "utf8");
+    const ownerPath = path.join(directory, HEALER_EXECUTION_OWNER_FILE);
+    await writeFile(ownerPath, ownerBytes, { flag: "wx", mode: 0o400 });
+    const confirmedOwnerBytes = await readRegularFile(ownerPath, {
+      blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+      maxBytes: 4_096,
+      requirePathIdentity: true,
+    });
+    if (!confirmedOwnerBytes.equals(ownerBytes)) throw new Error("mirror owner changed");
+    const datasetPath = normalizeStageLogicalPath(datasetFixture?.path);
+    const copiedInputs = [
+      { source: "playwright.healer.config.ts", target: "playwright.config.ts" },
+      { source: "src/data/testData.ts", target: "src/data/testData.ts" },
+      { source: datasetPath, target: datasetPath },
+    ];
+    if (
+      new Set(copiedInputs.map(({ source }) => source)).size !== copiedInputs.length
+      || new Set(copiedInputs.map(({ target }) => target)).size !== copiedInputs.length
+    ) throw new Error("invalid mirror inputs");
+    const governedDirectories = new Set(["tests", "tests/generated"]);
+    for (const { target } of copiedInputs) {
+      let parent = path.posix.dirname(target);
+      while (parent !== ".") {
+        governedDirectories.add(parent);
+        parent = path.posix.dirname(parent);
+      }
+    }
+    await Promise.all([
+      mkdir(path.join(directory, "src", "data"), { recursive: true }),
+      mkdir(path.join(directory, "tests", "generated"), { recursive: true }),
+      mkdir(path.join(directory, ...path.posix.dirname(datasetPath).split("/")), { recursive: true }),
+    ]);
+    const copied = { [HEALER_EXECUTION_OWNER_FILE]: rawDigest(ownerBytes) };
+    for (const input of copiedInputs) {
+      const expectedDigest = manifest.immutable[input.source];
+      if (!SHA256_PATTERN.test(String(expectedDigest || ""))) {
+        throw new Error("unbound mirror input");
+      }
+      const sourcePath = path.resolve(stageDirectory, ...input.source.split("/"));
+      assertInside(stageDirectory, sourcePath);
+      const bytes = await readRegularFile(sourcePath, {
+        blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+        maxBytes: 2 * 1024 * 1024,
+        requirePathIdentity: true,
+      });
+      if (rawDigest(bytes) !== expectedDigest) throw new Error("mirror input changed");
+      const targetPath = path.resolve(directory, ...input.target.split("/"));
+      assertInside(directory, targetPath);
+      await mkdir(path.dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, bytes, { flag: "wx", mode: 0o400 });
+      const confirmation = await readRegularFile(targetPath, {
+        blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+        maxBytes: 2 * 1024 * 1024,
+        requirePathIdentity: true,
+      });
+      if (!confirmation.equals(bytes)) throw new Error("mirror input copy changed");
+      copied[input.target] = expectedDigest;
+    }
+    return Object.freeze({
+      configPath: path.join(directory, "playwright.config.ts"),
+      copied: Object.freeze(copied),
+      directory,
+      governedDirectories: Object.freeze([...governedDirectories].sort()),
+      owner,
+    });
+  } catch (error) {
+    if (directory) {
+      try {
+        if (owner) await safeRemoveHealerExecutionMirror({ directory, owner, stagingRoot });
+        else await safeRemoveFreshHealerExecutionMirror({ directory, stagingRoot });
+      } catch {
+        throw new Error("Healer execution mirror preparation cleanup failed", { cause: error });
+      }
+    }
+    throw error;
+  }
+}
+
+function createHealerExecutionOwner({ directory, stageDirectory, stageOwner }) {
+  const stageName = path.basename(stageDirectory);
+  const mirrorName = path.basename(directory);
+  if (
+    !hasExactKeys(stageOwner, ["createdAt", "kind", "ownerToken", "pid", "schemaVersion"])
+    || stageOwner.schemaVersion !== "intranet-opencode-stage-owner.v1"
+    || stageOwner.kind !== "generation"
+    || stageOwner.pid !== process.pid
+    || !SHA256_PATTERN.test(String(stageOwner.ownerToken || ""))
+    || !/^generation-[a-zA-Z0-9_-]{6,128}$/u.test(stageName)
+    || !HEALER_EXECUTION_NAME_PATTERN.test(mirrorName)
+  ) throw new Error("invalid Healer execution owner binding");
+  return Object.freeze({
+    createdAt: new Date().toISOString(),
+    kind: "healer-execution",
+    mirrorName,
+    ownerToken: randomBytes(32).toString("hex"),
+    pid: process.pid,
+    schemaVersion: HEALER_EXECUTION_OWNER_SCHEMA_VERSION,
+    stageName,
+    stageOwnerToken: stageOwner.ownerToken,
+  });
+}
+
+function createHealerPreTestEndpoint(mirrorDirectory) {
+  const nonce = randomBytes(24).toString("hex");
+  return process.platform === "win32"
+    ? `\\\\.\\pipe\\intranet-opencode-healer-pretest-${nonce}`
+    : path.join(path.dirname(mirrorDirectory), `.healer-pretest-${nonce}.sock`);
+}
+
+function listenHealerPreTestBroker(server, endpoint) {
+  return new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.removeListener("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.removeListener("error", onError);
+      server.on("error", () => {});
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(endpoint);
+  });
+}
+
+function handleHealerPreTestConnection(state, socket) {
+  if (state.closing || state.inFlight || state.sockets.size >= 4) {
+    socket.destroy();
+    return;
+  }
+  state.inFlight = true;
+  state.sockets.add(socket);
+  const chunks = [];
+  let totalBytes = 0;
+  let invalid = false;
+  let processing = false;
+  let operationSettled = false;
+  let socketClosed = false;
+  socket.setTimeout(HEALER_PRETEST_TRANSPORT_TIMEOUT_MS, () => socket.destroy());
+  socket.on("data", (chunk) => {
+    if (processing) {
+      invalid = true;
+      socket.destroy();
+      return;
+    }
+    totalBytes += chunk.length;
+    if (totalBytes > HEALER_PRETEST_MAX_MESSAGE_BYTES) {
+      invalid = true;
+      socket.destroy();
+      return;
+    }
+    chunks.push(Buffer.from(chunk));
+    const newlineIndex = chunk.indexOf(0x0a);
+    if (newlineIndex === -1) return;
+    if (newlineIndex !== chunk.length - 1 || chunk.indexOf(0x0a, newlineIndex + 1) !== -1) {
+      invalid = true;
+      socket.destroy();
+      return;
+    }
+    processing = true;
+    socket.setTimeout(0);
+    const operation = processHealerPreTestFrame(
+      state,
+      socket,
+      Buffer.concat(chunks, totalBytes),
+    );
+    state.operations.add(operation);
+    void operation.finally(() => {
+      state.operations.delete(operation);
+      operationSettled = true;
+      if (socketClosed) state.inFlight = false;
+    }).catch(() => {});
+  });
+  socket.once("error", () => {});
+  socket.once("close", () => {
+    socketClosed = true;
+    state.sockets.delete(socket);
+    if (!processing || operationSettled) state.inFlight = false;
+  });
+  socket.once("end", () => {
+    if (!processing && !invalid) socket.destroy();
+  });
+}
+
+async function processHealerPreTestFrame(state, socket, bytes) {
+  if (state.closing || socket.destroyed) {
+    socket.destroy();
+    return;
+  }
+  let authenticated;
+  try {
+    authenticated = authenticateHealerPreTestRequest(state, bytes);
+  } catch {
+    socket.destroy();
+    return;
+  }
+  let accepted = false;
+  let result = {};
+  let operationExpired = false;
+  let operationDeadline = Number.POSITIVE_INFINITY;
+  let operationTimer = null;
+  try {
+    const timeoutMs = remainingGenerationTimeout(
+      state.generationDeadline,
+      HEALER_PRETEST_OPERATION_TIMEOUT_MS,
+    );
+    operationDeadline = Date.now() + timeoutMs;
+    operationTimer = setTimeout(() => {
+      operationExpired = true;
+      state.cleanupFailed = true;
+      socket.destroy();
+    }, timeoutMs);
+    result = await executeHealerPreTestOperation(state, authenticated);
+    if (operationExpired || Date.now() >= operationDeadline) {
+      state.cleanupFailed = true;
+      throw new Error("Healer pre-test operation timed out");
+    }
+    accepted = true;
+  } catch {
+    if (operationExpired || Date.now() >= operationDeadline || Date.now() >= state.generationDeadline) {
+      state.cleanupFailed = true;
+    }
+    accepted = false;
+    result = {};
+  } finally {
+    if (operationTimer !== null) clearTimeout(operationTimer);
+  }
+  const response = signHealerPreTestResponse(state, {
+    accepted,
+    nonce: authenticated.nonce,
+    result,
+  });
+  const responseBytes = Buffer.from(`${canonicalJson(response)}\n`, "utf8");
+  if (
+    responseBytes.length > HEALER_PRETEST_MAX_MESSAGE_BYTES
+    || state.closing
+    || socket.destroyed
+  ) {
+    socket.destroy();
+    return;
+  }
+  socket.setTimeout(HEALER_PRETEST_TRANSPORT_TIMEOUT_MS);
+  socket.end(responseBytes);
+}
+
+function authenticateHealerPreTestRequest(state, bytes) {
+  if (
+    !Buffer.isBuffer(bytes)
+    || bytes.length < 2
+    || bytes.length > HEALER_PRETEST_MAX_MESSAGE_BYTES
+    || bytes.at(-1) !== 0x0a
+    || bytes.subarray(0, -1).includes(0x0a)
+  ) throw new Error("invalid broker frame");
+  const payloadBytes = bytes.subarray(0, -1);
+  const source = payloadBytes.toString("utf8");
+  if (!Buffer.from(source, "utf8").equals(payloadBytes)) throw new Error("invalid broker utf8");
+  let request;
+  try {
+    request = JSON.parse(source);
+  } catch {
+    throw new Error("invalid broker json");
+  }
+  if (
+    source !== canonicalJson(request)
+    || !hasExactKeys(request, ["arguments", "mac", "nonce", "operation", "schemaVersion"])
+    || request.schemaVersion !== HEALER_PRETEST_REQUEST_SCHEMA_VERSION
+    || !SHA256_PATTERN.test(String(request.nonce || ""))
+    || !SHA256_PATTERN.test(String(request.mac || ""))
+    || !new Set(["prepare", "test_debug", "test_run"]).has(request.operation)
+    || state.usedNonces.has(request.nonce)
+    || state.usedNonces.size >= 1_024
+  ) throw new Error("invalid broker request");
+  const unsigned = {
+    arguments: request.arguments,
+    nonce: request.nonce,
+    operation: request.operation,
+    schemaVersion: request.schemaVersion,
+  };
+  const expectedMac = Buffer.from(healerPreTestMac(state.tokenBytes, unsigned), "hex");
+  const submittedMac = Buffer.from(request.mac, "hex");
+  if (
+    submittedMac.length !== expectedMac.length
+    || !timingSafeEqual(submittedMac, expectedMac)
+  ) throw new Error("invalid broker authentication");
+  state.usedNonces.add(request.nonce);
+  return Object.freeze(unsigned);
+}
+
+async function executeHealerPreTestOperation(state, request) {
+  if (state.cleanupFailed) throw new Error("Healer execution mirror cleanup is unconfirmed");
+  const stage = Object.freeze({
+    directory: state.stageDirectory,
+    manifest: state.manifest,
+  });
+  await verifyStageManifest(stage);
+  const spec = await readHealerPreTestSpec(state.stageDirectory, state.specPath);
+  validateGenerationSpecContent(spec.content, state.request, {
+    healerCompleted: true,
+    healerFixmeProvenance: false,
+  });
+  await verifyPreparedHealerExecutionMirror(state);
+  if (request.operation === "prepare" && hasExactKeys(request.arguments, [])) {
+    return Object.freeze({
+      configPath: state.mirror.configPath,
+      workingDirectory: state.mirror.directory,
+    });
+  }
+  if (
+    request.operation === "test_run"
+    && validHealerPreTestToolArguments("test_run", request.arguments, state.specPath)
+  ) {
+    const snapshot = await materializeHealerPreTestSnapshot(state, spec);
+    await retireHealerPreTestSnapshots(state, snapshot.digest);
+    state.activeSnapshotDigest = snapshot.digest;
+    return Object.freeze({
+      arguments: Object.freeze({
+        locations: Object.freeze([snapshot.logicalPath]),
+        projects: Object.freeze([PROJECT_NAME]),
+      }),
+      snapshotDigest: snapshot.digest,
+    });
+  }
+  if (
+    request.operation === "test_debug"
+    && validHealerPreTestToolArguments("test_debug", request.arguments, state.specPath)
+    && SHA256_PATTERN.test(String(state.activeSnapshotDigest || ""))
+    && spec.digest === state.activeSnapshotDigest
+  ) {
+    await verifyHealerPreTestSnapshot(state.mirror, state.activeSnapshotDigest);
+    return Object.freeze({
+      arguments: Object.freeze({
+        test: Object.freeze({
+          id: request.arguments.test.id,
+          title: request.arguments.test.title,
+        }),
+      }),
+      snapshotDigest: state.activeSnapshotDigest,
+    });
+  }
+  throw new Error("unsupported broker operation");
+}
+
+async function readHealerPreTestSpec(stageDirectory, specPath) {
+  const filePath = path.resolve(stageDirectory, ...specPath.split("/"));
+  assertInside(stageDirectory, filePath);
+  const bytes = await readRegularFile(filePath, {
+    blockerCode: "GENERATION_HEALER_PRETEST_BOUNDARY_REJECTED",
+    maxBytes: 1024 * 1024,
+    requirePathIdentity: true,
+  });
+  const content = bytes.toString("utf8");
+  if (!Buffer.from(content, "utf8").equals(bytes)) throw new Error("invalid spec encoding");
+  return Object.freeze({ bytes, content, digest: rawDigest(bytes) });
+}
+
+async function materializeHealerPreTestSnapshot(state, spec) {
+  const logicalPath = `tests/generated/${spec.digest}.spec.ts`;
+  const snapshotPath = path.resolve(state.mirror.directory, ...logicalPath.split("/"));
+  assertInside(state.mirror.directory, snapshotPath);
+  let existing = null;
+  try {
+    existing = await readRegularFile(snapshotPath, {
+      blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+      maxBytes: 1024 * 1024,
+      requirePathIdentity: true,
+    });
+  } catch (error) {
+    if (error?.blockerCode !== "GENERATION_HEALER_PRETEST_MIRROR_INVALID") throw error;
+  }
+  if (existing === null) {
+    await writeFile(snapshotPath, spec.bytes, { flag: "wx", mode: 0o400 });
+    existing = await readRegularFile(snapshotPath, {
+      blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+      maxBytes: 1024 * 1024,
+      requirePathIdentity: true,
+    });
+  }
+  if (!existing.equals(spec.bytes) || rawDigest(existing) !== spec.digest) {
+    throw new Error("execution snapshot identity changed");
+  }
+  state.snapshotDigests.add(spec.digest);
+  return Object.freeze({ digest: spec.digest, logicalPath });
+}
+
+async function verifyHealerPreTestSnapshot(mirror, snapshotDigest) {
+  const logicalPath = `tests/generated/${snapshotDigest}.spec.ts`;
+  const snapshotPath = path.resolve(mirror.directory, ...logicalPath.split("/"));
+  assertInside(mirror.directory, snapshotPath);
+  const bytes = await readRegularFile(snapshotPath, {
+    blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+    maxBytes: 1024 * 1024,
+    requirePathIdentity: true,
+  });
+  if (rawDigest(bytes) !== snapshotDigest) throw new Error("execution snapshot changed");
+}
+
+async function retireHealerPreTestSnapshots(state, activeSnapshotDigest) {
+  const retired = [...state.snapshotDigests]
+    .filter((snapshotDigest) => snapshotDigest !== activeSnapshotDigest)
+    .sort();
+  try {
+    for (const snapshotDigest of retired) {
+      await verifyHealerPreTestSnapshot(state.mirror, snapshotDigest);
+      const snapshotPath = path.resolve(
+        state.mirror.directory,
+        "tests",
+        "generated",
+        `${snapshotDigest}.spec.ts`,
+      );
+      assertInside(state.mirror.directory, snapshotPath);
+      await rm(snapshotPath, { force: false });
+      try {
+        await lstat(snapshotPath);
+      } catch (error) {
+        if (error?.code === "ENOENT") continue;
+        throw error;
+      }
+      throw new Error("retired Healer snapshot survived deletion");
+    }
+    state.snapshotDigests.clear();
+    state.snapshotDigests.add(activeSnapshotDigest);
+  } catch (error) {
+    state.cleanupFailed = true;
+    throw error;
+  }
+}
+
+async function verifyPreparedHealerExecutionMirror(state) {
+  const { mirror } = state;
+  const directoryInfo = await lstat(mirror.directory);
+  if (
+    !directoryInfo.isDirectory()
+    || directoryInfo.isSymbolicLink()
+    || !pathEquals(await realpath(mirror.directory), mirror.directory)
+    || mirror.configPath !== path.join(mirror.directory, "playwright.config.ts")
+  ) throw new Error("invalid execution mirror");
+  const inventory = await inventoryStage(mirror.directory);
+  const isVolatile = ({ logicalPath }) => (
+    logicalPath === "test-results" || logicalPath.startsWith("test-results/")
+  );
+  const nonVolatile = inventory.filter((entry) => !isVolatile(entry));
+  const actualDirectories = nonVolatile
+    .filter(({ type }) => type === "directory")
+    .map(({ logicalPath }) => logicalPath)
+    .sort();
+  if (canonicalJson(actualDirectories) !== canonicalJson(mirror.governedDirectories)) {
+    throw new Error("execution mirror directory inventory changed");
+  }
+  const snapshotPaths = [...state.snapshotDigests]
+    .map((snapshotDigest) => `tests/generated/${snapshotDigest}.spec.ts`)
+    .sort();
+  const expectedFiles = [...Object.keys(mirror.copied), ...snapshotPaths].sort();
+  const actualFiles = nonVolatile
+    .filter(({ type }) => type === "file")
+    .map(({ logicalPath }) => logicalPath)
+    .sort();
+  if (canonicalJson(actualFiles) !== canonicalJson(expectedFiles)) {
+    throw new Error("execution mirror file inventory changed");
+  }
+  const volatileBytes = inventory
+    .filter(({ type, ...entry }) => type === "file" && isVolatile(entry))
+    .reduce((total, { bytes }) => total + bytes, 0);
+  if (!Number.isSafeInteger(volatileBytes) || volatileBytes > 64 * 1024 * 1024) {
+    throw new Error("execution mirror volatile output exceeded its bound");
+  }
+  for (const [logicalPath, expectedDigest] of Object.entries(mirror.copied)) {
+    const filePath = path.resolve(mirror.directory, ...logicalPath.split("/"));
+    assertInside(mirror.directory, filePath);
+    const bytes = await readRegularFile(filePath, {
+      blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+      maxBytes: 2 * 1024 * 1024,
+      requirePathIdentity: true,
+    });
+    if (rawDigest(bytes) !== expectedDigest) throw new Error("execution mirror changed");
+  }
+  for (const snapshotDigest of state.snapshotDigests) {
+    await verifyHealerPreTestSnapshot(mirror, snapshotDigest);
+  }
+}
+
+function signHealerPreTestResponse(state, { accepted, nonce, result }) {
+  const unsigned = {
+    accepted,
+    nonce,
+    result,
+    schemaVersion: HEALER_PRETEST_RESPONSE_SCHEMA_VERSION,
+  };
+  return Object.freeze({
+    ...unsigned,
+    mac: healerPreTestMac(state.tokenBytes, unsigned),
+  });
+}
+
+function healerPreTestMac(tokenBytes, value) {
+  return createHmac("sha256", tokenBytes).update(canonicalJson(value)).digest("hex");
+}
+
+async function closeHealerPreTestBroker(broker) {
+  if (broker === null || broker === undefined) return;
+  const state = HEALER_PRETEST_BROKER_STATE.get(broker);
+  if (!state) throw new Error("unknown Healer pre-test broker");
+  try {
+    await closeHealerPreTestBrokerState(state);
+  } finally {
+    HEALER_PRETEST_BROKER_STATE.delete(broker);
+  }
+}
+
+async function closeHealerPreTestBrokerState(state) {
+  if (!state) return;
+  state.closing = true;
+  for (const socket of state.sockets || []) socket.destroy();
+  if (state.server) {
+    await new Promise((resolve, reject) => {
+      if (!state.server.listening) {
+        resolve();
+        return;
+      }
+      state.server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
+  await Promise.allSettled([...(state.operations || [])]);
+  if (process.platform !== "win32" && typeof state.endpoint === "string") {
+    await rm(state.endpoint, { force: true }).catch((error) => {
+      if (error?.code !== "ENOENT") throw error;
+    });
+  }
+  if (state.mirror) {
+    await safeRemoveHealerExecutionMirror({
+      directory: state.mirror.directory,
+      owner: state.mirror.owner,
+      stagingRoot: state.stagingRoot,
+    });
+  }
+  if (state.cleanupFailed) throw new Error("Healer pre-test broker cleanup was not confirmed");
+}
+
+async function safeRemoveHealerExecutionMirror({ directory, owner, stagingRoot }) {
+  if (
+    !validHealerExecutionOwner(owner)
+    || path.basename(directory) !== owner.mirrorName
+    || path.dirname(directory) !== stagingRoot
+  ) throw new Error("invalid Healer execution mirror cleanup binding");
+  const matches = await findHealerExecutionMirrors({ owner, stagingRoot });
+  if (matches.length !== 1) throw new Error("Healer execution mirror cleanup identity is ambiguous");
+  await removeIdentifiedHealerExecutionMirror({ directory: matches[0], owner, stagingRoot });
+  if ((await findHealerExecutionMirrors({ owner, stagingRoot })).length !== 0) {
+    throw new Error("Healer execution mirror survived cleanup");
+  }
+}
+
+async function findHealerExecutionMirrors({ owner, stagingRoot }) {
+  if (!validHealerExecutionOwner(owner)) throw new Error("invalid Healer execution owner");
+  const entries = await readdir(stagingRoot, { withFileTypes: true });
+  if (entries.length > HEALER_EXECUTION_SCAN_LIMIT) {
+    throw new Error("Healer execution mirror scan exceeded its bound");
+  }
+  const matches = [];
+  for (const entry of entries) {
+    if (!HEALER_EXECUTION_NAME_PATTERN.test(entry.name) || !entry.isDirectory() || entry.isSymbolicLink()) {
+      continue;
+    }
+    const candidate = path.join(stagingRoot, entry.name);
+    try {
+      const info = await lstat(candidate);
+      if (
+        !info.isDirectory()
+        || info.isSymbolicLink()
+        || !isStrictlyInside(stagingRoot, candidate)
+        || !pathEquals(await realpath(candidate), candidate)
+      ) continue;
+      const candidateOwner = await readHealerExecutionOwner(candidate);
+      if (canonicalJson(candidateOwner) === canonicalJson(owner)) matches.push(candidate);
+    } catch {
+      // Unowned or malformed same-prefix content is never selected for deletion.
+    }
+  }
+  return matches.sort();
+}
+
+async function removeIdentifiedHealerExecutionMirror({ directory, owner, stagingRoot }) {
+  const info = await lstat(directory);
+  if (
+    !info.isDirectory()
+    || info.isSymbolicLink()
+    || path.dirname(directory) !== stagingRoot
+    || !HEALER_EXECUTION_NAME_PATTERN.test(path.basename(directory))
+    || !isStrictlyInside(stagingRoot, directory)
+    || !pathEquals(await realpath(directory), directory)
+  ) throw new Error("unsafe Healer execution mirror cleanup");
+  if (canonicalJson(await readHealerExecutionOwner(directory)) !== canonicalJson(owner)) {
+    throw new Error("Healer execution mirror owner changed");
+  }
+  await rm(directory, { recursive: true, force: false });
+  try {
+    await lstat(directory);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  throw new Error("Healer execution mirror survived cleanup");
+}
+
+async function safeRemoveFreshHealerExecutionMirror({ directory, stagingRoot }) {
+  let info;
+  try {
+    info = await lstat(directory);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  if (
+    !info.isDirectory()
+    || info.isSymbolicLink()
+    || path.dirname(directory) !== stagingRoot
+    || !HEALER_EXECUTION_NAME_PATTERN.test(path.basename(directory))
+    || !isStrictlyInside(stagingRoot, directory)
+    || !pathEquals(await realpath(directory), directory)
+  ) throw new Error("unsafe fresh Healer execution mirror cleanup");
+  await rm(directory, { recursive: true, force: false });
+  try {
+    await lstat(directory);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  throw new Error("fresh Healer execution mirror survived cleanup");
+}
+
+async function readHealerExecutionOwner(directory) {
+  const bytes = await readRegularFile(path.join(directory, HEALER_EXECUTION_OWNER_FILE), {
+    blockerCode: "GENERATION_HEALER_PRETEST_MIRROR_INVALID",
+    maxBytes: 4_096,
+    requirePathIdentity: true,
+  });
+  const source = bytes.toString("utf8");
+  if (!Buffer.from(source, "utf8").equals(bytes)) throw new Error("invalid mirror owner encoding");
+  let owner;
+  try {
+    owner = JSON.parse(source);
+  } catch {
+    throw new Error("invalid mirror owner JSON");
+  }
+  if (!validHealerExecutionOwner(owner) || source !== `${canonicalJson(owner)}\n`) {
+    throw new Error("invalid mirror owner");
+  }
+  return Object.freeze(owner);
+}
+
+function validHealerExecutionOwner(value) {
+  const createdAt = Date.parse(String(value?.createdAt || ""));
+  return hasExactKeys(value, [
+    "createdAt", "kind", "mirrorName", "ownerToken", "pid", "schemaVersion", "stageName",
+    "stageOwnerToken",
+  ])
+    && value.schemaVersion === HEALER_EXECUTION_OWNER_SCHEMA_VERSION
+    && value.kind === "healer-execution"
+    && HEALER_EXECUTION_NAME_PATTERN.test(String(value.mirrorName || ""))
+    && /^generation-[a-zA-Z0-9_-]{6,128}$/u.test(String(value.stageName || ""))
+    && SHA256_PATTERN.test(String(value.ownerToken || ""))
+    && SHA256_PATTERN.test(String(value.stageOwnerToken || ""))
+    && Number.isSafeInteger(value.pid)
+    && value.pid > 0
+    && Number.isFinite(createdAt)
+    && new Date(createdAt).toISOString() === value.createdAt;
+}
+
+function validHealerPreTestRecords(records) {
+  if (
+    !Array.isArray(records)
+    || records.length === 0
+    || records.length > 10_000
+    || records.some((record) => (
+      !isPlainObject(record)
+      || typeof record.name !== "string"
+      || !record.name.trim()
+      || record.name.length > 240
+      || typeof record.enabled !== "boolean"
+      || !isPlainObject(record.data)
+    ))
+  ) return false;
+  try {
+    return Buffer.byteLength(JSON.stringify(records), "utf8") <= 1024 * 1024;
+  } catch {
+    return false;
+  }
+}
+
+function validHealerPreTestToolArguments(toolName, input, specPath) {
+  if (toolName === "test_list") return false;
+  if (toolName === "test_run") {
+    return hasExactKeys(input, ["locations", "projects"])
+      && Array.isArray(input.locations)
+      && input.locations.length === 1
+      && input.locations[0] === specPath
+      && Array.isArray(input.projects)
+      && input.projects.length === 1
+      && input.projects[0] === PROJECT_NAME;
+  }
+  if (toolName !== "test_debug") return false;
+  return hasExactKeys(input, ["test"])
+    && hasExactKeys(input.test, ["id", "title"])
+    && validHealerDebugIdentity(input.test.id)
+    && validHealerDebugIdentity(input.test.title);
+}
+
+function validHealerDebugIdentity(value) {
+  return typeof value === "string"
+    && value.trim().length > 0
+    && Buffer.byteLength(value, "utf8") <= 1_024;
 }
 
 function openCodeUserEnvironment(env, runtimePaths) {
@@ -4047,6 +5026,12 @@ function deterministicPlaywrightConfig(target) {
     "});",
     "",
   ].join("\n");
+}
+
+function deterministicHealerPlaywrightConfig(target) {
+  return deterministicPlaywrightConfig(target)
+    .replace('  testDir: "./tests",', '  testDir: "./tests/generated",')
+    .replace('  testMatch: ["**/*.spec.ts"],', '  testMatch: ["*.spec.ts"],');
 }
 
 async function createStageManifest({
@@ -5643,7 +6628,14 @@ function decodeCapabilityExportJson(stdout) {
   }
 }
 
-function roleMcpBoundaryEnvironment({ environment, paths, planDigest, role, seedDigest }) {
+function roleMcpBoundaryEnvironment({
+  environment,
+  healerPreTest,
+  paths,
+  planDigest,
+  role,
+  seedDigest,
+}) {
   const scoped = {
     ...environment,
     [MCP_ROLE_ENV]: role,
@@ -5654,6 +6646,16 @@ function roleMcpBoundaryEnvironment({ environment, paths, planDigest, role, seed
     scoped[MCP_PROJECT_ENV] = PROJECT_NAME;
     scoped[MCP_PLAN_SHA256_ENV] = requiredSha256(planDigest);
     scoped[MCP_SEED_SHA256_ENV] = requiredSha256(seedDigest);
+  }
+  if (role === "healer") {
+    if (
+      !isPlainObject(healerPreTest)
+      || typeof healerPreTest.endpoint !== "string"
+      || !healerPreTest.endpoint
+      || !SHA256_PATTERN.test(String(healerPreTest.token || ""))
+    ) throw stageManifestError();
+    scoped[HEALER_PRETEST_ENDPOINT_ENV] = healerPreTest.endpoint;
+    scoped[HEALER_PRETEST_TOKEN_ENV] = healerPreTest.token;
   }
   return Object.freeze(scoped);
 }
@@ -5708,6 +6710,34 @@ function validMcpSetupBinding(value) {
   }
 }
 
+function validateRoleStaticSpec({
+  content,
+  healerCompleted = false,
+  healerFixmeProvenance = false,
+  predicate,
+  request,
+  role,
+  toolClass,
+}) {
+  try {
+    return validateGenerationSpecContent(content, request, {
+      healerCompleted,
+      healerFixmeProvenance,
+    });
+  } catch (error) {
+    if (error?.code === "GENERATION_SPEC_STATIC_VALIDATION_FAILED") {
+      error.details = {
+        blockers: normalizeGenerationSpecStaticBlockers(error.details?.blockers),
+        errorClass: "static-validation",
+        predicate,
+        role,
+        toolClass,
+      };
+    }
+    throw error;
+  }
+}
+
 function governedRoleTasks({ request, paths, recoveryContext = null }) {
   const datasetId = String(request.frozenInput.dataset.ref.datasetId);
   const governedInput = canonicalJson({
@@ -5721,6 +6751,10 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
         toolClass: recoveryContext.toolClass,
       })
     : null;
+  const recoveryStaticBlockerCodes = recoveryContext?.role === "generator"
+    && recoveryContext.errorClass === "static-validation"
+    ? normalizeGenerationSpecStaticBlockers(recoveryContext.blockerCodes)
+    : [];
   const generatorAssertionPolicy = [
     "Separate live MCP observation from the assertion written into the generated spec. Never intentionally call a tool that is expected to return an error.",
     "For negative expectations, never use a positive visibility verifier to prove that an element or text is absent or hidden.",
@@ -5756,14 +6790,22 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
       description: "Generate one governed Playwright spec",
       prompt: [
         "Use the exact official Playwright Generator workflow and the saved plan.",
-        `Call generator_setup_page exactly once with plan \"product-bound\", project \"${PROJECT_NAME}\", and seedFile \"${paths.seed}\". The product-owned MCP boundary performs read \"${paths.plan}\" and replaces that short placeholder with the verified saved plan at the wire boundary; never copy the complete plan into the tool input.`,
+        `Call generator_setup_page exactly once with plan \"product-bound\", project \"${PROJECT_NAME}\", and seedFile \"${paths.seed}\". The product-owned MCP boundary supplies the verified saved plan and replaces that short placeholder at the wire boundary; never copy the complete plan into the tool input. An optional role observation may read \"${paths.plan}\", but that read is not an authority or prerequisite.`,
         `Write only \"${paths.spec}\".`,
         `Import loadTestRecords from \"../../src/data/testData\", call loadTestRecords(\"${datasetId}\"), and iterate the returned frozen records for exactly one scenario.`,
         "Do not hardcode dataset records, credentials, target URLs, or environment values.",
+        "Produce an executable deterministic-policy-clean Playwright spec.",
+        "Do not use test.fixme, test.skip, test.fail, test.only, describe.only, or any non-executing, focused, expected-failure, or status modifier.",
+        "Do not use dynamic code generation or imports, eval, Function, constructor or prototype escape, or process, global, module, or runtime escape.",
+        "Never inline a target URL or frozen dataset value; keep target and test data bound to the product-owned runtime and dataset loader.",
         ...generatorAssertionPolicy,
         ...(recoveryContext?.role === "generator" ? [
           "This is the single fresh recovery attempt. Avoid any tool call expected to fail and rebuild the spec only from completed observations.",
           `RECOVERY_FAILURE_CLASSIFICATION_JSON:${recoveryClassification}`,
+          ...(recoveryStaticBlockerCodes.length > 0 ? [
+            "The prior Generator checkpoint failed deterministic static policy. Produce a new portable policy-clean spec without reusing the rejected source.",
+            `RECOVERY_STATIC_BLOCKER_CODES_JSON:${canonicalJson(recoveryStaticBlockerCodes)}`,
+          ] : []),
           ...(recoveryContext.toolClass === "browser-assertion"
             && recoveryContext.errorClass === "assertion-not-satisfied" ? [
               "The prior browser assertion was not satisfied. On this recovery attempt, do not call any browser_verify_* tool. For disappearing text, use browser_wait_for with textGone; otherwise use browser_snapshot or a positive replacement state, and put the business assertion in the generated Playwright spec. Do not use browser_evaluate.",
@@ -7372,7 +8414,12 @@ function isRecoverableRoleToolFailure(error) {
   return [
     "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
     "GENERATION_TARGET_BOOTSTRAP_FAILED",
-  ].includes(error?.code);
+  ].includes(error?.code) || (
+    error?.code === "GENERATION_SPEC_STATIC_VALIDATION_FAILED"
+    && error?.details?.role === "generator"
+    && error?.details?.toolClass === "generator-write"
+    && error?.details?.errorClass === "static-validation"
+  );
 }
 
 function classifyRoleToolFailure({ error, tool }) {
@@ -7541,14 +8588,10 @@ function verifyToolLifecycle({ role, setupBinding, stageDirectory, toolEvents, o
     const setupEvents = toolEvents.filter(({ tool }) => tool === setup);
     const readEvents = toolEvents.filter(({ tool }) => tool === readLog);
     const writeEvents = toolEvents.filter(({ tool }) => tool === write);
-    const planReadCandidates = toolEvents.filter(({ tool, input }) => (
-      tool === "read" && isGeneratorPlanReadCandidate({ input, paths })
-    ));
-    const planReads = toolEvents.filter(({ tool, input }) => (
-      tool === "read" && isQualifyingGeneratorPlanRead({ input, paths, stageDirectory })
-    ));
-    const planReadIndex = toolEvents.findIndex(({ tool, input }) => (
-      tool === "read" && isQualifyingGeneratorPlanRead({ input, paths, stageDirectory })
+    const invalidPlanReadIndex = toolEvents.findIndex(({ tool, input }) => (
+      tool === "read"
+      && isGeneratorPlanReadCandidate({ input, paths })
+      && !isQualifyingGeneratorPlanRead({ input, paths, stageDirectory })
     ));
     if (
       !validMcpSetupBinding(setupBinding)
@@ -7600,21 +8643,14 @@ function verifyToolLifecycle({ role, setupBinding, stageDirectory, toolEvents, o
         role: "generator",
       });
     }
-    if (planReadCandidates.length > 0 && planReads.length === 0) {
+    if (invalidPlanReadIndex >= 0) {
       throw toolSequenceError({
-        counts: { planAnchor: 0 },
-        predicate: "PLAN_ANCHOR_MISSING",
+        eventIndex: invalidPlanReadIndex,
+        predicate: "PLAN_READ_INPUT_INVALID",
         role: "generator",
       });
     }
     if (tools.slice(0, setupIndex).some((tool) => !["glob", "grep", "ls", "read"].includes(tool))) {
-      throw toolSequenceError({
-        eventIndex: setupIndex,
-        predicate: "SETUP_ORDER_INVALID",
-        role: "generator",
-      });
-    }
-    if (planReadIndex >= setupIndex) {
       throw toolSequenceError({
         eventIndex: setupIndex,
         predicate: "SETUP_ORDER_INVALID",
@@ -7705,10 +8741,11 @@ function verifyToolLifecycle({ role, setupBinding, stageDirectory, toolEvents, o
 function isGeneratorPlanReadCandidate({ input, paths }) {
   if (!isPlainObject(input) || !Object.hasOwn(input, "filePath")) return true;
   if (typeof input.filePath !== "string") return true;
-  const normalized = input.filePath.replaceAll("\\", "/");
-  return normalized.endsWith(`/${path.posix.basename(paths.plan)}`)
-    || normalized === paths.plan
-    || normalized.endsWith(".plan.md");
+  const normalized = input.filePath.replaceAll("\\", "/").toLowerCase();
+  return normalized.includes(".plan.md")
+    || normalized.startsWith("plans/")
+    || normalized.includes("/plans/")
+    || normalized === String(paths.plan || "").toLowerCase();
 }
 
 function isQualifyingGeneratorPlanRead({ input, paths, stageDirectory }) {
@@ -7722,10 +8759,6 @@ function isQualifyingGeneratorPlanRead({ input, paths, stageDirectory }) {
     || (Object.hasOwn(input, "limit") && (
       !Number.isSafeInteger(input.limit) || input.limit < 0
     ))
-  ) return false;
-  if (
-    (Object.hasOwn(input, "offset") && ![0, 1].includes(input.offset))
-    || (Object.hasOwn(input, "limit") && input.limit < 1)
   ) return false;
   if (input.filePath === paths.plan) return true;
   if (
@@ -7902,7 +8935,7 @@ function toolSequenceError({ counts, eventIndex, predicate, role } = {}) {
   error.details = {
     ...(isPlainObject(counts) ? {
       counts: Object.fromEntries(
-        ["planAnchor", "readLog", "setup", "write"].flatMap((key) => (
+        ["readLog", "setup", "write"].flatMap((key) => (
           Number.isSafeInteger(counts[key]) && counts[key] >= 0 ? [[key, counts[key]]] : []
         )),
       ),
@@ -7985,6 +9018,11 @@ async function cleanupRun({
     } catch {
       cleanupFailed = true;
     }
+  }
+  try {
+    await closeHealerPreTestBroker(stage.healerPreTest);
+  } catch {
+    cleanupFailed = true;
   }
   try {
     await safeRemoveStage(stage);
@@ -8659,10 +9697,12 @@ function runtimeError(status, code, message) {
 function retainSecondaryFailure(primaryError, secondaryError) {
   if (!primaryError) return secondaryError;
   const secondaryCode = String(secondaryError?.code || "");
-  if (!/^[A-Z][A-Z0-9_]{2,127}$/.test(secondaryCode)) return primaryError;
+  if (!SAFE_GENERATION_SECONDARY_FAILURE_CODES.has(secondaryCode)) return primaryError;
   const existingDetails = isPlainObject(primaryError.details) ? primaryError.details : {};
   const existingCodes = Array.isArray(existingDetails.secondaryFailureCodes)
-    ? existingDetails.secondaryFailureCodes.filter((code) => /^[A-Z][A-Z0-9_]{2,127}$/.test(code))
+    ? existingDetails.secondaryFailureCodes.filter((code) => (
+        SAFE_GENERATION_SECONDARY_FAILURE_CODES.has(code)
+      ))
     : [];
   primaryError.details = {
     ...existingDetails,

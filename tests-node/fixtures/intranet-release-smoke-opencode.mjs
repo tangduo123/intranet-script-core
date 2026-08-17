@@ -382,6 +382,11 @@ async function runRealMcp({ phase, stage, prompt }) {
       });
       return;
     }
+    const governedSpecPath = path.resolve(stage, ...contract.specFile.split("/"));
+    if (!isStrictlyInside(stage, governedSpecPath)) {
+      throw new Error("governed release smoke spec escaped the stage");
+    }
+    const snapshotLocation = `tests/generated/${sha256(await readFile(governedSpecPath))}.spec.ts`;
     const testRun = await callMcpTool(
       client,
       phase,
@@ -390,7 +395,7 @@ async function runRealMcp({ phase, stage, prompt }) {
         locations: [contract.specFile],
         projects: ["chromium"],
       },
-      { validate: (result) => validateMcpTestRunResult(result, { location: contract.specFile }) },
+      { validate: (result) => validateMcpTestRunResult(result, { location: snapshotLocation }) },
     );
     await trace({
       event: "mcp-test-run",
@@ -409,6 +414,7 @@ async function runRealMcp({ phase, stage, prompt }) {
 function fixtureChildEnvironment() {
   const environment = {};
   const exact = new Set([
+    "AIAUTOTEST_HEALER_PRETEST_ENDPOINT", "AIAUTOTEST_HEALER_PRETEST_TOKEN",
     "APPDATA", "COMSPEC", "HOME", "LANG", "LC_ALL", "LOCALAPPDATA", "NO_COLOR",
     "NODE_PATH", "OPENCODE_CONFIG", "OPENCODE_MODEL", "PATH", "PATHEXT",
     "PLAYWRIGHT_BROWSERS_PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE",

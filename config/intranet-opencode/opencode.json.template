@@ -233,7 +233,6 @@
         "playwright-test*browser_network_requests": true,
         "playwright-test*browser_snapshot": true,
         "playwright-test*test_debug": true,
-        "playwright-test*test_list": true,
         "playwright-test*test_run": true
       },
       "permission": {
@@ -258,7 +257,6 @@
         "playwright-test*browser_network_requests": "allow",
         "playwright-test*browser_snapshot": "allow",
         "playwright-test*test_debug": "allow",
-        "playwright-test*test_list": "allow",
         "playwright-test*test_run": "allow"
       }
     }

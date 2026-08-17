@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -21,6 +22,15 @@ const CLEAN_PUBLIC_SURFACE_FILES = Object.freeze([
 const OPENCODE_VERSION_METADATA_FILES = Object.freeze([
   "config/intranet-opencode-supported-combinations.json",
 ]);
+const FROZEN_RC35_RELEASE_NOTES_SUFFIX = Object.freeze({
+  bytes: 97_609,
+  path: "RELEASE-NOTES.md",
+  sha256: "cd37177f573ecb8657960568c8134b6936f06972d79ef8797b50de72a9a6f57f",
+});
+const FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES = Buffer.from(
+  "# intranet-script-core 0.1.0-rc.35\n",
+  "utf8",
+);
 
 const FIRST_PARTY_ROOTS = Object.freeze(["config", "scripts", "src", "source", "release", "web"]);
 const TEXT_EXTENSIONS = new Set([
@@ -162,16 +172,55 @@ function matchingLines(content, pattern) {
   return [...lines];
 }
 
+function currentPositioningScope(relativePath, fileBytes) {
+  const unchanged = { bytes: fileBytes, violation: null };
+  if (relativePath !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) return unchanged;
+  const boundary = fileBytes.length - FROZEN_RC35_RELEASE_NOTES_SUFFIX.bytes;
+  const invalid = {
+    bytes: fileBytes,
+    violation: {
+      code: "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH",
+      path: relativePath,
+    },
+  };
+  if (
+    boundary < 0
+    || !fileBytes.subarray(
+      boundary,
+      boundary + FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES.length,
+    ).equals(FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES)
+  ) return invalid;
+  const suffix = fileBytes.subarray(boundary);
+  if (
+    createHash("sha256").update(suffix).digest("hex") !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.sha256
+  ) return invalid;
+  return {
+    bytes: fileBytes.subarray(0, boundary),
+    violation: null,
+  };
+}
+
 const root = path.resolve(optionValue("--root") || process.cwd());
 const violations = [];
+let releaseNotesBytesPromise = null;
+
+async function readTextFileBytes(relativePath) {
+  const read = async () => {
+    try {
+      return await fs.readFile(path.join(root, relativePath));
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+  if (relativePath !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) return read();
+  releaseNotesBytesPromise ??= read();
+  return releaseNotesBytesPromise;
+}
 
 for (const relativePath of REQUIRED_POSITIONING_FILES) {
-  let content = "";
-  try {
-    content = await fs.readFile(path.join(root, relativePath), "utf8");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
+  const fileBytes = await readTextFileBytes(relativePath);
+  const content = fileBytes?.toString("utf8") || "";
   const missing = POSITIONING_REQUIREMENTS
     .filter(({ pattern }) => !pattern.test(content))
     .map(({ code }) => code);
@@ -185,13 +234,9 @@ for (const relativePath of REQUIRED_POSITIONING_FILES) {
 }
 
 for (const relativePath of CLEAN_PUBLIC_SURFACE_FILES) {
-  let content;
-  try {
-    content = await fs.readFile(path.join(root, relativePath), "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") continue;
-    throw error;
-  }
+  const fileBytes = await readTextFileBytes(relativePath);
+  if (fileBytes === null) continue;
+  const content = fileBytes.toString("utf8");
   for (const rule of PUBLIC_JARGON_RULES) {
     const lines = matchingLines(content, rule.pattern);
     if (lines.length > 0) {
@@ -215,13 +260,9 @@ for (const relativePath of CLEAN_PUBLIC_SURFACE_FILES) {
 }
 
 for (const relativePath of OPENCODE_VERSION_METADATA_FILES) {
-  let content;
-  try {
-    content = await fs.readFile(path.join(root, relativePath), "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") continue;
-    throw error;
-  }
+  const fileBytes = await readTextFileBytes(relativePath);
+  if (fileBytes === null) continue;
+  const content = fileBytes.toString("utf8");
   const lines = matchingLines(content, OPENCODE_VERSION_FIELD_RULE.pattern);
   if (lines.length > 0) {
     violations.push({
@@ -234,13 +275,19 @@ for (const relativePath of OPENCODE_VERSION_METADATA_FILES) {
 }
 
 for (const relativePath of await discoverFirstPartyTextFiles(root)) {
-  let content;
-  try {
-    content = await fs.readFile(path.join(root, relativePath), "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") continue;
-    throw error;
+  const fileBytes = await readTextFileBytes(relativePath);
+  if (fileBytes === null) {
+    if (relativePath === FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) {
+      violations.push({
+        code: "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH",
+        path: relativePath,
+      });
+    }
+    continue;
   }
+  const scope = currentPositioningScope(relativePath, fileBytes);
+  if (scope.violation) violations.push(scope.violation);
+  const content = scope.bytes.toString("utf8");
   for (const rule of FORBIDDEN_RULES) {
     const lines = matchingLines(content, rule.pattern);
     if (lines.length > 0) {

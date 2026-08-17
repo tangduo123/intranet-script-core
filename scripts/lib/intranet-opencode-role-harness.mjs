@@ -43,7 +43,6 @@ const TOOL_PATH_CONTRACT = Object.freeze({
   generator_setup_page: undefined,
   generator_read_log: undefined,
   generator_write_test: "spec.ts",
-  test_list: undefined,
   test_run: undefined,
   edit: "spec.ts",
 });
@@ -83,7 +82,7 @@ const DEFAULT_ROLE_POLICY = Object.freeze({
   }),
   healer: Object.freeze({
     allowedTools: Object.freeze([
-      "test_run", "test_debug", "test_list", "search", "edit", "browser_console_messages", "browser_evaluate",
+      "test_run", "test_debug", "search", "edit", "browser_console_messages", "browser_evaluate",
       "browser_generate_locator", "browser_network_request", "browser_network_requests", "browser_snapshot",
     ]),
     startTool: "test_run",

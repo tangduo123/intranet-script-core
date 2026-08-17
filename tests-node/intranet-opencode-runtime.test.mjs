@@ -20,6 +20,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -2424,6 +2425,407 @@ test("generation reports the real role execution count across another role recov
   );
 });
 
+test("an invalid Generator checkpoint is recovered on a clean stage before Healer starts", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const invalidLine = `    test.fixme();\n${originalLine}`;
+  let generatorRunCount = 0;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        generatorRunCount += 1;
+        if (generatorRunCount === 1) {
+          const stagedSpecPath = path.join(options.cwd, specPath);
+          await writeFile(
+            stagedSpecPath,
+            (await readFile(stagedSpecPath, "utf8")).replace(originalLine, invalidLine),
+            "utf8",
+          );
+        }
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const write = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_write_test",
+      );
+      write.state.input.code = write.state.input.code.replace(originalLine, invalidLine);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator", "healer"],
+  );
+  assert.equal(output.spec.content.includes("fixme"), false);
+  assert.deepEqual(
+    output.transcriptReceipt.roles.map((role) => ({
+      role: role.role,
+      observed: role.observedErrorToolPartCount,
+      provisional: role.provisionalErrorToolPartCount,
+    })),
+    [
+      { role: "playwright-test-planner", observed: 0, provisional: 0 },
+      { role: "playwright-test-generator", observed: 0, provisional: 0 },
+      { role: "playwright-test-healer", observed: 0, provisional: 0 },
+    ],
+  );
+  const officialValidation = output.transcriptReceipt.generationEvidence.healer.officialValidation;
+  assert.equal(officialValidation.status, "passed");
+  assert.equal(officialValidation.disposition, "executable");
+  assert.equal(officialValidation.reason, null);
+  assert.equal(officialValidation.statusAnnotationTestCounts.fixme, 0);
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("checkpoint recovery preserves ToolPart errors observed on the rejected Generator stage", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const invalidLine = `    test.fixme();\n${originalLine}`;
+  const secret = "TOP-SECRET-PROVISIONAL-ASSERTION";
+  let generatorRunCount = 0;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        generatorRunCount += 1;
+        if (generatorRunCount === 1) {
+          const stagedSpecPath = path.join(options.cwd, specPath);
+          await writeFile(
+            stagedSpecPath,
+            (await readFile(stagedSpecPath, "utf8")).replace(originalLine, invalidLine),
+            "utf8",
+          );
+        }
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const [message] = exported.messages;
+      const write = message.parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_write_test",
+      );
+      write.state.input.code = write.state.input.code.replace(originalLine, invalidLine);
+      const readLogIndex = message.parts.findIndex(
+        (candidate) => candidate.tool === "playwright-test_generator_read_log",
+      );
+      message.parts.splice(readLogIndex, 0, {
+        id: "prt_fixture_rejected_checkpoint_assertion",
+        sessionID: sessionId,
+        messageID: message.info.id,
+        type: "tool",
+        callID: "call_fixture_rejected_checkpoint_assertion",
+        tool: "playwright-test_browser_verify_text_visible",
+        state: {
+          status: "error",
+          input: { text: secret },
+          error: secret,
+          time: { start: 1, end: 2 },
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  const generatorReceipt = output.transcriptReceipt.roles.find(
+    ({ role }) => role === "playwright-test-generator",
+  );
+  assert.equal(generatorReceipt.observedErrorToolPartCount, 1);
+  assert.equal(generatorReceipt.provisionalErrorToolPartCount, 0);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator", "healer"],
+  );
+});
+
+test("a repeated invalid Generator checkpoint fails closed with bounded recovery evidence", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const secret = "TOP-SECRET-CHECKPOINT-SOURCE";
+  const invalidLine = `    test.fixme(); // ${secret}\n${originalLine}`;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(
+          stagedSpecPath,
+          (await readFile(stagedSpecPath, "utf8")).replace(originalLine, invalidLine),
+          "utf8",
+        );
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const write = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_write_test",
+      );
+      write.state.input.code = write.state.input.code.replace(originalLine, invalidLine);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_SPEC_STATIC_VALIDATION_FAILED");
+      assert.deepEqual(error?.details, {
+        attempts: [
+          {
+            attempt: 1,
+            errorClass: "static-validation",
+            role: "generator",
+            toolClass: "generator-write",
+          },
+          {
+            attempt: 2,
+            errorClass: "static-validation",
+            role: "generator",
+            toolClass: "generator-write",
+          },
+        ],
+        blockers: ["HEALER_FIXME_PROVENANCE_MISSING"],
+        downstreamRolesStarted: 0,
+        errorClass: "static-validation",
+        predicate: "GENERATOR_CHECKPOINT_STATIC_INVALID",
+        recoveryAttempted: true,
+        role: "generator",
+        roleAttempt: 2,
+        toolClass: "generator-write",
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
+  const recoveryPrompt = prepared.harness.calls
+    .filter(({ kind, generationRole }) => kind === "generation" && generationRole === "generator")
+    .at(-1).options.stdin;
+  assert.match(
+    recoveryPrompt,
+    /RECOVERY_STATIC_BLOCKER_CODES_JSON:\["HEALER_FIXME_PROVENANCE_MISSING"\]/u,
+  );
+  assert.equal(recoveryPrompt.includes(secret), false);
+});
+
+test("Generator checkpoint validation never retries when clean-stage isolation cannot be confirmed", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const invalidLine = `    test.fixme();\n${originalLine}`;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(
+          stagedSpecPath,
+          (await readFile(stagedSpecPath, "utf8")).replace(originalLine, invalidLine),
+          "utf8",
+        );
+        return result;
+      }
+      if (kind === "export" && sessionId === "ses_fixture_generator") {
+        const exported = JSON.parse(result.stdout);
+        const write = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_generator_write_test",
+        );
+        write.state.input.code = write.state.input.code.replace(originalLine, invalidLine);
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (kind === "delete" && sessionId === "ses_fixture_generator") {
+        return outputResult("ambiguous cleanup output\n");
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_SPEC_STATIC_VALIDATION_FAILED");
+      assert.equal(error?.details?.predicate, "GENERATOR_CHECKPOINT_STATIC_INVALID");
+      assert.equal(error?.details?.recoveryAttempted, false);
+      assert.equal(error?.details?.roleAttempt, 1);
+      assert.deepEqual(error?.details?.secondaryFailureCodes, [
+        "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+      ]);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator"],
+  );
+});
+
+test("Generator checkpoint recovery reuses the original absolute generation deadline", async (t) => {
+  const originalDateNow = Date.now;
+  let currentTimeMs = 1_000;
+  Date.now = () => currentTimeMs;
+  t.after(() => { Date.now = originalDateNow; });
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const invalidLine = `    test.fixme();\n${originalLine}`;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(
+          stagedSpecPath,
+          (await readFile(stagedSpecPath, "utf8")).replace(originalLine, invalidLine),
+          "utf8",
+        );
+        return result;
+      }
+      if (kind === "export" && sessionId === "ses_fixture_generator") {
+        generatorExportCount += 1;
+        if (generatorExportCount !== 1) return result;
+        const exported = JSON.parse(result.stdout);
+        const write = exported.messages[0].parts.find(
+          (candidate) => candidate.tool === "playwright-test_generator_write_test",
+        );
+        write.state.input.code = write.state.input.code.replace(originalLine, invalidLine);
+        return outputResult(`${JSON.stringify(exported)}\n`);
+      }
+      if (kind === "delete" && sessionId === "ses_fixture_generator") {
+        currentTimeMs = 10_801_001;
+      }
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PROCESS_TIMEOUT");
+      assert.deepEqual(error?.details, {
+        attempts: [{
+          attempt: 1,
+          errorClass: "static-validation",
+          role: "generator",
+          toolClass: "generator-write",
+        }],
+        role: "planner",
+        stage: "next-role-budget",
+      });
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator"],
+  );
+});
+
+test("Generator policy prompts forbid non-executable code and a repeated import blocker never reaches Healer", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const canonicalImport = 'import { test, expect } from "@playwright/test";';
+  const secret = "TOP-SECRET-IMPORT-SOURCE";
+  const invalidImport = `import forbidden from "node:fs"; // ${secret}\n${canonicalImport}`;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(
+          stagedSpecPath,
+          (await readFile(stagedSpecPath, "utf8")).replace(canonicalImport, invalidImport),
+          "utf8",
+        );
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const write = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_write_test",
+      );
+      write.state.input.code = write.state.input.code.replace(canonicalImport, invalidImport);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_SPEC_STATIC_VALIDATION_FAILED");
+      assert.deepEqual(error?.details?.blockers, ["CANDIDATE_IMPORT_INVALID"]);
+      assert.equal(error?.details?.recoveryAttempted, true);
+      assert.equal(error?.details?.downstreamRolesStarted, 0);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
+  const generatorPrompts = prepared.harness.calls
+    .filter(({ kind, generationRole }) => kind === "generation" && generationRole === "generator")
+    .map(({ options }) => options.stdin);
+  assert.equal(generatorPrompts.length, 2);
+  for (const prompt of generatorPrompts) {
+    assert.match(prompt, /executable deterministic-policy-clean Playwright spec/u);
+    assert.match(prompt, /test\.fixme, test\.skip, test\.fail, test\.only/u);
+    assert.match(prompt, /dynamic code generation or imports/u);
+    assert.match(prompt, /Never inline a target URL or frozen dataset value/u);
+    assert.equal(prompt.includes(secret), false);
+  }
+});
+
 test("generation keeps the original three-hour deadline across a fresh-stage recovery", async (t) => {
   const originalDateNow = Date.now;
   let currentTimeMs = 1_000;
@@ -3642,11 +4044,11 @@ test("doctor identifies the exact official Playwright 1.61 Planner Generator Hea
   assert.equal(runtime.diagnosis.ready, true, JSON.stringify(runtime.diagnosis));
   assert.equal(
     runtime.diagnosis.doctorReceipt.agentToolContractVersion,
-    "playwright-1.61.0-opencode-exact-official-v1",
+    "playwright-1.61.0-opencode-governed-v2",
   );
   assert.equal(
     runtime.diagnosis.doctorReceipt.protocols.agentTools,
-    "playwright-1.61.0-opencode-exact-official-v1",
+    "playwright-1.61.0-opencode-governed-v2",
   );
   assert.match(runtime.diagnosis.doctorReceipt.agentToolContractDigest, /^[a-f0-9]{64}$/);
   assert.deepEqual(runtime.diagnosis.doctorReceipt.roleConclusions, [
@@ -5931,7 +6333,6 @@ test("a clean Healer may inspect before and after its exact-spec test_run", asyn
       if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
       return replaceExportedTools(result, [
         ["read", { filePath: "tests/generated/AUT-000001.spec.ts" }],
-        ["playwright-test_test_list", {}],
         ["playwright-test_test_run", {
           locations: ["tests/generated/AUT-000001.spec.ts"],
           projects: ["chromium"],
@@ -6166,7 +6567,8 @@ test("generation role runs expose the verified plan contract only at the product
       assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_SHA256, seedSha256);
       assert.match(call.options.stdin, /Call generator_setup_page exactly once with/u);
       assert.match(call.options.stdin, /plan "product-bound"/u);
-      assert.match(call.options.stdin, /product-owned MCP boundary .*verified saved plan/u);
+      assert.match(call.options.stdin, /product-owned MCP boundary supplies the verified saved plan/u);
+      assert.doesNotMatch(call.options.stdin, /boundary performs read/u);
       assert.doesNotMatch(call.options.stdin, /plan equal to the complete exact plan file contents/u);
       assert.doesNotMatch(call.options.stdin, /official search\/read tools to read/u);
     } else {
@@ -6185,6 +6587,856 @@ test("generation role runs expose the verified plan contract only at the product
     assert.equal(call.options.env.AIAUTOTEST_MCP_PLAN_SHA256, undefined);
     assert.equal(call.options.env.AIAUTOTEST_MCP_SEED_SHA256, undefined);
   }
+});
+
+test("Healer pre-test boundary rejects test_list so staged seed specs cannot be discovered", async (t) => {
+  let listRejected = false;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      await assert.rejects(
+        requestHealerPreTestBroker({
+          arguments: {},
+          endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+          nonce: rawDigest("fixture-healer-pretest-list-forbidden"),
+          operation: "test_list",
+          token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+        }),
+      );
+      listRejected = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(listRejected, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("only Healer receives an authenticated pre-test broker that prepares a private execution mirror", async (t) => {
+  let observed = null;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const endpoint = options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT;
+      const token = options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN;
+      assert.equal(typeof endpoint, "string");
+      assert.match(token, /^[a-f0-9]{64}$/u);
+      const response = await requestHealerPreTestBroker({
+        arguments: {},
+        endpoint,
+        nonce: rawDigest("fixture-healer-pretest-prepare"),
+        operation: "prepare",
+        token,
+      });
+      assert.equal(response.accepted, true);
+      assert.deepEqual(Object.keys(response.result).sort(), ["configPath", "workingDirectory"]);
+      assert.equal(path.isAbsolute(response.result.workingDirectory), true);
+      assert.equal(path.dirname(response.result.workingDirectory), prepared.stagingRoot);
+      assert.notEqual(response.result.workingDirectory, options.cwd);
+      assert.equal(
+        response.result.configPath,
+        path.join(response.result.workingDirectory, "playwright.config.ts"),
+      );
+      observed = { endpoint, response, token };
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.ok(observed);
+  for (const call of prepared.harness.calls.filter(({ generationRole, kind }) => (
+    kind !== "generation" || generationRole !== "healer"
+  ))) {
+    assert.equal(call.options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT, undefined);
+    assert.equal(call.options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN, undefined);
+  }
+  for (const legacyKey of [
+    "AIAUTOTEST_HEALER_PRETEST_POLICY_PATH",
+    "AIAUTOTEST_HEALER_PRETEST_POLICY_SHA256",
+    "AIAUTOTEST_HEALER_PRETEST_MODULE_PATH",
+    "AIAUTOTEST_HEALER_PRETEST_MODULE_SHA256",
+    "AIAUTOTEST_HEALER_PRETEST_SPEC_PATH",
+  ]) {
+    assert.equal(
+      prepared.harness.calls.some(({ options }) => options.env[legacyKey] !== undefined),
+      false,
+    );
+  }
+  assert.equal(JSON.stringify(output).includes(observed.endpoint), false);
+  assert.equal(JSON.stringify(output).includes(observed.token), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Healer prepare mirror confines discovery to an empty generated snapshot directory", async (t) => {
+  let mirrorChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const response = await requestHealerPreTestBroker({
+        arguments: {},
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        nonce: rawDigest("fixture-healer-pretest-confined-prepare"),
+        operation: "prepare",
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      });
+      assert.equal(response.accepted, true);
+      const mirror = response.result.workingDirectory;
+      const config = await readFile(response.result.configPath, "utf8");
+      assert.match(config, /testDir: "\.\/tests\/generated"/u);
+      assert.match(config, /testMatch: \["\*\.spec\.ts"\]/u);
+      assert.deepEqual((await readdir(mirror)).sort(), [
+        ".aiautotest-healer-execution-owner.json", "playwright.config.ts", "src", "test-data", "tests",
+      ]);
+      const ownerSource = await readFile(
+        path.join(mirror, ".aiautotest-healer-execution-owner.json"),
+        "utf8",
+      );
+      const owner = JSON.parse(ownerSource);
+      assert.equal(ownerSource, `${canonicalJson(owner)}\n`);
+      assert.deepEqual(Object.keys(owner).sort(), [
+        "createdAt", "kind", "mirrorName", "ownerToken", "pid", "schemaVersion", "stageName",
+        "stageOwnerToken",
+      ]);
+      assert.equal(owner.kind, "healer-execution");
+      assert.equal(owner.schemaVersion, "intranet-opencode-healer-execution-owner.v1");
+      assert.equal(owner.mirrorName, path.basename(mirror));
+      assert.match(owner.ownerToken, /^[a-f0-9]{64}$/u);
+      assert.match(owner.stageOwnerToken, /^[a-f0-9]{64}$/u);
+      assert.deepEqual(await readdir(path.join(mirror, "tests")), ["generated"]);
+      assert.deepEqual(await readdir(path.join(mirror, "tests", "generated")), []);
+      await assert.rejects(
+        lstat(path.join(mirror, "tests", "seed.spec.ts")),
+        (error) => error?.code === "ENOENT",
+      );
+      assert.deepEqual(
+        await readFile(path.join(mirror, "src", "data", "testData.ts")),
+        await readFile(path.join(options.cwd, "src", "data", "testData.ts")),
+      );
+      assert.deepEqual(
+        await readFile(path.join(mirror, "test-data", "DATA-000001.json")),
+        await readFile(path.join(options.cwd, "test-data", "DATA-000001.json")),
+      );
+      mirrorChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(mirrorChecked, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Healer test_run returns a digest-named immutable snapshot immune to stage path replacement", async (t) => {
+  const unsafeReplacement = "void process.env.FIXTURE_STAGE_TOCTOU_SECRET;";
+  let snapshotChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const preparedMirror = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-run-prepare"),
+        operation: "prepare",
+      });
+      assert.equal(preparedMirror.accepted, true);
+      const specPath = "tests/generated/AUT-000001.spec.ts";
+      const stagedSpecPath = path.join(options.cwd, ...specPath.split("/"));
+      const validatedBytes = await readFile(stagedSpecPath);
+      const snapshotDigest = rawDigest(validatedBytes);
+      const runResponse = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: { locations: [specPath], projects: ["chromium"] },
+        nonce: rawDigest("fixture-healer-pretest-run"),
+        operation: "test_run",
+      });
+      assert.equal(runResponse.accepted, true);
+      assert.deepEqual(Object.keys(runResponse.result).sort(), ["arguments", "snapshotDigest"]);
+      assert.equal(runResponse.result.snapshotDigest, snapshotDigest);
+      assert.deepEqual(runResponse.result.arguments, {
+        locations: [`tests/generated/${snapshotDigest}.spec.ts`],
+        projects: ["chromium"],
+      });
+      const snapshotPath = path.join(
+        preparedMirror.result.workingDirectory,
+        ...runResponse.result.arguments.locations[0].split("/"),
+      );
+      await writeFile(stagedSpecPath, `${validatedBytes.toString("utf8")}\n${unsafeReplacement}\n`, "utf8");
+      assert.deepEqual(await readFile(snapshotPath), validatedBytes);
+      assert.equal((await readFile(snapshotPath, "utf8")).includes(unsafeReplacement), false);
+      await writeFile(stagedSpecPath, validatedBytes);
+      snapshotChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(snapshotChecked, true);
+  assert.equal(JSON.stringify(output).includes(unsafeReplacement), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Healer test_debug is unavailable before test_run and then binds to the active safe snapshot", async (t) => {
+  let debugChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const debugArguments = { test: { id: "fixture", title: "fixture" } };
+      const rejectedDebug = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: debugArguments,
+        nonce: rawDigest("fixture-healer-pretest-debug-before-run"),
+        operation: "test_debug",
+      });
+      assert.deepEqual(rejectedDebug, {
+        accepted: false,
+        mac: rejectedDebug.mac,
+        nonce: rawDigest("fixture-healer-pretest-debug-before-run"),
+        result: {},
+        schemaVersion: "intranet-opencode-healer-pretest-response.v1",
+      });
+      const runResponse = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {
+          locations: ["tests/generated/AUT-000001.spec.ts"],
+          projects: ["chromium"],
+        },
+        nonce: rawDigest("fixture-healer-pretest-debug-run"),
+        operation: "test_run",
+      });
+      assert.equal(runResponse.accepted, true);
+      const acceptedDebug = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: debugArguments,
+        nonce: rawDigest("fixture-healer-pretest-debug-after-run"),
+        operation: "test_debug",
+      });
+      assert.equal(acceptedDebug.accepted, true);
+      assert.deepEqual(acceptedDebug.result, {
+        arguments: debugArguments,
+        snapshotDigest: runResponse.result.snapshotDigest,
+      });
+      debugChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(debugChecked, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("a new Healer test_run retires every prior snapshot before an old debug id can resolve", async (t) => {
+  let retirementChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const runArguments = {
+        locations: ["tests/generated/AUT-000001.spec.ts"],
+        projects: ["chromium"],
+      };
+      const firstRun = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: runArguments,
+        nonce: rawDigest("fixture-healer-pretest-retire-first"),
+        operation: "test_run",
+      });
+      assert.equal(firstRun.accepted, true);
+      const stagedSpecPath = path.join(options.cwd, ...runArguments.locations[0].split("/"));
+      const original = await readFile(stagedSpecPath);
+      await writeFile(stagedSpecPath, `${original.toString("utf8")}\n// safe Healer edit\n`, "utf8");
+      const secondRun = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: runArguments,
+        nonce: rawDigest("fixture-healer-pretest-retire-second"),
+        operation: "test_run",
+      });
+      assert.equal(secondRun.accepted, true);
+      assert.notEqual(secondRun.result.snapshotDigest, firstRun.result.snapshotDigest);
+      const firstSnapshotPath = firstRun.result.arguments.locations[0];
+      const secondSnapshotPath = secondRun.result.arguments.locations[0];
+      const preparedMirror = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-retire-prepare"),
+        operation: "prepare",
+      });
+      const generatedDirectory = path.join(
+        preparedMirror.result.workingDirectory,
+        "tests",
+        "generated",
+      );
+      assert.deepEqual(await readdir(generatedDirectory), [path.basename(secondSnapshotPath)]);
+      await assert.rejects(
+        lstat(path.join(preparedMirror.result.workingDirectory, ...firstSnapshotPath.split("/"))),
+        (error) => error?.code === "ENOENT",
+      );
+      await writeFile(stagedSpecPath, original);
+      retirementChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(retirementChecked, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("an aborted authenticated Healer request keeps the broker lease until its operation settles", async (t) => {
+  let leaseChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const preparedMirror = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-abort-prepare"),
+        operation: "prepare",
+      });
+      assert.equal(preparedMirror.accepted, true);
+      const slowInventoryDirectory = path.join(
+        preparedMirror.result.workingDirectory,
+        "test-results",
+        "slow-inventory",
+      );
+      await mkdir(slowInventoryDirectory, { recursive: true });
+      await Promise.all(Array.from({ length: 512 }, (_, index) => writeFile(
+        path.join(slowInventoryDirectory, `${String(index).padStart(4, "0")}.txt`),
+        "",
+        "utf8",
+      )));
+      const stagedSpecPath = path.join(options.cwd, "tests", "generated", "AUT-000001.spec.ts");
+      const original = await readFile(stagedSpecPath);
+      const slowButValid = `${original.toString("utf8")}\n/*${"x".repeat(800_000)}*/\n`;
+      await writeFile(stagedSpecPath, slowButValid, "utf8");
+      await abandonAuthenticatedHealerPreTestRequest({
+        ...broker,
+        arguments: {
+          locations: ["tests/generated/AUT-000001.spec.ts"],
+          projects: ["chromium"],
+        },
+        nonce: rawDigest("fixture-healer-pretest-abort-run"),
+        operation: "test_run",
+      });
+      await assert.rejects(
+        requestHealerPreTestBroker({
+          ...broker,
+          arguments: {},
+          nonce: rawDigest("fixture-healer-pretest-abort-competing"),
+          operation: "prepare",
+        }),
+      );
+      const generatedDirectory = path.join(
+        preparedMirror.result.workingDirectory,
+        "tests",
+        "generated",
+      );
+      await waitForFixture(
+        async () => (await readdir(generatedDirectory)).length === 1,
+        "abandoned Healer operation did not settle",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const afterSettlement = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-abort-after-settlement"),
+        operation: "prepare",
+      });
+      assert.equal(afterSettlement.accepted, true);
+      await writeFile(stagedSpecPath, original);
+      leaseChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(leaseChecked, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("an expired broker deadline poisons later requests and cleanup prevents stage recovery", async (t) => {
+  let expiryChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const originalNow = Date.now;
+      let expired;
+      try {
+        Date.now = () => originalNow() + (4 * 60 * 60 * 1_000);
+        expired = await requestHealerPreTestBroker({
+          ...broker,
+          arguments: {},
+          nonce: rawDigest("fixture-healer-pretest-expired-first"),
+          operation: "prepare",
+        });
+      } finally {
+        Date.now = originalNow;
+      }
+      assert.equal(expired.accepted, false);
+      assert.deepEqual(expired.result, {});
+      const poisoned = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-expired-poisoned"),
+        operation: "prepare",
+      });
+      assert.equal(poisoned.accepted, false);
+      assert.deepEqual(poisoned.result, {});
+      expiryChecked = true;
+      const error = new Error("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+      error.code = "MCP_LAUNCHER_HEALER_PRETEST_REJECTED";
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+  );
+
+  assert.equal(expiryChecked, true);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("broker cleanup drains an authenticated Healer operation before removing its private mirror", async (t) => {
+  let snapshotObserved = false;
+  let watchedMirror = null;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const preparedMirror = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-cleanup-prepare"),
+        operation: "prepare",
+      });
+      watchedMirror = preparedMirror.result.workingDirectory;
+      const generatedDirectory = path.join(watchedMirror, "tests", "generated");
+      const watcher = fs.watch(generatedDirectory, { persistent: false }, (_event, filename) => {
+        if (String(filename || "").endsWith(".spec.ts")) snapshotObserved = true;
+      });
+      t.after(() => watcher.close());
+      const slowInventoryDirectory = path.join(watchedMirror, "test-results", "slow-cleanup");
+      await mkdir(slowInventoryDirectory, { recursive: true });
+      await Promise.all(Array.from({ length: 512 }, (_, index) => writeFile(
+        path.join(slowInventoryDirectory, `${String(index).padStart(4, "0")}.txt`),
+        "",
+        "utf8",
+      )));
+      const stagedSpecPath = path.join(options.cwd, "tests", "generated", "AUT-000001.spec.ts");
+      const original = await readFile(stagedSpecPath, "utf8");
+      await writeFile(stagedSpecPath, `${original}\n/*${"x".repeat(800_000)}*/\n`, "utf8");
+      await abandonAuthenticatedHealerPreTestRequest({
+        ...broker,
+        arguments: {
+          locations: ["tests/generated/AUT-000001.spec.ts"],
+          projects: ["chromium"],
+        },
+        nonce: rawDigest("fixture-healer-pretest-cleanup-run"),
+        operation: "test_run",
+      });
+      const error = new Error("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+      error.code = "MCP_LAUNCHER_HEALER_PRETEST_REJECTED";
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+  );
+
+  assert.equal(snapshotObserved, true);
+  await assert.rejects(lstat(watchedMirror), (error) => error?.code === "ENOENT");
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("broker cleanup finds its token-bound private mirror after a same-prefix rename", async (t) => {
+  let renamedMirror = null;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const response = await requestHealerPreTestBroker({
+        arguments: {},
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        nonce: rawDigest("fixture-healer-pretest-renamed-cleanup-prepare"),
+        operation: "prepare",
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      });
+      assert.equal(response.accepted, true);
+      renamedMirror = path.join(prepared.stagingRoot, "healer-execution-renamed-fixture");
+      await rename(response.result.workingDirectory, renamedMirror);
+      const error = new Error("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+      error.code = "MCP_LAUNCHER_HEALER_PRETEST_REJECTED";
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => error?.code === "MCP_LAUNCHER_HEALER_PRETEST_REJECTED",
+  );
+
+  assert.ok(renamedMirror);
+  await assert.rejects(lstat(renamedMirror), (error) => error?.code === "ENOENT");
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Healer broker rejects an unapproved spec injected into the private execution mirror", async (t) => {
+  const forgedSource = "FORGED_MIRROR_SPEC_SECRET";
+  let mirrorInjectionRejected = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const preparedMirror = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-mirror-injection-prepare"),
+        operation: "prepare",
+      });
+      assert.equal(preparedMirror.accepted, true);
+      await writeFile(
+        path.join(preparedMirror.result.workingDirectory, "tests", "generated", "forged.spec.ts"),
+        forgedSource,
+        "utf8",
+      );
+      const runResponse = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {
+          locations: ["tests/generated/AUT-000001.spec.ts"],
+          projects: ["chromium"],
+        },
+        nonce: rawDigest("fixture-healer-pretest-mirror-injection-run"),
+        operation: "test_run",
+      });
+      assert.equal(runResponse.accepted, false);
+      assert.deepEqual(runResponse.result, {});
+      assert.equal(JSON.stringify(runResponse).includes(forgedSource), false);
+      mirrorInjectionRejected = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(mirrorInjectionRejected, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Healer broker accepts only exact governed prepare, test_run, and test_debug inputs", async (t) => {
+  let inputChecks = 0;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      for (const [name, operation, toolArguments] of [
+        ["prepare extra key", "prepare", { extra: true }],
+        ["seed location", "test_run", { locations: ["tests/seed.spec.ts"], projects: ["chromium"] }],
+        ["wrong project", "test_run", {
+          locations: ["tests/generated/AUT-000001.spec.ts"], projects: ["firefox"],
+        }],
+        ["empty debug title", "test_debug", { test: { id: "fixture", title: "" } }],
+        ["debug extra key", "test_debug", {
+          test: { id: "fixture", title: "fixture", extra: true },
+        }],
+      ]) {
+        const response = await requestHealerPreTestBroker({
+          ...broker,
+          arguments: toolArguments,
+          nonce: rawDigest(`fixture-healer-pretest-input-${name}`),
+          operation,
+        });
+        assert.equal(response.accepted, false, name);
+        assert.deepEqual(response.result, {}, name);
+        inputChecks += 1;
+      }
+      await assert.rejects(requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-input-unknown"),
+        operation: "test_watch",
+      }));
+      inputChecks += 1;
+      const run = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {
+          locations: ["tests/generated/AUT-000001.spec.ts"], projects: ["chromium"],
+        },
+        nonce: rawDigest("fixture-healer-pretest-input-valid-run"),
+        operation: "test_run",
+      });
+      assert.equal(run.accepted, true);
+      inputChecks += 1;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(inputChecks, 7);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+for (const fixture of [
+  { name: "immutable config", logicalPath: "playwright.config.ts", replacement: "export default {};\n" },
+  { name: "immutable Healer config", logicalPath: "playwright.healer.config.ts", replacement: "export default {};\n" },
+  { name: "immutable data loader", logicalPath: "src/data/testData.ts", replacement: "export const poisoned = true;\n" },
+  { name: "immutable dataset", logicalPath: "test-data/DATA-000001.json", replacement: "{}\n" },
+  { name: "unapproved extra spec", logicalPath: "tests/generated/extra.spec.ts", replacement: "poisoned\n", extra: true },
+]) {
+  test(`Healer broker rejects ${fixture.name} drift before test loading`, async (t) => {
+    let boundaryRejected = false;
+    const prepared = await prepareRuntime(t, {
+      isolateWorkspace: true,
+      rebindIsolatedAssets: true,
+      async mutate({ generationRole, kind, options, result }) {
+        if (kind !== "generation" || generationRole !== "healer") return result;
+        const changedPath = path.join(options.cwd, ...fixture.logicalPath.split("/"));
+        const original = fixture.extra ? null : await readFile(changedPath);
+        await writeFile(changedPath, fixture.replacement, "utf8");
+        const response = await requestHealerPreTestBroker({
+          arguments: {},
+          endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+          nonce: rawDigest(`fixture-healer-pretest-stage-drift-${fixture.name}`),
+          operation: "prepare",
+          token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+        });
+        assert.equal(response.accepted, false);
+        assert.deepEqual(response.result, {});
+        assert.equal(JSON.stringify(response).includes("poisoned"), false);
+        boundaryRejected = true;
+        if (fixture.extra) await rm(changedPath);
+        else await writeFile(changedPath, original);
+        return result;
+      },
+    });
+    prepared.harness.reset();
+
+    const output = await prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    );
+
+    assert.equal(boundaryRejected, true);
+    assert.equal(JSON.stringify(output).includes("poisoned"), false);
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
+
+for (const fixture of [
+  {
+    name: "newly fixme-marked",
+    mutateSpec: (source) => source.replace("test(", "test.fixme("),
+    secret: "test.fixme",
+  },
+  {
+    name: "runtime-accessing",
+    mutateSpec: (source) => `${source}\nvoid process.env.TOP_SECRET_HEALER_VALUE;\n`,
+    secret: "TOP_SECRET_HEALER_VALUE",
+  },
+]) {
+  test(`Healer broker blocks a ${fixture.name} spec before any downstream validation`, async (t) => {
+    const prepared = await prepareRuntime(t, {
+      isolateWorkspace: true,
+      rebindIsolatedAssets: true,
+      async mutate({ generationRole, kind, options, result }) {
+        if (kind !== "generation" || generationRole !== "healer") return result;
+        const specPath = "tests/generated/AUT-000001.spec.ts";
+        const stagedSpecPath = path.join(options.cwd, ...specPath.split("/"));
+        const source = await readFile(stagedSpecPath, "utf8");
+        await writeFile(stagedSpecPath, fixture.mutateSpec(source), "utf8");
+        const response = await requestHealerPreTestBroker({
+          arguments: { locations: [specPath], projects: ["chromium"] },
+          endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+          nonce: rawDigest(`fixture-healer-pretest-unsafe-${fixture.name}`),
+          operation: "test_run",
+          token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+        });
+        assert.equal(response.accepted, false);
+        assert.deepEqual(response.result, {});
+        assert.equal(JSON.stringify(response).includes(fixture.secret), false);
+        await writeFile(stagedSpecPath, source, "utf8");
+        const error = new Error("MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+        error.code = "MCP_LAUNCHER_HEALER_PRETEST_REJECTED";
+        throw error;
+      },
+    });
+    prepared.harness.reset();
+
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => (
+        error?.code === "MCP_LAUNCHER_HEALER_PRETEST_REJECTED"
+        && JSON.stringify(error).includes(fixture.secret) === false
+      ),
+    );
+    assert.equal(
+      prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+      false,
+    );
+    assert.equal(
+      prepared.harness.calls.some(({ kind, sessionId }) => (
+        kind === "export" && sessionId === "ses_fixture_healer"
+      )),
+      false,
+    );
+    assert.deepEqual(await readdir(prepared.stagingRoot), []);
+  });
+}
+
+test("Healer broker rejects a forged MAC and replay while preserving the next fresh request", async (t) => {
+  let authenticationChecked = false;
+  const prepared = await prepareRuntime(t, {
+    isolateWorkspace: true,
+    rebindIsolatedAssets: true,
+    async mutate({ generationRole, kind, options, result }) {
+      if (kind !== "generation" || generationRole !== "healer") return result;
+      const broker = {
+        endpoint: options.env.AIAUTOTEST_HEALER_PRETEST_ENDPOINT,
+        token: options.env.AIAUTOTEST_HEALER_PRETEST_TOKEN,
+      };
+      const nonce = rawDigest("fixture-healer-pretest-auth-valid");
+      const accepted = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce,
+        operation: "prepare",
+      });
+      assert.equal(accepted.accepted, true);
+      await assert.rejects(requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce,
+        operation: "prepare",
+      }));
+      await assert.rejects(requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-auth-forged"),
+        operation: "prepare",
+        token: "0".repeat(64),
+      }));
+      const fresh = await requestHealerPreTestBroker({
+        ...broker,
+        arguments: {},
+        nonce: rawDigest("fixture-healer-pretest-auth-fresh"),
+        operation: "prepare",
+      });
+      assert.equal(fresh.accepted, true);
+      authenticationChecked = true;
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(authenticationChecked, true);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
 test("Generator may rely on the product-owned MCP boundary without copying or reading the plan", async (t) => {
@@ -6221,11 +7473,11 @@ test("Generator lifecycle failures expose only bounded sequence evidence", async
   const cases = [
     ["setup count", [readPlan, readLog, write], "SETUP_COUNT_INVALID", { setup: 0 }],
     ["duplicate setup", [readPlan, setup, setup, readLog, write], "SETUP_COUNT_INVALID", { setup: 2 }],
-    ["setup order", [setup, readPlan, readLog, write], "SETUP_ORDER_INVALID"],
+    ["browser before setup", [["playwright-test_browser_snapshot", {}], setup, readLog, write], "SETUP_ORDER_INVALID"],
     ["read_log count", [readPlan, setup, write], "READ_LOG_COUNT_INVALID", { readLog: 0 }],
     ["read_log order", [readPlan, setup, readLog, ["read", { filePath: "README.md" }], write], "READ_LOG_ORDER_INVALID"],
     ["write count", [readPlan, setup, readLog], "WRITE_COUNT_INVALID", { write: 0 }],
-    ["write not last", [readPlan, setup, readLog, write, ["read", { filePath: "README.md" }]], "WRITE_NOT_LAST"],
+    ["write not last", [setup, readLog, write, ["read", { filePath: "README.md" }]], "WRITE_NOT_LAST"],
     ["read_log input", [readPlan, setup, [readLog[0], { path: "C:\\private\\TOP-SECRET.log" }], write], "READ_LOG_INPUT_INVALID"],
     ["read_log input before intervening order drift", [readPlan, setup,
       [readLog[0], { path: "C:\\private\\TOP-SECRET.log" }],
@@ -6360,37 +7612,111 @@ test("Generator accepts OpenCode's zero offset for the exact staged plan", async
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("Generator does not treat a non-reading plan slice as its required first-line anchor", async (t) => {
-  const cases = [
-    ["offset after the first line", { offset: 2 }],
-    ["zero-line limit", { limit: 0 }],
-  ];
+test("Generator accepts an exact governed plan slice starting after the first line", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input = { filePath: "plans/AUT-000001.plan.md", offset: 2 };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
 
-  for (const [name, slice] of cases) {
-    await t.test(name, async (subtest) => {
-      const prepared = await prepareRuntime(subtest, {
-        mutate({ kind, result, sessionId }) {
-          if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
-          const exported = JSON.parse(result.stdout);
-          const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
-          planRead.state.input = { filePath: "plans/AUT-000001.plan.md", ...slice };
-          return outputResult(`${JSON.stringify(exported)}\n`);
-        },
-      });
-      prepared.harness.reset();
-
-      await assert.rejects(
-        prepared.runtime.scriptDevelopment.develop(
-          fixtureGenerationRequest(prepared.profile.generationProfile),
-        ),
-        (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
-      );
-      assert.deepEqual(await readdir(prepared.stagingRoot), []);
-    });
-  }
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
-test("Generator may make an exact sliced plan read in addition to its first-line anchor", async (t) => {
+test("Generator accepts an exact governed plan read with a zero-line slice", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const planRead = exported.messages[0].parts.find(({ tool }) => tool === "read");
+      planRead.state.input = { filePath: "plans/AUT-000001.plan.md", limit: 0 };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("one valid plan read cannot hide another invalid plan-like read", async (t) => {
+  const secretPath = "plans/TOP-SECRET-OTHER.plan.md";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const [message] = exported.messages;
+      const invalidPlanRead = structuredClone(message.parts.find(({ tool }) => tool === "read"));
+      invalidPlanRead.id = "prt_fixture_invalid_plan_read";
+      invalidPlanRead.callID = "call_fixture_invalid_plan_read";
+      invalidPlanRead.state.input = { filePath: secretPath };
+      message.parts.splice(1, 0, invalidPlanRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 1,
+        predicate: "PLAN_READ_INPUT_INVALID",
+        role: "generator",
+        statusCategory: "completed",
+      });
+      assert.equal(JSON.stringify(error).includes(secretPath), false);
+      return true;
+    },
+  );
+});
+
+test("one valid plan read cannot hide a malformed plan alias read", async (t) => {
+  const secretAlias = "plans/AUT-000001.plan.md::$TOP_SECRET_STREAM";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const [message] = exported.messages;
+      const invalidPlanRead = structuredClone(message.parts.find(({ tool }) => tool === "read"));
+      invalidPlanRead.id = "prt_fixture_invalid_plan_alias";
+      invalidPlanRead.callID = "call_fixture_invalid_plan_alias";
+      invalidPlanRead.state.input = { filePath: secretAlias };
+      message.parts.splice(1, 0, invalidPlanRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID");
+      assert.equal(error?.details?.predicate, "PLAN_READ_INPUT_INVALID");
+      assert.equal(error?.details?.eventIndex, 1);
+      assert.equal(JSON.stringify(error).includes(secretAlias), false);
+      return true;
+    },
+  );
+});
+
+test("Generator may make an exact sliced plan read alongside another valid plan read", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
       if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
@@ -6543,27 +7869,45 @@ test("Generator may reread the exact saved plan before setup", async (t) => {
   assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
 });
 
-test("an unrelated read cannot hide an exact plan read that occurs after Generator setup", async (t) => {
+test("Generator may read the exact governed plan after product-bound setup", async (t) => {
   const prepared = await prepareRuntime(t, {
     mutate({ kind, result, sessionId }) {
       if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
       const exported = JSON.parse(result.stdout);
       const parts = exported.messages[0].parts;
-      const exactPlanRead = structuredClone(parts[0]);
-      exactPlanRead.id = "prt_late_exact_plan_read";
-      exactPlanRead.callID = "call_late_exact_plan_read";
-      parts[0].state.input.filePath = "README.md";
-      parts.splice(2, 0, exactPlanRead);
+      const [exactPlanRead] = parts.splice(0, 1);
+      parts.splice(1, 0, exactPlanRead);
       return outputResult(`${JSON.stringify(exported)}\n`);
     },
   });
   prepared.harness.reset();
-  await assert.rejects(
-    prepared.runtime.scriptDevelopment.develop(
-      fixtureGenerationRequest(prepared.profile.generationProfile),
-    ),
-    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
   );
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
+});
+
+test("Generator may make an exact sliced plan read after product-bound setup", async (t) => {
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      const exported = JSON.parse(result.stdout);
+      const parts = exported.messages[0].parts;
+      const [exactPlanRead] = parts.splice(0, 1);
+      exactPlanRead.state.input = {
+        filePath: "plans/AUT-000001.plan.md",
+        offset: 2,
+        limit: 0,
+      };
+      parts.splice(1, 0, exactPlanRead);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  assert.equal(output.transcriptReceipt.generationEvidence.generator.planDigest, rawDigest(output.plan.content));
 });
 
 test("Healer debug cycles alternate run and debug, confine edits, and end in test_run", async (t) => {
@@ -6602,6 +7946,58 @@ test("Healer debug cycles alternate run and debug, confine edits, and end in tes
   );
   assert.equal(output.transcriptReceipt.generationEvidence.healer.changedSpec, true);
   assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("a statically unsafe Healer edit is rejected before official Playwright validation", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const run = ["playwright-test_test_run", { locations: [specPath], projects: ["chromium"] }];
+  const before = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';
+  const secret = "TOP-SECRET-HEALER-TARGET";
+  const after = `    await page.goto("https://${secret}.invalid");\n${before}`;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "healer") {
+        const stagedSpecPath = path.join(options.cwd, specPath);
+        await writeFile(
+          stagedSpecPath,
+          (await readFile(stagedSpecPath, "utf8")).replace(before, after),
+          "utf8",
+        );
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+      return replaceExportedTools(result, [
+        run,
+        ["playwright-test_test_debug", { test: { id: "fixture", title: "fixture" } }],
+        ["edit", { filePath: specPath, oldString: before, newString: after }],
+        run,
+      ]);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_SPEC_STATIC_VALIDATION_FAILED");
+      assert.deepEqual(error?.details, {
+        blockers: ["INLINE_URL_FORBIDDEN"],
+        errorClass: "static-validation",
+        predicate: "HEALER_FINAL_STATIC_INVALID",
+        role: "healer",
+        toolClass: "file-edit",
+      });
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
@@ -6736,7 +8132,7 @@ test("non-executing JSON validation requires every record to be an exact fixme s
   }
 });
 
-test("a computed fixme already present at the Generator checkpoint fails the role lifecycle", async (t) => {
+test("a computed fixme at the Generator checkpoint fails pre-Healer static policy after bounded recovery", async (t) => {
   const specPath = "tests/generated/AUT-000001.spec.ts";
   const addComputedFixme = (source) => source.replace(
     '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
@@ -6764,8 +8160,46 @@ test("a computed fixme already present at the Generator checkpoint fails the rol
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID",
+    (error) => {
+      assert.equal(error?.code, "GENERATION_SPEC_STATIC_VALIDATION_FAILED");
+      assert.deepEqual(error?.details, {
+        attempts: [
+          {
+            attempt: 1,
+            errorClass: "static-validation",
+            role: "generator",
+            toolClass: "generator-write",
+          },
+          {
+            attempt: 2,
+            errorClass: "static-validation",
+            role: "generator",
+            toolClass: "generator-write",
+          },
+        ],
+        blockers: ["HEALER_FIXME_PROVENANCE_MISSING"],
+        downstreamRolesStarted: 0,
+        errorClass: "static-validation",
+        predicate: "GENERATOR_CHECKPOINT_STATIC_INVALID",
+        recoveryAttempted: true,
+        role: "generator",
+        roleAttempt: 2,
+        toolClass: "generator-write",
+      });
+      return true;
+    },
   );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator"],
+  );
+  assert.equal(
+    prepared.harness.calls.some(({ kind }) => kind === "playwright-json-validation"),
+    false,
+  );
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
 test("Healer rejects unconfined edits and missing official validation milestones", async (t) => {
@@ -7493,6 +8927,16 @@ test("startup removes only expired dead process-owned stages", async (t) => {
     createdAt,
     ownerToken: "a".repeat(64),
   });
+  const mirrorMarker = ({ createdAt, mirrorName, pid }) => ({
+    schemaVersion: "intranet-opencode-healer-execution-owner.v1",
+    kind: "healer-execution",
+    pid,
+    createdAt,
+    mirrorName,
+    ownerToken: "b".repeat(64),
+    stageName: "generation-missing-owner",
+    stageOwnerToken: "c".repeat(64),
+  });
   const oldInstant = new Date(Date.now() - (48 * 60 * 60 * 1000)).toISOString();
   const freshInstant = new Date().toISOString();
   const prepared = await prepareRuntime(t, {
@@ -7511,7 +8955,38 @@ test("startup removes only expired dead process-owned stages", async (t) => {
           "utf8",
         );
       }
+      for (const [name, owner] of [
+        ["healer-execution-expired-dead", mirrorMarker({
+          createdAt: oldInstant,
+          mirrorName: "healer-execution-expired-dead",
+          pid: 999_999_993,
+        })],
+        ["healer-execution-renamed-dead", mirrorMarker({
+          createdAt: oldInstant,
+          mirrorName: "healer-execution-original-dead",
+          pid: 999_999_994,
+        })],
+        ["healer-execution-fresh-dead", mirrorMarker({
+          createdAt: freshInstant,
+          mirrorName: "healer-execution-fresh-dead",
+          pid: 999_999_995,
+        })],
+        ["healer-execution-expired-live", mirrorMarker({
+          createdAt: oldInstant,
+          mirrorName: "healer-execution-expired-live",
+          pid: process.pid,
+        })],
+      ]) {
+        const directory = path.join(stagingRoot, name);
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          path.join(directory, ".aiautotest-healer-execution-owner.json"),
+          `${canonicalJson(owner)}\n`,
+          "utf8",
+        );
+      }
       await mkdir(path.join(stagingRoot, "doctor-unowned-stage"), { recursive: true });
+      await mkdir(path.join(stagingRoot, "healer-execution-unowned"), { recursive: true });
       await mkdir(path.join(stagingRoot, "user-content"), { recursive: true });
     },
   });
@@ -7520,6 +8995,9 @@ test("startup removes only expired dead process-owned stages", async (t) => {
     "doctor-fresh-dead",
     "doctor-unowned-stage",
     "generation-expired-live",
+    "healer-execution-expired-live",
+    "healer-execution-fresh-dead",
+    "healer-execution-unowned",
     "user-content",
   ]);
 });
@@ -8355,6 +9833,94 @@ test("a legacy healing hint cannot change the unconditional three-role initial c
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+async function rebindIsolatedFixtureAssets(workspaceRoot) {
+  const manifestPath = path.join(
+    workspaceRoot,
+    "config",
+    "intranet-opencode-supported-combinations.json",
+  );
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const combination = structuredClone(manifest.combinations[0]);
+  const templatePath = path.join(
+    workspaceRoot,
+    "config",
+    "intranet-opencode",
+    "opencode.json.template",
+  );
+  const template = JSON.parse(await readFile(templatePath, "utf8"));
+  const roleContracts = [
+    {
+      promptName: "playwright-test-planner.md",
+      requiredTools: ["planner_setup_page", "planner_save_plan"],
+      role: "playwright-test-planner",
+    },
+    {
+      promptName: "playwright-test-generator.md",
+      requiredTools: ["generator_setup_page", "generator_read_log", "generator_write_test"],
+      role: "playwright-test-generator",
+    },
+    {
+      promptName: "playwright-test-healer.md",
+      requiredTools: ["test_run"],
+      role: "playwright-test-healer",
+    },
+  ];
+  const roleDigestInput = [];
+  const agentToolDigestInput = [];
+  for (const contract of roleContracts) {
+    const agent = template.agent[contract.role];
+    const configuredTools = Object.entries(agent.tools)
+      .filter(([name, enabled]) => name !== "*" && enabled === true)
+      .map(([name]) => name);
+    const allowedTools = configuredTools
+      .map((name) => String(name).replaceAll("*", "_"))
+      .sort();
+    const promptPath = `config/intranet-opencode/prompts/${contract.promptName}`;
+    const prompt = (await readFile(path.join(workspaceRoot, ...promptPath.split("/")), "utf8"))
+      .replace(/\r\n?/gu, "\n");
+    roleDigestInput.push({
+      allowedTools,
+      promptDigest: rawDigest(prompt),
+      promptPath,
+      requiredTools: contract.requiredTools.map((suffix) => `playwright-test_${suffix}`),
+      role: contract.role,
+    });
+    agentToolDigestInput.push({ role: contract.role, tools: configuredTools });
+  }
+  const stagedTemplate = structuredClone(template);
+  stagedTemplate.default_agent = "intranet-script-core-orchestrator";
+  const configContent = `${JSON.stringify(stagedTemplate, null, 2)}\n`;
+  const launcherContent = await readFile(
+    path.join(workspaceRoot, "config", "intranet-opencode", "bin", "playwright-mcp-launcher.mjs"),
+    "utf8",
+  );
+  const dataLoaderContent = await readFile(
+    path.join(workspaceRoot, "src", "data", "testData.ts"),
+    "utf8",
+  );
+  Object.assign(combination, {
+    agentToolContractDigest: digest(agentToolDigestInput),
+    agentToolContractVersion: "playwright-1.61.0-opencode-governed-v2",
+    configDigest: rawDigest(configContent),
+    dataLoaderDigest: rawDigest(dataLoaderContent),
+    mcpLauncherDigest: rawDigest(launcherContent),
+    promptPolicyVersion: "target-independent-official-v8",
+    promptSetDigest: digest(roleDigestInput.map(({ role, promptPath, promptDigest }) => ({
+      role,
+      promptPath,
+      promptDigest,
+    }))),
+    roleContractDigest: digest(roleDigestInput),
+    roleContractVersion: "playwright-1.61.0-official-pgh-v6",
+  });
+  const reboundManifest = {
+    ...manifest,
+    combinations: [combination],
+  };
+  await writeFile(manifestPath, `${JSON.stringify(reboundManifest, null, 2)}\n`, "utf8");
+  return combination;
+}
+
 async function prepareRuntime(t, {
   profile,
   envOverrides = {},
@@ -8366,6 +9932,7 @@ async function prepareRuntime(t, {
   isolateWorkspace = false,
   mutate,
   now,
+  rebindIsolatedAssets = false,
   runPreflight = true,
   simpleRuntime = false,
   useDefaultCliProbe = false,
@@ -8403,6 +9970,12 @@ async function prepareRuntime(t, {
       path.join(runtimeWorkspaceRoot, "src", "data", "testData.ts"),
     );
   }
+  if (rebindIsolatedAssets && !isolateWorkspace) {
+    throw new TypeError("isolated asset rebind requires an isolated workspace");
+  }
+  const isolatedSupportedCombination = rebindIsolatedAssets
+    ? await rebindIsolatedFixtureAssets(runtimeWorkspaceRoot)
+    : null;
   let resolvedProfile = simpleRuntime
     ? null
     : (typeof profile === "function"
@@ -8516,6 +10089,7 @@ async function prepareRuntime(t, {
       env,
       profile: resolvedProfile,
       profileRoot,
+      toolchain: isolatedSupportedCombination || supportedCombination,
     });
   }
   await mkdir(stagingRoot, { recursive: true });
@@ -8573,7 +10147,12 @@ async function prepareRuntime(t, {
   };
 }
 
-async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot }) {
+async function authorRuntimeGenerationSealFixture({
+  env,
+  profile,
+  profileRoot,
+  toolchain = supportedCombination,
+}) {
   await mkdir(profileRoot, { recursive: true });
   if (profile?.schemaVersion !== "intranet-generation-profile.v3") {
     await writeFile(
@@ -8620,7 +10199,7 @@ async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot })
       referencedValue(profile.targetBinding.baseUrlRef),
     )
     : null;
-  const toolchain = structuredClone(supportedCombination);
+  const sealedToolchain = structuredClone(toolchain);
   const controlDeclarations = {
     filesystemBoundary: "runtime-stage-contract-reviewed",
     networkBoundary: "deployment-policy-contract-reviewed",
@@ -8647,7 +10226,7 @@ async function authorRuntimeGenerationSealFixture({ env, profile, profileRoot })
     generationProfile: planGenerationProfile,
     targetBinding: planTargetBinding,
     seedBundle: profile.targetBinding.seedBundle,
-    toolchain,
+    toolchain: sealedToolchain,
     generationProfileDigest: profile.generationProfile.digest,
     targetPolicyDigest,
   });
@@ -9719,6 +11298,126 @@ function openCodeToolPermission(tools) {
 function withoutDigest(value) {
   const { digest: _ignored, ...payload } = value;
   return payload;
+}
+
+async function requestHealerPreTestBroker({ arguments: toolArguments, endpoint, nonce, operation, token }) {
+  const request = signedHealerPreTestRequest({
+    arguments: toolArguments,
+    nonce,
+    operation,
+    token,
+  });
+  const responseBytes = await new Promise((resolve, reject) => {
+    const socket = connect(endpoint);
+    const chunks = [];
+    let totalBytes = 0;
+    const timeout = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("fixture broker timeout"));
+    }, 5_000);
+    socket.once("connect", () => {
+      socket.write(Buffer.from(`${canonicalJson(request)}\n`, "utf8"));
+    });
+    socket.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > 16 * 1024) {
+        socket.destroy();
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    socket.once("end", () => {
+      clearTimeout(timeout);
+      resolve(Buffer.concat(chunks, totalBytes));
+    });
+  });
+  assert.equal(responseBytes.at(-1), 0x0a);
+  const source = responseBytes.subarray(0, -1).toString("utf8");
+  const response = JSON.parse(source);
+  assert.equal(source, canonicalJson(response));
+  assert.deepEqual(Object.keys(response).sort(), [
+    "accepted", "mac", "nonce", "result", "schemaVersion",
+  ]);
+  const { mac, ...unsignedResponse } = response;
+  assert.equal(response.schemaVersion, "intranet-opencode-healer-pretest-response.v1");
+  assert.equal(response.nonce, nonce);
+  assert.equal(
+    mac,
+    createHmac("sha256", Buffer.from(token, "hex"))
+      .update(canonicalJson(unsignedResponse))
+      .digest("hex"),
+  );
+  return response;
+}
+
+async function abandonAuthenticatedHealerPreTestRequest({
+  arguments: toolArguments,
+  endpoint,
+  nonce,
+  operation,
+  token,
+}) {
+  const request = signedHealerPreTestRequest({
+    arguments: toolArguments,
+    nonce,
+    operation,
+    token,
+  });
+  await new Promise((resolve, reject) => {
+    const socket = connect(endpoint);
+    const timeout = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("fixture broker abandon timeout"));
+    }, 5_000);
+    socket.once("connect", () => {
+      socket.write(Buffer.from(`${canonicalJson(request)}\n`, "utf8"), (error) => {
+        if (error) {
+          clearTimeout(timeout);
+          reject(error);
+          return;
+        }
+        setTimeout(() => {
+          if (!socket.destroyed) socket.write(Buffer.from("x", "utf8"));
+        }, 10);
+      });
+    });
+    socket.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    socket.once("close", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+}
+
+function signedHealerPreTestRequest({ arguments: toolArguments, nonce, operation, token }) {
+  const unsignedRequest = {
+    arguments: toolArguments,
+    nonce,
+    operation,
+    schemaVersion: "intranet-opencode-healer-pretest-request.v1",
+  };
+  return {
+    ...unsignedRequest,
+    mac: createHmac("sha256", Buffer.from(token, "hex"))
+      .update(canonicalJson(unsignedRequest))
+      .digest("hex"),
+  };
+}
+
+async function waitForFixture(predicate, message) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(message);
 }
 
 function digest(value) {

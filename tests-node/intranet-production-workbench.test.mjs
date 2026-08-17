@@ -414,6 +414,34 @@ test("production factory preserves official Planner Generator Healer evidence th
   t.after(() => rm(instanceRoot, { recursive: true, force: true }));
   const prepared = await prepareOfflineProductionRuntime(t);
   const productBefore = await snapshotRegularTree(prepared.productRoot);
+  const supportedCombination = JSON.parse(await readFile(
+    path.join(prepared.productRoot, "config", "intranet-opencode-supported-combinations.json"),
+    "utf8",
+  )).combinations[0];
+  const launcherDigest = rawFixtureDigest(await readFile(path.join(
+    prepared.productRoot,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "playwright-mcp-launcher.mjs",
+  )));
+  const windowsJobRunnerManifestDigest = rawFixtureDigest(await readFile(path.join(
+    prepared.productRoot,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "intranet-windows-job-runner.manifest.json",
+  )));
+  const seedDigest = rawFixtureDigest(await readFile(path.join(
+    prepared.productRoot,
+    "config",
+    "intranet-opencode",
+    "seed",
+    "tests",
+    "seed.spec.ts",
+  )));
+  assert.equal(supportedCombination.mcpLauncherDigest, launcherDigest);
+  assert.equal(supportedCombination.windowsJobRunnerManifestDigest, windowsJobRunnerManifestDigest);
   const createWorkbench = () => createIntranetProductionWorkbench({
     productRoot: prepared.productRoot,
     instanceRoot,
@@ -461,7 +489,7 @@ test("production factory preserves official Planner Generator Healer evidence th
   const candidate = generated.scriptVersion;
   const transcript = candidate.provenance.transcriptReceipt;
   assert.equal(candidate.protocolVersion, "playwright-role-output.v2");
-  assert.equal(transcript.schemaVersion, "intranet-opencode-transcript-receipt.v3");
+  assert.equal(transcript.schemaVersion, "intranet-opencode-transcript-receipt.v4");
   assert.deepEqual(transcript.roles, [
     {
       role: "playwright-test-planner",
@@ -489,9 +517,19 @@ test("production factory preserves official Planner Generator Healer evidence th
     transcript.generationEvidence.generator.checkpoint.sha256,
     rawFixtureDigest(transcript.generationEvidence.generator.checkpoint.content),
   );
+  assert.deepEqual(transcript.generationEvidence.generator.setupBinding, {
+    schemaVersion: "intranet-opencode-mcp-setup-binding.v1",
+    source: "product-mcp-bridge",
+    launcherDigest,
+    planDigest: rawFixtureDigest(candidate.plan.content),
+    project: "chromium",
+    seedDigest,
+    seedPath: "tests/seed.spec.ts",
+    windowsJobRunnerManifestDigest,
+  });
   assert.equal(
     transcript.generationEvidence.schemaVersion,
-    "intranet-opencode-generation-evidence.v3",
+    "intranet-opencode-generation-evidence.v4",
   );
   const officialValidation = transcript.generationEvidence.healer.officialValidation;
   assert.deepEqual(officialValidation, {
@@ -1231,6 +1269,9 @@ async function materializeOfflineProductRoot(productRoot) {
     "package.json",
     "config/intranet-opencode-supported-combinations.json",
     "config/intranet-opencode/opencode.json.template",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
     "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
     "config/intranet-opencode/prompts/playwright-test-planner.md",
     "config/intranet-opencode/prompts/playwright-test-generator.md",

@@ -950,7 +950,9 @@ test("successful HTTP generation persists and revalidates the exact v4 MCP setup
   });
   const publicCombination = {
     ...fixturePublicCombination(),
+    agentToolContractVersion: combination.agentToolContractVersion,
     promptPolicyVersion: combination.promptPolicyVersion,
+    roleContractVersion: combination.roleContractVersion,
     windowsJobRunnerContractVersion: combination.windowsJobRunnerContractVersion,
     windowsJobRunnerManifestDigest: combination.windowsJobRunnerManifestDigest,
   };
@@ -1008,7 +1010,7 @@ test("successful HTTP generation persists and revalidates the exact v4 MCP setup
   );
 });
 
-test("a current v7 toolchain rejects a v3 receipt even when the doctor omits its prompt-policy summary", async (t) => {
+test("a current v8 toolchain rejects a v3 receipt even when the doctor omits its prompt-policy summary", async (t) => {
   const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding({ seedDigest: "4".repeat(64) });
   const combination = fixtureCurrentCombination({ expectedMcpSetupBinding });
   const profile = fixtureProfile();
@@ -1059,11 +1061,11 @@ test("a current v7 toolchain rejects a v3 receipt even when the doctor omits its
       async validate({ output: candidateOutput }) { return structuredClone(candidateOutput); },
     },
   });
-  const task = await createDataReadyTask(harness.url, undefined, "v7-v3-downgrade");
+  const task = await createDataReadyTask(harness.url, undefined, "v8-v3-downgrade");
 
   const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
     method: "POST",
-    headers: { ...projectHeaders, "Idempotency-Key": "generation-v7-v3-downgrade-0001" },
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-v8-v3-downgrade-0001" },
     body: JSON.stringify({
       expectedTaskVersion: task.version,
       expectedTaskDigest: task.digest,
@@ -1075,6 +1077,72 @@ test("a current v7 toolchain rejects a v3 receipt even when the doctor omits its
     [generated.status, generated.body.code],
     [409, "GENERATION_TRANSCRIPT_RECEIPT_INVALID"],
   );
+  const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
+    headers: projectHeaders,
+  });
+  assert.deepEqual(listed.body.scriptVersions, []);
+});
+
+test("a retired v7 doctor cannot authorize a new current generation request", async (t) => {
+  const profile = fixtureProfile();
+  const capabilityBinding = fixtureRuntimeCapabilityBinding({
+    profileDigest: profile.digest,
+    targetRef: profile.targetRef,
+    secretRefs: profile.secretRefs,
+  });
+  capabilityBinding.secretIsolation = null;
+  const doctorPayload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    generationProfileDigest: profile.digest,
+    capabilityBinding,
+    capabilityBindingDigest: canonicalDigest(capabilityBinding),
+  };
+  const doctorReceipt = { ...doctorPayload, digest: canonicalDigest(doctorPayload) };
+  const retiredCombination = {
+    ...fixturePublicCombination(),
+    agentToolContractVersion: "playwright-1.61.0-opencode-governed-v2",
+    promptPolicyVersion: "target-independent-official-v7",
+    roleContractVersion: "playwright-1.61.0-official-pgh-v6",
+  };
+  let generationCalls = 0;
+  const harness = await createHarness(t, {
+    generationProfiles: [profile],
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ready: true,
+          blockers: [],
+          combination: retiredCombination,
+          supportedCombination: retiredCombination,
+          doctorReceipt: structuredClone(doctorReceipt),
+        };
+      },
+      async develop() {
+        generationCalls += 1;
+        return fixtureRoleOutput();
+      },
+      async validate({ output }) { return structuredClone(output); },
+    },
+  });
+  const task = await createDataReadyTask(harness.url, undefined, "retired-v7-doctor");
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-retired-v7-doctor-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: profile.id, version: profile.version, digest: profile.digest },
+    }),
+  });
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_PROFILE_PREAUTH_REQUIRED"],
+  );
+  assert.deepEqual(generated.body.details, { secretRefs: [] });
+  assert.equal(generationCalls, 0);
   const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
     headers: projectHeaders,
   });
@@ -3775,8 +3843,18 @@ test("a reviewed out-of-band secret capability generates and approves without re
       return Reflect.get(target, key, receiver);
     },
   });
+  const expectedMcpSetupBinding = fixtureExpectedMcpSetupBinding({ seedDigest: "4".repeat(64) });
+  const combination = fixtureCurrentCombination({ expectedMcpSetupBinding });
+  const publicCombination = {
+    ...fixturePublicCombination(),
+    agentToolContractVersion: combination.agentToolContractVersion,
+    promptPolicyVersion: combination.promptPolicyVersion,
+    roleContractVersion: combination.roleContractVersion,
+    windowsJobRunnerContractVersion: combination.windowsJobRunnerContractVersion,
+    windowsJobRunnerManifestDigest: combination.windowsJobRunnerManifestDigest,
+  };
   const profile = { ...fixtureProfile(), secretRefs: ["TARGET_TOKEN"] };
-  const capabilityBinding = fixtureRuntimeCapabilityBinding({
+  const capabilityBinding = fixtureCurrentRuntimeCapabilityBinding({
     profileDigest: profile.digest,
     targetRef: profile.targetRef,
     secretRefs: profile.secretRefs,
@@ -3787,9 +3865,21 @@ test("a reviewed out-of-band secret capability generates and approves without re
     generationProfileDigest: profile.digest,
     capabilityBinding,
     capabilityBindingDigest: canonicalDigest(capabilityBinding),
+    mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
+    seedDigest: expectedMcpSetupBinding.seedDigest,
+    protocols: { promptPolicy: combination.promptPolicyVersion },
+    windowsJobRunnerContractVersion: "intranet-windows-job-runner.v1",
+    windowsJobRunnerExecutableDigest: "e".repeat(64),
+    windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,
   };
   const doctorReceipt = { ...receiptPayload, digest: canonicalDigest(receiptPayload) };
-  const output = fixtureRoleOutputV2();
+  const outputBase = fixtureRoleOutputV2Base();
+  const transcriptReceipt = fixtureTranscriptReceipt({
+    expectedMcpSetupBinding,
+    output: outputBase,
+    schemaVersion: "intranet-opencode-transcript-receipt.v4",
+  });
+  const output = fixtureRoleOutputV2({ transcriptReceipt });
   const harness = await createHarness(t, {
     env,
     generationProfiles: [profile],
@@ -3798,7 +3888,8 @@ test("a reviewed out-of-band secret capability generates and approves without re
         return {
           ready: true,
           blockers: [],
-          combination: fixtureCombination(),
+          combination: publicCombination,
+          supportedCombination: publicCombination,
           doctorReceipt: structuredClone(doctorReceipt),
         };
       },
@@ -6080,6 +6171,170 @@ test("target-bootstrap role-tool diagnostics retain only reviewed metadata acros
   }
 });
 
+test("repeated Generator checkpoint validation diagnostics stay bounded across HTTP and governance", async (t) => {
+  const combination = fixtureCombination();
+  const secret = "TOP-SECRET-STATIC-CHECKPOINT";
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error("The generated spec failed deterministic static validation.");
+        error.status = 409;
+        error.code = "GENERATION_SPEC_STATIC_VALIDATION_FAILED";
+        error.details = {
+          attempts: [
+            {
+              attempt: 1,
+              errorClass: "static-validation",
+              role: "generator",
+              toolClass: "generator-write",
+            },
+            {
+              attempt: 2,
+              errorClass: "static-validation",
+              role: "generator",
+              toolClass: "generator-write",
+              source: secret,
+            },
+          ],
+          blockers: [
+            "HEALER_FIXME_PROVENANCE_MISSING",
+            "CANDIDATE_IMPORT_INVALID",
+            "HEALER_FIXME_PROVENANCE_MISSING",
+            "TOP_SECRET_ENCODED_VALUE",
+            secret,
+          ],
+          downstreamRolesStarted: 0,
+          errorClass: "static-validation",
+          predicate: "GENERATOR_CHECKPOINT_STATIC_INVALID",
+          recoveryAttempted: true,
+          role: "generator",
+          roleAttempt: 2,
+          secondaryFailureCodes: [
+            "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+            "TOP_SECRET_ENCODED_SECONDARY",
+          ],
+          source: secret,
+          toolClass: "generator-write",
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-static-checkpoint-safe-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  const expectedDetails = {
+    attempts: [
+      {
+        attempt: 1,
+        errorClass: "static-validation",
+        role: "generator",
+        toolClass: "generator-write",
+      },
+      {
+        attempt: 2,
+        errorClass: "static-validation",
+        role: "generator",
+        toolClass: "generator-write",
+      },
+    ],
+    blockers: ["CANDIDATE_IMPORT_INVALID", "HEALER_FIXME_PROVENANCE_MISSING"],
+    downstreamRolesStarted: 0,
+    errorClass: "static-validation",
+    predicate: "GENERATOR_CHECKPOINT_STATIC_INVALID",
+    recoveryAttempted: true,
+    role: "generator",
+    roleAttempt: 2,
+    secondaryFailureCodes: ["GENERATION_OPENCODE_SESSION_CLEANUP_FAILED"],
+    toolClass: "generator-write",
+  };
+  assert.deepEqual([generated.status, generated.body.code], [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"]);
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "generation");
+  const failure = governance.body.audit.find(({ eventType }) => eventType === "script-version.generation-failed");
+  assert.deepEqual(failure.failureDetails, expectedDetails);
+  for (const observable of [JSON.stringify(generated.body), JSON.stringify(failure)]) {
+    assert.equal(observable.includes(secret), false);
+    assert.equal(observable.includes("TOP_SECRET_ENCODED_VALUE"), false);
+    assert.equal(observable.includes("TOP_SECRET_ENCODED_SECONDARY"), false);
+    assert.equal(observable.includes("private"), false);
+  }
+});
+
+test("a Healer pre-test broker rejection stays fixed and redacted across HTTP and governance", async (t) => {
+  const combination = fixtureCombination();
+  const secret = "TOP-SECRET-HEALER-BROKER-TOKEN";
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error(`MCP_LAUNCHER_HEALER_PRETEST_REJECTED ${secret}`);
+        error.code = "MCP_LAUNCHER_HEALER_PRETEST_REJECTED";
+        error.details = {
+          endpoint: `\\\\.\\pipe\\${secret}`,
+          source: `C:\\private\\${secret}.spec.ts`,
+          token: secret,
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-healer-broker-safe-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  assert.deepEqual([generated.status, generated.body.code], [500, "INTRANET_INTERNAL_ERROR"]);
+  assert.deepEqual(Object.keys(generated.body.details), ["diagnostics"]);
+  const failure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  assert.equal(failure.failureCode, "MCP_LAUNCHER_HEALER_PRETEST_REJECTED");
+  assert.equal(failure.failurePhase, "generation");
+  assert.deepEqual(failure.failureDetails, {});
+  for (const observable of [JSON.stringify(generated.body), JSON.stringify(failure)]) {
+    assert.equal(observable.includes(secret), false);
+    assert.equal(observable.includes("private"), false);
+    assert.equal(observable.includes("pipe"), false);
+  }
+});
+
 test("tool-sequence diagnostics retain only bounded lifecycle evidence across HTTP and governance", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({
@@ -6093,7 +6348,6 @@ test("tool-sequence diagnostics retain only bounded lifecycle evidence across HT
         error.code = "GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID";
         error.details = {
           counts: {
-            planAnchor: 0,
             readLog: -1,
             setup: Number.MAX_SAFE_INTEGER + 1,
             write: 1,
@@ -6102,7 +6356,7 @@ test("tool-sequence diagnostics retain only bounded lifecycle evidence across HT
           eventIndex: 2,
           input: { password: "TOP-SECRET-INPUT" },
           path: "C:\\private\\plan.md",
-          predicate: "PLAN_ANCHOR_MISSING",
+          predicate: "PLAN_READ_INPUT_INVALID",
           role: "generator",
           statusCategory: "completed",
         };
@@ -6130,9 +6384,9 @@ test("tool-sequence diagnostics retain only bounded lifecycle evidence across HT
   });
 
   const expectedDetails = {
-    counts: { planAnchor: 0, write: 1 },
+    counts: { write: 1 },
     eventIndex: 2,
-    predicate: "PLAN_ANCHOR_MISSING",
+    predicate: "PLAN_READ_INPUT_INVALID",
     role: "generator",
     statusCategory: "completed",
   };
@@ -6403,8 +6657,10 @@ function fixtureCurrentCombination({ expectedMcpSetupBinding = fixtureExpectedMc
   const windowsJobRunner = fixtureWindowsJobRunnerIdentity();
   return {
     ...fixtureCombination(),
+    agentToolContractVersion: "playwright-1.61.0-opencode-governed-v2",
     mcpLauncherDigest: expectedMcpSetupBinding.launcherDigest,
-    promptPolicyVersion: "target-independent-official-v7",
+    promptPolicyVersion: "target-independent-official-v8",
+    roleContractVersion: "playwright-1.61.0-official-pgh-v6",
     windowsJobRunnerContractVersion: windowsJobRunner.contractVersion,
     windowsJobRunnerExecutableDigest: windowsJobRunner.executableDigest,
     windowsJobRunnerManifestDigest: expectedMcpSetupBinding.windowsJobRunnerManifestDigest,

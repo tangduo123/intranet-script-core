@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, cp, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1424,7 +1425,9 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
 }, async (t) => {
   const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "intranet-release-smoke-mcp-"));
   const sut = await startNeutralLoopbackSut();
+  let healerPretest = null;
   t.after(async () => {
+    await healerPretest?.close();
     await sut.close();
     await removeEventually(temporaryRoot);
   });
@@ -1610,6 +1613,16 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
       "});",
       "",
     ].join("\n"), "utf8"),
+    writeFile(path.join(stage, "playwright.healer.config.ts"), [
+      'import { defineConfig } from "@playwright/test";',
+      "export default defineConfig({",
+      '  testDir: "./tests/generated",',
+      '  testMatch: ["*.spec.ts"],',
+      `  use: { baseURL: ${JSON.stringify(sut.url)}, headless: true },`,
+      '  projects: [{ name: "chromium", use: { browserName: "chromium" } }],',
+      "});",
+      "",
+    ].join("\n"), "utf8"),
     writeFile(configPath, `${JSON.stringify({
       mcp: {
         "playwright-test": {
@@ -1635,6 +1648,10 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
       "utf8",
     ),
   ]);
+  healerPretest = await createReleaseSmokeHealerPretest({
+    stageDirectory: stage,
+    stagingRoot: path.dirname(stage),
+  });
   const playwrightDigest = createHash("sha256")
     .update(await readFile(playwrightCliPath))
     .digest("hex");
@@ -1659,6 +1676,12 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     TMP: stageRuntimeTemp,
   };
   const plannerEnvironment = { ...environment, AIAUTOTEST_MCP_ROLE: "planner" };
+  const healerEnvironment = {
+    ...environment,
+    AIAUTOTEST_HEALER_PRETEST_ENDPOINT: healerPretest.endpoint,
+    AIAUTOTEST_HEALER_PRETEST_TOKEN: healerPretest.token,
+    AIAUTOTEST_MCP_ROLE: "healer",
+  };
   await verifyReleaseSmokeStagedMcpBinding({
     environment,
     processPath: installedNodePath,
@@ -1737,15 +1760,24 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     "--dir", stage,
   ], {
     cwd: stage,
-    env: { ...environment, AIAUTOTEST_MCP_ROLE: "healer" },
+    env: healerEnvironment,
     input: [
       'Operate only on "tests/generated/AUT-000001.spec.ts".',
       'Call test_run with locations ["tests/generated/AUT-000001.spec.ts"] and projects ["chromium"].',
     ].join(" "),
     timeout: 30_000,
   });
-  assert.equal(healer.status, 0, healer.stderr || healer.error?.message);
+  assert.equal(healer.status, 0, [
+    healer.stderr,
+    healer.error?.message,
+    JSON.stringify({
+      brokerOperations: healerPretest.requests.map(({ operation }) => operation),
+      snapshotDigests: healerPretest.snapshots.map(({ digest }) => digest),
+    }),
+    ...healerPretest.errors.map((error) => error.stack || error.message),
+  ].filter(Boolean).join("\n"));
   const finalTraceSource = await readFile(path.join(stateRoot, "trace.jsonl"), "utf8");
+  assertReleaseSmokeTraceOmitsCredentials(finalTraceSource, healerPretest);
   const trace = finalTraceSource
     .trim()
     .split("\n")
@@ -1799,6 +1831,13 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   const generatedArtifact = trace.filter(({ event }) => event === "mcp-artifact");
   const generatedSpecPath = path.join(stage, "tests", "generated", "AUT-000001.spec.ts");
   const generatedSpecSource = await readFile(generatedSpecPath, "utf8");
+  const successfulSnapshotDigest = createHash("sha256").update(generatedSpecSource).digest("hex");
+  assert.equal(path.dirname(healerPretest.workingDirectory), path.dirname(stage));
+  assert.notEqual(healerPretest.workingDirectory, stage);
+  assert.deepEqual(healerPretest.snapshots, [{
+    digest: successfulSnapshotDigest,
+    logicalPath: `tests/generated/${successfulSnapshotDigest}.spec.ts`,
+  }]);
   assert.match(generatedSpecSource, /\.fill\(rec\.data\.value\)/u);
   assert.doesNotMatch(generatedSpecSource, /\.fill\(String\(/u);
   assert.deepEqual(generatedArtifact, [{
@@ -1823,11 +1862,12 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     status: "passed",
   }]);
 
-  await writeFile(generatedSpecPath, [
+  const deliberateFailureSource = [
     'import { test, expect } from "@playwright/test";',
     'test("deliberate canary failure", async () => { expect(1).toBe(2); });',
     "",
-  ].join("\n"), "utf8");
+  ].join("\n");
+  await writeFile(generatedSpecPath, deliberateFailureSource, "utf8");
   const failedHealer = await runChild(installedNodePath, [
     smokeOpenCode,
     "--pure", "run",
@@ -1839,7 +1879,7 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     "--dir", stage,
   ], {
     cwd: stage,
-    env: environment,
+    env: healerEnvironment,
     input: [
       'Operate only on "tests/generated/AUT-000001.spec.ts".',
       'Call test_run with locations ["tests/generated/AUT-000001.spec.ts"] and projects ["chromium"].',
@@ -1847,7 +1887,25 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     timeout: 30_000,
   });
   assert.equal(failedHealer.status, 70, failedHealer.stderr || failedHealer.error?.message);
-  const failureTrace = (await readFile(path.join(stateRoot, "trace.jsonl"), "utf8"))
+  assert.deepEqual(healerPretest.requests.map(({ operation }) => operation), [
+    "prepare", "test_run", "prepare", "test_run",
+  ]);
+  const failedSnapshotDigest = createHash("sha256").update(deliberateFailureSource).digest("hex");
+  assert.deepEqual(healerPretest.snapshots, [
+    {
+      digest: successfulSnapshotDigest,
+      logicalPath: `tests/generated/${successfulSnapshotDigest}.spec.ts`,
+    },
+    {
+      digest: failedSnapshotDigest,
+      logicalPath: `tests/generated/${failedSnapshotDigest}.spec.ts`,
+    },
+  ]);
+  assert.notEqual(successfulSnapshotDigest, failedSnapshotDigest);
+  assert.deepEqual(healerPretest.errors, []);
+  const failureTraceSource = await readFile(path.join(stateRoot, "trace.jsonl"), "utf8");
+  assertReleaseSmokeTraceOmitsCredentials(failureTraceSource, healerPretest);
+  const failureTrace = failureTraceSource
     .trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(
     failureTrace.filter(({ event, tool }) => event === "mcp-tool" && tool === "test_run").length,
@@ -2312,6 +2370,193 @@ function verifyStagedMcpFixture(fixture) {
     processPath: fixture.installedNodePath,
     stageDirectory: fixture.stage,
   });
+}
+
+async function createReleaseSmokeHealerPretest({ stageDirectory, stagingRoot }) {
+  const governedSpecPath = "tests/generated/AUT-000001.spec.ts";
+  const resolvedStage = path.resolve(stageDirectory);
+  const resolvedStagingRoot = path.resolve(stagingRoot);
+  assert.equal(path.dirname(resolvedStage), resolvedStagingRoot);
+  const workingDirectory = await mkdtemp(path.join(resolvedStagingRoot, "healer-execution-release-smoke-"));
+  assert.equal(path.dirname(workingDirectory), resolvedStagingRoot);
+  assert.notEqual(workingDirectory, resolvedStage);
+  const configPath = path.join(workingDirectory, "playwright.config.ts");
+  await Promise.all([
+    mkdir(path.join(workingDirectory, "src", "data"), { recursive: true }),
+    mkdir(path.join(workingDirectory, "test-data"), { recursive: true }),
+    mkdir(path.join(workingDirectory, "tests", "generated"), { recursive: true }),
+  ]);
+  await Promise.all([
+    copyReleaseSmokeMirrorFile(
+      path.join(resolvedStage, "playwright.healer.config.ts"),
+      configPath,
+    ),
+    copyReleaseSmokeMirrorFile(
+      path.join(resolvedStage, "src", "data", "testData.ts"),
+      path.join(workingDirectory, "src", "data", "testData.ts"),
+    ),
+    copyReleaseSmokeMirrorFile(
+      path.join(resolvedStage, "test-data", "DATA-000001.json"),
+      path.join(workingDirectory, "test-data", "DATA-000001.json"),
+    ),
+  ]);
+
+  const token = randomBytes(32).toString("hex");
+  const endpoint = process.platform === "win32"
+    ? `\\\\.\\pipe\\intranet-release-smoke-healer-${createHash("sha256").update(workingDirectory).digest("hex").slice(0, 40)}`
+    : path.join(workingDirectory, "healer-pretest.sock");
+  const errors = [];
+  const requests = [];
+  const snapshots = [];
+  const sockets = new Set();
+  const usedNonces = new Set();
+  const server = createNetServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    const chunks = [];
+    let bytes = 0;
+    let handled = false;
+    const handleRequest = async () => {
+      if (handled) return;
+      handled = true;
+      try {
+        const source = Buffer.concat(chunks, bytes).toString("utf8");
+        assert.equal(source.includes("\r"), false);
+        assert.equal(source.endsWith("\n"), true);
+        assert.equal(source.slice(0, -1).includes("\n"), false);
+        const request = JSON.parse(source.slice(0, -1));
+        assert.equal(source, `${releaseSmokeCanonicalJson(request)}\n`);
+        assert.deepEqual(Object.keys(request).sort(), [
+          "arguments", "mac", "nonce", "operation", "schemaVersion",
+        ]);
+        assert.equal(request.schemaVersion, "intranet-opencode-healer-pretest-request.v1");
+        assert.match(request.nonce, /^[a-f0-9]{64}$/u);
+        assert.equal(usedNonces.has(request.nonce), false);
+        usedNonces.add(request.nonce);
+        const unsignedRequest = {
+          arguments: request.arguments,
+          nonce: request.nonce,
+          operation: request.operation,
+          schemaVersion: request.schemaVersion,
+        };
+        assert.equal(request.mac, releaseSmokeBrokerMac(token, unsignedRequest));
+        let result;
+        if (request.operation === "prepare") {
+          assert.deepEqual(request.arguments, {});
+          result = { configPath, workingDirectory };
+        } else {
+          assert.equal(request.operation, "test_run");
+          assert.deepEqual(request.arguments, {
+            locations: [governedSpecPath],
+            projects: ["chromium"],
+          });
+          const specBytes = await readFile(path.join(resolvedStage, ...governedSpecPath.split("/")));
+          const snapshotDigest = createHash("sha256").update(specBytes).digest("hex");
+          const logicalPath = `tests/generated/${snapshotDigest}.spec.ts`;
+          const snapshotPath = path.join(workingDirectory, ...logicalPath.split("/"));
+          try {
+            await writeFile(snapshotPath, specBytes, { flag: "wx" });
+          } catch (error) {
+            if (error?.code !== "EEXIST") throw error;
+          }
+          assert.deepEqual(await readFile(snapshotPath), specBytes);
+          snapshots.push({ digest: snapshotDigest, logicalPath });
+          result = {
+            arguments: { locations: [logicalPath], projects: ["chromium"] },
+            snapshotDigest,
+          };
+        }
+        requests.push(request);
+        const unsignedResponse = {
+          accepted: true,
+          nonce: request.nonce,
+          result,
+          schemaVersion: "intranet-opencode-healer-pretest-response.v1",
+        };
+        socket.end(`${releaseSmokeCanonicalJson({
+          ...unsignedResponse,
+          mac: releaseSmokeBrokerMac(token, unsignedResponse),
+        })}\n`);
+      } catch (error) {
+        errors.push(error);
+        socket.destroy();
+      }
+    };
+    socket.on("data", (chunk) => {
+      if (handled) {
+        errors.push(new Error("broker client sent bytes after its request frame"));
+        socket.destroy();
+        return;
+      }
+      bytes += chunk.length;
+      if (bytes > 16 * 1024) {
+        errors.push(new Error("broker request exceeded 16 KiB"));
+        socket.destroy();
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+      const framed = Buffer.concat(chunks, bytes);
+      const newline = framed.indexOf(0x0a);
+      if (newline < 0) return;
+      if (newline !== framed.length - 1) {
+        errors.push(new Error("broker client sent residue after its request frame"));
+        socket.destroy();
+        return;
+      }
+      void handleRequest();
+    });
+    socket.once("end", () => {
+      if (!handled) errors.push(new Error("broker client ended before one complete frame"));
+    });
+    socket.once("error", (error) => errors.push(error));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(endpoint, resolve);
+  });
+  let closed = false;
+  return Object.freeze({
+    endpoint,
+    errors,
+    requests,
+    snapshots,
+    token,
+    workingDirectory,
+    async close() {
+      if (closed) return;
+      closed = true;
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      if (process.platform !== "win32") await rm(endpoint, { force: true }).catch(() => {});
+    },
+  });
+}
+
+async function copyReleaseSmokeMirrorFile(sourcePath, targetPath) {
+  await writeFile(targetPath, await readFile(sourcePath), { flag: "wx" });
+}
+
+function releaseSmokeCanonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(releaseSmokeCanonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => (
+      `${JSON.stringify(key)}:${releaseSmokeCanonicalJson(value[key])}`
+    )).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function releaseSmokeBrokerMac(token, unsignedMessage) {
+  return createHmac("sha256", Buffer.from(token, "hex"))
+    .update(releaseSmokeCanonicalJson(unsignedMessage), "utf8")
+    .digest("hex");
+}
+
+function assertReleaseSmokeTraceOmitsCredentials(traceSource, { endpoint, token }) {
+  for (const credential of [endpoint, token]) {
+    assert.equal(traceSource.includes(credential), false);
+    assert.equal(traceSource.includes(JSON.stringify(credential).slice(1, -1)), false);
+  }
 }
 
 function runChild(command, args, { cwd, env, input = "", timeout = 10_000 } = {}) {

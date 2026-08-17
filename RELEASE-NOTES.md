@@ -1,3 +1,101 @@
+# intranet-script-core 0.1.0-rc.36
+
+`0.1.0-rc.36` is the fix-forward successor to the immutable failed rc.35
+candidate. Rc.35 is frozen because its first post-gate source canary failed; it
+is not amended, tagged, pushed, or published.
+
+Rc.35 tombstone status: `LOCAL_FAILED_POST_GATE_REAL_GENERATION_CANARY`.
+Its source identity is commit
+`08d4ca928d4eec5e96506cdaf726c64f14837924`, tree
+`b2d7f3c2a5fe53bc69c56ed7d3eee1f17b85ef55`, sole parent
+`c429bf69ea24a3a5325789701fca52faae9b0568`, in the exact 31-commit history.
+
+The single source-canary attempt used a caller-selected external model; the
+product has no product model default. Request
+`GEN-09BF7CD132E508B05A3F2A88` reached preflightReady=`true`, harness stage
+`develop`, developAttempts=`1`, and stopped after 176,729 ms with code
+`GENERATION_OPENCODE_EXPORT_TOOL_SEQUENCE_INVALID`, safe role `generator`, and
+the proven bounded predicate `ROLE_EVIDENCE_INVALID`. The Generator checkpoint
+failed the static/execution-policy gate. The Healer ran `test_run` once without
+`debug` or `edit`, and final official validation did not start. This evidence
+does not identify a more specific execution blocker.
+
+No ScriptVersion was created. State and last-good raw digest remained
+unchanged. The source aggregate remained
+`1161bc2d4ea15e26ad86089f2d23cff1af047b94680bcd7a0ece14323ad18b0a`.
+Staging was empty after cleanup. The canary stopped at that first failure with
+no retry or top-up.
+
+What changes in rc.36:
+
+- Before the Healer runs, the Generator checkpoint now passes a full static
+  and execution-policy gate. A rejected checkpoint gets exactly one isolated
+  clean-stage regeneration under the original deadline and the same cleanup
+  obligations; the failed stage is not reused.
+- The final Healer spec passes the full static and execution-policy gate before
+  official Playwright validation can start. The downstream final and receipt
+  acceptance boundaries remain fail-closed.
+- The Healer pre-test boundary is now a runtime-internal authenticated broker.
+  Each connection carries one bounded canonical JSONL request and response
+  authenticated with HMAC. The launcher must complete an accepted `prepare`
+  before it can spawn the Playwright MCP child; broker endpoint and token
+  controls are not forwarded. The accepted preparation binds the child to a
+  stage-external private execution mirror and its exact Healer-only config.
+- Before an accepted test-loading request reaches Playwright, the broker
+  stable-reads the current governed spec, revalidates the frozen stage manifest
+  and full static policy, and materializes the same accepted bytes as a
+  digest-named validated snapshot in the private mirror. The Healer-only config
+  discovers only that generated snapshot directory. `test_run` enforces the
+  exact governed spec and project binding on the authenticated request before
+  the launcher substitutes the accepted snapshot path; `test_debug` remains
+  bound to the active validated snapshot.
+- `test_list` is disabled in the Healer tool and permission configuration,
+  removed from the role harness contract, and rejected by the launcher before
+  Playwright. `test_run` and `test_debug` remain available behind the broker.
+- Only one `test_*` request may be in flight. Only the matching response id can
+  release it; reuse of the same pending id and a second test-loading request are
+  rejected. Batch, malformed, and duplicate terminal frames remain fail-closed,
+  with the complete Playwright child tree cleaned up on rejection.
+- A canonical owner marker binds each private mirror to its mirror name, stage,
+  PID, and random owner tokens. Exact cleanup uses that identity. The bounded
+  orphan sweep removes only an expired mirror whose owner PID is dead and whose
+  bound stage owner is inactive; live or ambiguous directories are retained.
+- The shipped contracts advance together to
+  `target-independent-official-v8`,
+  `playwright-1.61.0-opencode-governed-v2`, and
+  `playwright-1.61.0-official-pgh-v6`.
+- These controls confine product-owned requests, child processes, and paths.
+  This release does not claim to defend against a separate malicious process
+  running as the same OS user; that stronger threat requires OS-level
+  isolation such as a separate account, ACL boundary, or container.
+- Verified `setupBinding` remains the plan authority. Zero explicit plan reads
+  are valid; every late or sliced read through any plan-like alias is validated
+  against the bound plan, while the stale read-order and first-line anchor are
+  no longer acceptance requirements.
+- Rejections expose a bounded safe diagnostic with the failed predicate and
+  counts, with no raw role content.
+- OpenCode remains an external prerequisite discovered from `PATH`, and the
+  runtime uses the caller-selected configuration. No executable location,
+  OpenCode version, model selection, or target configuration is embedded in
+  the product.
+
+There is no authoritative rc.35 tag, no push, and no GitHub Release. Repository
+governance freezes that identity, forbids an rc.35 tag, and requires rc.36 to be
+its unique 32nd-commit sole child. Publication verification likewise binds
+rc.36 to the frozen rc.35 parent and rejects any rc.35 tag or Release. The
+request budgets remain 58, 59, and at most 60 GitHub Core API requests: 58 for
+the anonymous happy path, 59 for one bounded verified resume, and 60 as the
+strict ceiling.
+
+Expected rc.36 release asset names are:
+
+- `intranet-script-core-0.1.0-rc.36.build-receipt.json`
+- `intranet-script-core-0.1.0-rc.36.zip`
+- `intranet-script-core-0.1.0-rc.36.zip.sha256`
+
+Five consecutive artifact-installed real runs have not yet passed. No rc.36
+publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.35
 
 `0.1.0-rc.35` is the fix-forward successor to the immutable failed rc.34

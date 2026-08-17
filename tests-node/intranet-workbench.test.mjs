@@ -1163,24 +1163,18 @@ test("Generation readiness never combines an older target configuration with a n
     ...targetA,
     baseUrl: "http://127.0.0.1:4173/b",
   };
-  const capabilityBinding = workbenchFixtureCapabilityBinding({
+  const currentToolchain = workbenchCurrentV8ToolchainFixture();
+  const capabilityBinding = workbenchCurrentV8CapabilityBinding({
     profileDigest: profile.digest,
     targetRef: profile.targetRef,
     secretRefs: profile.secretRefs,
   });
   capabilityBinding.targetClass = "neutral-loopback";
   capabilityBinding.baseUrl.valueMac = "9".repeat(64);
-  const doctorPayload = {
-    schemaVersion: "intranet-opencode-runtime-doctor.v3",
-    status: "passed",
-    generationProfileDigest: profile.digest,
+  const doctorReceipt = workbenchCurrentV8DoctorReceipt({
     capabilityBinding,
-    capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
-  };
-  const doctorReceipt = {
-    ...doctorPayload,
-    digest: workbenchFixtureDigest(doctorPayload),
-  };
+    generationProfileDigest: profile.digest,
+  });
   let legacyConfigurationReads = 0;
   const workbench = createIntranetWorkbench({
     workspaceRoot,
@@ -1195,7 +1189,8 @@ test("Generation readiness never combines an older target configuration with a n
         return {
           ready: true,
           blockers: [],
-          combination: { model: "fixture/model" },
+          combination: structuredClone(currentToolchain),
+          supportedCombination: structuredClone(currentToolchain),
           doctorReceipt: structuredClone(doctorReceipt),
           targetConfiguration: structuredClone(targetB),
         };
@@ -1434,22 +1429,16 @@ test("generation accepts an exact reviewed secret-isolation binding while keepin
       return Reflect.get(target, key, receiver);
     },
   });
-  const capabilityBinding = workbenchFixtureCapabilityBinding({
+  const currentToolchain = workbenchCurrentV8ToolchainFixture();
+  const capabilityBinding = workbenchCurrentV8CapabilityBinding({
     profileDigest: "a".repeat(64),
     targetRef: { kind: "reviewed-target", id: "TARGET-000001" },
     secretRefs: ["TARGET_TOKEN"],
   });
-  const doctorReceiptPayload = {
-    schemaVersion: "intranet-opencode-runtime-doctor.v3",
-    status: "passed",
-    generationProfileDigest: "a".repeat(64),
+  const doctorReceipt = workbenchCurrentV8DoctorReceipt({
     capabilityBinding,
-    capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
-  };
-  const doctorReceipt = {
-    ...doctorReceiptPayload,
-    digest: workbenchFixtureDigest(doctorReceiptPayload),
-  };
+    generationProfileDigest: "a".repeat(64),
+  });
   const workbench = createIntranetWorkbench({
     workspaceRoot,
     allowedActorId: "local-operator",
@@ -1468,7 +1457,8 @@ test("generation accepts an exact reviewed secret-isolation binding while keepin
         return {
           ready: true,
           blockers: [],
-          combination: { model: "fixture/model" },
+          combination: structuredClone(currentToolchain),
+          supportedCombination: structuredClone(currentToolchain),
           doctorReceipt: structuredClone(doctorReceipt),
         };
       },
@@ -1534,24 +1524,21 @@ test("the candidate commit barrier rejects an ABA target snapshot even when capa
   t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
   const profileDigest = "a".repeat(64);
   const targetRef = { kind: "neutral-target", id: "TARGET-000001" };
-  const capabilityBinding = workbenchFixtureCapabilityBinding({
+  const currentToolchain = workbenchCurrentV8ToolchainFixture();
+  const capabilityBinding = workbenchCurrentV8CapabilityBinding({
     profileDigest,
     targetRef,
     secretRefs: [],
   });
   capabilityBinding.targetClass = "neutral-loopback";
-  const makeDoctorReceipt = (targetGeneration, targetSnapshotDigest) => {
-    const payload = {
-      schemaVersion: "intranet-opencode-runtime-doctor.v3",
-      status: "passed",
-      generationProfileDigest: profileDigest,
+  const makeDoctorReceipt = (targetGeneration, targetSnapshotDigest) => (
+    workbenchCurrentV8DoctorReceipt({
       capabilityBinding,
-      capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
+      generationProfileDigest: profileDigest,
       targetGeneration,
       targetSnapshotDigest,
-    };
-    return { ...payload, digest: workbenchFixtureDigest(payload) };
-  };
+    })
+  );
   const generationOneReceipt = makeDoctorReceipt(1, "1".repeat(64));
   const generationThreeReceipt = makeDoctorReceipt(3, "3".repeat(64));
   let currentReceipt = generationOneReceipt;
@@ -1572,7 +1559,8 @@ test("the candidate commit barrier rejects an ABA target snapshot even when capa
         return {
           ready: true,
           blockers: [],
-          combination: { model: "fixture/model" },
+          combination: structuredClone(currentToolchain),
+          supportedCombination: structuredClone(currentToolchain),
           doctorReceipt: structuredClone(currentReceipt),
         };
       },
@@ -1811,6 +1799,52 @@ function workbenchFixtureCapabilityBinding({ profileDigest, targetRef, secretRef
       files: [{ path: "tests/seed.spec.ts", sha256: "4".repeat(64) }],
     },
   };
+}
+
+function workbenchCurrentV8ToolchainFixture() {
+  return {
+    openCodeCapabilityContractId: "intranet-opencode-capability-contract.v2",
+    openCodeCapabilityContractDigest: "7".repeat(64),
+    nodeVersion: process.versions.node,
+    playwrightVersion: "1.61.0",
+    provider: "fixture-provider",
+    model: "fixture/model",
+    cliContractVersion: "opencode-json-v1",
+    exportContractVersion: "opencode-export-role-transcript-v2",
+    generationOutputProtocolVersion: "playwright-role-output.v2",
+    roleContractVersion: "playwright-1.61.0-official-pgh-v6",
+    promptPolicyVersion: "target-independent-official-v8",
+  };
+}
+
+function workbenchCurrentV8CapabilityBinding(options) {
+  return {
+    ...workbenchFixtureCapabilityBinding(options),
+    windowsJobRunner: {
+      contractVersion: "intranet-windows-job-runner.v1",
+      executableDigest: "5".repeat(64),
+      manifestDigest: "6".repeat(64),
+    },
+  };
+}
+
+function workbenchCurrentV8DoctorReceipt({ capabilityBinding, generationProfileDigest, ...extra }) {
+  const toolchain = workbenchCurrentV8ToolchainFixture();
+  const payload = {
+    schemaVersion: "intranet-opencode-runtime-doctor.v3",
+    status: "passed",
+    generationProfileDigest,
+    capabilityBinding,
+    capabilityBindingDigest: workbenchFixtureDigest(capabilityBinding),
+    mcpLauncherDigest: "8".repeat(64),
+    seedDigest: "4".repeat(64),
+    protocols: { promptPolicy: toolchain.promptPolicyVersion },
+    windowsJobRunnerContractVersion: capabilityBinding.windowsJobRunner.contractVersion,
+    windowsJobRunnerExecutableDigest: capabilityBinding.windowsJobRunner.executableDigest,
+    windowsJobRunnerManifestDigest: capabilityBinding.windowsJobRunner.manifestDigest,
+    ...extra,
+  };
+  return { ...payload, digest: workbenchFixtureDigest(payload) };
 }
 
 function symbolicSecretFixtureRoleOutput() {
