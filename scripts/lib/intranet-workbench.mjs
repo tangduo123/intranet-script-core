@@ -105,6 +105,15 @@ const SAFE_GENERATION_TIMEOUT_STAGES = new Set([
   "role-transcript-export",
   "role-transcript-settle",
 ]);
+const SAFE_OFFICIAL_VALIDATION_PROCESS_OUTCOMES = new Set([
+  "exit-nonzero",
+  "exit-zero",
+  "other-managed-failure",
+  "spawn-failed",
+]);
+const SAFE_OFFICIAL_VALIDATION_REPORT_OUTCOMES = new Set(["absent", "invalid"]);
+const SAFE_OFFICIAL_VALIDATION_STDOUT_BYTES = 8 * 1024 * 1024;
+const SAFE_OFFICIAL_VALIDATION_STDERR_BYTES = 1024 * 1024;
 const GENERATION_CAPABILITY_DETAILS = Object.freeze({
   "cli.direct-spawn": Object.freeze({
     label: "The native OpenCode executable can be spawned directly",
@@ -673,12 +682,8 @@ export function createIntranetWorkbench({
         const durationMs = safeDurationMs(startedAt, completedAt);
         const failureDetails = safeGenerationFailureDetails(error);
         const processBytes = {
-          stdout: Number.isSafeInteger(error?.details?.stdoutBytes) && error.details.stdoutBytes >= 0
-            ? error.details.stdoutBytes
-            : 0,
-          stderr: Number.isSafeInteger(error?.details?.stderrBytes) && error.details.stderrBytes >= 0
-            ? error.details.stderrBytes
-            : 0,
+          stdout: failureDetails.stdoutBytes ?? 0,
+          stderr: failureDetails.stderrBytes ?? 0,
         };
         const auditId = appendGovernance(state, {
           actorId: scope.actorId,
@@ -1831,6 +1836,9 @@ export function createIntranetWorkbench({
           completedAt,
         });
         if (error && typeof error === "object") {
+          if (error.code === "GENERATION_PLAYWRIGHT_VALIDATION_MISSING") {
+            error.message = "The official Playwright JSON reporter did not produce its result file.";
+          }
           error.details = {
             ...safeGenerationFailureDetails(error),
             diagnostics: diagnostics || {
@@ -5063,13 +5071,18 @@ function generationFailurePhase(code) {
 }
 
 function safeGenerationFailureDetails(error) {
+  if (error?.code === "GENERATION_PLAYWRIGHT_VALIDATION_MISSING") {
+    return safeOfficialValidationMissingDetails(error);
+  }
   const source = isPlainObject(error?.details) ? error.details : {};
   const details = {};
   for (const key of [
     "stderrBytes", "stdoutBytes", "failedTestCount", "limitBytes", "attemptCount", "eventIndex",
     "roleAttempt", "downstreamRolesStarted",
   ]) {
-    if (Number.isSafeInteger(source[key]) && source[key] >= 0) details[key] = source[key];
+    const value = source[key];
+    if (!Number.isSafeInteger(value) || value < 0) continue;
+    details[key] = value;
   }
   for (const key of ["blocker", "triggerCode"]) {
     const code = String(source[key] || "");
@@ -5077,6 +5090,12 @@ function safeGenerationFailureDetails(error) {
   }
   if (["planner", "generator", "healer"].includes(source.role)) details.role = source.role;
   if (SAFE_GENERATION_TIMEOUT_STAGES.has(source.stage)) details.stage = source.stage;
+  if (SAFE_OFFICIAL_VALIDATION_PROCESS_OUTCOMES.has(source.processOutcome)) {
+    details.processOutcome = source.processOutcome;
+  }
+  if (SAFE_OFFICIAL_VALIDATION_REPORT_OUTCOMES.has(source.reportOutcome)) {
+    details.reportOutcome = source.reportOutcome;
+  }
   if (SAFE_GENERATION_TOOL_PREDICATES.has(source.predicate)) details.predicate = source.predicate;
   if (isPlainObject(source.counts)) {
     const counts = Object.fromEntries(
@@ -5126,6 +5145,37 @@ function safeGenerationFailureDetails(error) {
           .filter((value) => /^[A-Z][A-Z0-9_]{2,127}$/.test(value)))].sort();
     if (blockers.length > 0) details.blockers = blockers;
   }
+  if (Array.isArray(source.secondaryFailureCodes)) {
+    const secondaryFailureCodes = [...new Set(source.secondaryFailureCodes
+      .map((value) => String(value || ""))
+      .filter((value) => SAFE_GENERATION_SECONDARY_FAILURE_CODES.has(value)))].sort();
+    if (secondaryFailureCodes.length > 0) details.secondaryFailureCodes = secondaryFailureCodes;
+  }
+  return details;
+}
+
+function safeOfficialValidationMissingDetails(error) {
+  const source = isPlainObject(error?.details) ? error.details : {};
+  const details = {
+    role: "healer",
+    stage: "final-playwright-validation",
+  };
+  if (SAFE_OFFICIAL_VALIDATION_PROCESS_OUTCOMES.has(source.processOutcome)) {
+    details.processOutcome = source.processOutcome;
+  }
+  if (SAFE_OFFICIAL_VALIDATION_REPORT_OUTCOMES.has(source.reportOutcome)) {
+    details.reportOutcome = source.reportOutcome;
+  }
+  if (
+    Number.isSafeInteger(source.stderrBytes)
+    && source.stderrBytes >= 0
+    && source.stderrBytes <= SAFE_OFFICIAL_VALIDATION_STDERR_BYTES
+  ) details.stderrBytes = source.stderrBytes;
+  if (
+    Number.isSafeInteger(source.stdoutBytes)
+    && source.stdoutBytes >= 0
+    && source.stdoutBytes <= SAFE_OFFICIAL_VALIDATION_STDOUT_BYTES
+  ) details.stdoutBytes = source.stdoutBytes;
   if (Array.isArray(source.secondaryFailureCodes)) {
     const secondaryFailureCodes = [...new Set(source.secondaryFailureCodes
       .map((value) => String(value || ""))

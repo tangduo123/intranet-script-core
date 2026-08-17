@@ -22,13 +22,13 @@ const CLEAN_PUBLIC_SURFACE_FILES = Object.freeze([
 const OPENCODE_VERSION_METADATA_FILES = Object.freeze([
   "config/intranet-opencode-supported-combinations.json",
 ]);
-const FROZEN_RC35_RELEASE_NOTES_SUFFIX = Object.freeze({
-  bytes: 97_609,
+const FROZEN_RC36_RELEASE_NOTES_SUFFIX = Object.freeze({
+  bytes: 103_303,
   path: "RELEASE-NOTES.md",
-  sha256: "cd37177f573ecb8657960568c8134b6936f06972d79ef8797b50de72a9a6f57f",
+  sha256: "dee3a23cc5ae62da12d758fbd6ad463bd5e455f274150d410db282a07b9a50a5",
 });
-const FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES = Buffer.from(
-  "# intranet-script-core 0.1.0-rc.35\n",
+const FROZEN_RC36_RELEASE_NOTES_MARKER_BYTES = Buffer.from(
+  "# intranet-script-core 0.1.0-rc.36\n",
   "utf8",
 );
 
@@ -174,8 +174,8 @@ function matchingLines(content, pattern) {
 
 function currentPositioningScope(relativePath, fileBytes) {
   const unchanged = { bytes: fileBytes, violation: null };
-  if (relativePath !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) return unchanged;
-  const boundary = fileBytes.length - FROZEN_RC35_RELEASE_NOTES_SUFFIX.bytes;
+  if (relativePath !== FROZEN_RC36_RELEASE_NOTES_SUFFIX.path) return unchanged;
+  const boundary = fileBytes.length - FROZEN_RC36_RELEASE_NOTES_SUFFIX.bytes;
   const invalid = {
     bytes: fileBytes,
     violation: {
@@ -187,12 +187,12 @@ function currentPositioningScope(relativePath, fileBytes) {
     boundary < 0
     || !fileBytes.subarray(
       boundary,
-      boundary + FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES.length,
-    ).equals(FROZEN_RC35_RELEASE_NOTES_MARKER_BYTES)
+      boundary + FROZEN_RC36_RELEASE_NOTES_MARKER_BYTES.length,
+    ).equals(FROZEN_RC36_RELEASE_NOTES_MARKER_BYTES)
   ) return invalid;
   const suffix = fileBytes.subarray(boundary);
   if (
-    createHash("sha256").update(suffix).digest("hex") !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.sha256
+    createHash("sha256").update(suffix).digest("hex") !== FROZEN_RC36_RELEASE_NOTES_SUFFIX.sha256
   ) return invalid;
   return {
     bytes: fileBytes.subarray(0, boundary),
@@ -213,7 +213,7 @@ async function readTextFileBytes(relativePath) {
       throw error;
     }
   };
-  if (relativePath !== FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) return read();
+  if (relativePath !== FROZEN_RC36_RELEASE_NOTES_SUFFIX.path) return read();
   releaseNotesBytesPromise ??= read();
   return releaseNotesBytesPromise;
 }
@@ -277,7 +277,7 @@ for (const relativePath of OPENCODE_VERSION_METADATA_FILES) {
 for (const relativePath of await discoverFirstPartyTextFiles(root)) {
   const fileBytes = await readTextFileBytes(relativePath);
   if (fileBytes === null) {
-    if (relativePath === FROZEN_RC35_RELEASE_NOTES_SUFFIX.path) {
+    if (relativePath === FROZEN_RC36_RELEASE_NOTES_SUFFIX.path) {
       violations.push({
         code: "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH",
         path: relativePath,

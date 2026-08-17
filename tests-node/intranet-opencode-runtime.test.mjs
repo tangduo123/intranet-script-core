@@ -30,7 +30,10 @@ import {
   createInstalledOpenCodeRuntime,
   validateOfficialPlaywrightJsonReport,
 } from "../scripts/lib/intranet-opencode-runtime.mjs";
-import { MANAGED_PROCESS_COMPLETE } from "../scripts/lib/intranet-managed-process.mjs";
+import {
+  MANAGED_PROCESS_COMPLETE,
+  runManagedProcess,
+} from "../scripts/lib/intranet-managed-process.mjs";
 import {
   planGenerationOnboarding,
   sealGenerationOnboarding,
@@ -4782,7 +4785,7 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
     await t.test(contract.name, async () => {
       await writeFile(absoluteSpecPath, contract.source, "utf8");
       const reportPath = path.join(temporaryRoot, `playwright-report-${contract.name}.json`);
-      const result = await executeLocalCommand({
+      const result = await runManagedProcess({
         command: process.execPath,
         args: [
           playwrightCliPath,
@@ -4799,7 +4802,9 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
         ],
         cwd: temporaryRoot,
         env: {
+          ...fixtureWindowsBootstrapEnvironment(),
           NODE_PATH: path.join(root, "node_modules"),
+          PLAYWRIGHT_BROWSERS_PATH: path.join(temporaryRoot, "intentionally-absent-browsers"),
           PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
         },
         timeoutMs: 60_000,
@@ -5008,6 +5013,105 @@ test("generation validates the exact post-Healer spec through the official JSON 
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("final Playwright canonicalizes mixed-case Windows bootstrap environment keys", async (t) => {
+  const secret = "TOP-SECRET-MIXED-CASE-ENVIRONMENT";
+  const childMarker = "OFFICIAL-PLAYWRIGHT-CHILD-READY";
+  let childProbe = null;
+  let bootstrap;
+  const prepared = await prepareRuntime(t, {
+    beforeRuntime({ env }) {
+      const existing = (canonicalName, fallback) => Object.entries(env)
+        .find(([key, value]) => key.toUpperCase() === canonicalName && typeof value === "string")?.[1]
+        || fallback;
+      bootstrap = Object.freeze({
+        ComSpec: existing("COMSPEC", process.execPath),
+        Path: existing("PATH", path.dirname(process.execPath)),
+        PathExt: existing("PATHEXT", ".EXE;.CMD"),
+        SystemRoot: existing("SYSTEMROOT", path.parse(process.execPath).root),
+        WinDir: existing("WINDIR", path.parse(process.execPath).root),
+      });
+      const bootstrapKeys = new Set(Object.keys(bootstrap).map((key) => key.toUpperCase()));
+      for (const key of Object.keys(env)) {
+        if (bootstrapKeys.has(key.toUpperCase())) delete env[key];
+      }
+      Object.assign(env, bootstrap, { UnapprovedSecret: secret });
+    },
+    async mutate({ kind, options, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      childProbe = await runManagedProcess({
+        command: process.execPath,
+        args: ["-e", `process.stdout.write(${JSON.stringify(childMarker)})`],
+        cwd: options.cwd,
+        env: options.env,
+        timeoutMs: 30_000,
+        maxStdoutBytes: 1024,
+        maxStderrBytes: 1024,
+      });
+      return result;
+    },
+  });
+  prepared.harness.reset();
+
+  await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+  const reportCall = prepared.harness.calls.find(({ kind }) => kind === "playwright-json-validation");
+
+  assert.deepEqual(
+    Object.fromEntries([
+      "COMSPEC",
+      "PATH",
+      "PATHEXT",
+      "SYSTEMROOT",
+      "WINDIR",
+    ].map((key) => [key, reportCall.options.env[key]])),
+    {
+      COMSPEC: bootstrap.ComSpec,
+      PATH: bootstrap.Path,
+      PATHEXT: bootstrap.PathExt,
+      SYSTEMROOT: bootstrap.SystemRoot,
+      WINDIR: bootstrap.WinDir,
+    },
+  );
+  assert.equal(reportCall.options.env.UnapprovedSecret, undefined);
+  assert.equal(JSON.stringify(reportCall.options.env).includes(secret), false);
+  assert.deepEqual({
+    exitCode: childProbe.exitCode,
+    stderrBytes: childProbe.stderrBytes,
+    stdout: childProbe.stdout,
+    stdoutBytes: childProbe.stdoutBytes,
+  }, {
+    exitCode: 0,
+    stderrBytes: 0,
+    stdout: childMarker,
+    stdoutBytes: Buffer.byteLength(childMarker),
+  });
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("Playwright bootstrap rejects conflicting case-insensitive environment keys", async (t) => {
+  const secret = "TOP-SECRET-AMBIGUOUS-WINDOWS-ENVIRONMENT";
+  const prepared = await prepareRuntime(t, {
+    beforeRuntime({ env }) {
+      const systemRoot = Object.entries(env)
+        .find(([key, value]) => key.toUpperCase() === "SYSTEMROOT" && typeof value === "string")?.[1]
+        || path.parse(process.execPath).root;
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === "SYSTEMROOT") delete env[key];
+      }
+      env.SYSTEMROOT = systemRoot;
+      env.SystemRoot = `${systemRoot}-${secret}`;
+    },
+    runPreflight: false,
+  });
+
+  const diagnosis = await prepared.runtime.scriptDevelopment.preflight();
+  assert.equal(diagnosis.ready, false);
+  assert.deepEqual(diagnosis.blockers, ["GENERATION_STAGING_CREATE_FAILED"]);
+  assert.equal(JSON.stringify(diagnosis).includes(secret), false);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("post-Healer JSON validation fails closed on non-passing or unbound official report facts", async (t) => {
   let activeMutation = (result) => result;
   const prepared = await prepareRuntime(t, {
@@ -5067,11 +5171,181 @@ test("post-Healer JSON validation fails closed on non-passing or unbound officia
   }
 });
 
+test("post-Healer validation reports a bounded spawn failure when no official JSON exists", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-SPAWN";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const error = new Error(secret);
+      error.code = "PROCESS_SPAWN_FAILED";
+      error.stdout = secret;
+      error.stderr = secret;
+      error.stdoutBytes = 17;
+      error.stderrBytes = 29;
+      error.command = `C:\\private\\${secret}.exe`;
+      error.sessionId = secret;
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.deepEqual(error?.details, {
+        processOutcome: "spawn-failed",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: 29,
+        stdoutBytes: 17,
+      });
+      assert.equal(Object.hasOwn(error, "transcriptReceipt"), false);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("post-Healer validation reports a bounded nonzero exit when no official JSON exists", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-EXIT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const error = new Error(secret);
+      error.code = "PROCESS_EXIT_NONZERO";
+      error.stdout = secret;
+      error.stderr = secret;
+      error.stdoutBytes = 31;
+      error.stderrBytes = 43;
+      error.command = `C:\\private\\${secret}.exe`;
+      error.sessionId = secret;
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.deepEqual(error?.details, {
+        processOutcome: "exit-nonzero",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: 43,
+        stdoutBytes: 31,
+      });
+      assert.equal(Object.hasOwn(error, "transcriptReceipt"), false);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("post-Healer validation reports a bounded recognized managed failure when no official JSON exists", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-MANAGED-FAILURE";
+  let processCode = "PROCESS_OUTPUT_LIMIT";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const error = new Error(secret);
+      error.code = processCode;
+      error.stdout = secret;
+      error.stderr = secret;
+      error.stdoutBytes = 101;
+      error.stderrBytes = 202;
+      error.command = `C:\\private\\${secret}.exe`;
+      error.sessionId = secret;
+      throw error;
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.deepEqual(error?.details, {
+        processOutcome: "other-managed-failure",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: 202,
+        stdoutBytes: 101,
+      });
+      assert.equal(Object.hasOwn(error, "transcriptReceipt"), false);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+
+  processCode = "PROCESS_INJECTED_PRIVATE";
+  prepared.harness.reset();
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.equal(error?.details, undefined);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("post-Healer validation requires the official JSON reporter output file", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-NO-REPORT";
   const prepared = await prepareRuntime(t, {
     mutate({ kind, options, result }) {
       if (kind === "playwright-json-validation") {
         delete options.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+        return {
+          ...outputResult(secret),
+          stderr: secret,
+          stderrBytes: Buffer.byteLength(secret),
+        };
       }
       return result;
     },
@@ -5081,8 +5355,77 @@ test("post-Healer validation requires the official JSON reporter output file", a
     prepared.runtime.scriptDevelopment.develop(
       fixtureGenerationRequest(prepared.profile.generationProfile),
     ),
-    (error) => error?.code === "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.deepEqual(error?.details, {
+        processOutcome: "exit-zero",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: Buffer.byteLength(secret),
+        stdoutBytes: Buffer.byteLength(secret),
+      });
+      assert.equal(Object.hasOwn(error, "transcriptReceipt"), false);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
   );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
+test("post-Healer validation distinguishes an invalid official report from an absent one", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-INVALID-REPORT";
+  const prepared = await prepareRuntime(t, {
+    async mutate({ kind, options, result }) {
+      if (kind !== "playwright-json-validation") return result;
+      const reportPath = options.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+      const peerPath = `${reportPath}.peer`;
+      await mkdir(path.dirname(reportPath), { recursive: true });
+      await writeFile(peerPath, "invalid hard-link fixture", "utf8");
+      await link(peerPath, reportPath);
+      return {
+        ...outputResult(secret),
+        stderr: secret,
+        stderrBytes: Buffer.byteLength(secret),
+      };
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+      assert.deepEqual(error?.details, {
+        processOutcome: "exit-zero",
+        reportOutcome: "invalid",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: Buffer.byteLength(secret),
+        stdoutBytes: Buffer.byteLength(secret),
+      });
+      assert.equal(Object.hasOwn(error, "transcriptReceipt"), false);
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(prepared.harness.sessions.size, 0);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
 test("post-Healer validation timeout exposes only its governed validation boundary", async (t) => {
@@ -8682,7 +9025,11 @@ test("PATH-only CLI discovery hashes a regular executable and rejects a linked s
       ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
     },
   });
-  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(
+    prepared.runtime.diagnosis.ready,
+    true,
+    prepared.runtime.diagnosis.blockers.join(","),
+  );
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, executablePath);
   const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
   assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
@@ -8878,7 +9225,11 @@ test("Windows PATH-only npm OpenCode discovery resolves the command shim without
     },
   });
 
-  assert.equal(prepared.runtime.diagnosis.ready, true);
+  assert.equal(
+    prepared.runtime.diagnosis.ready,
+    true,
+    prepared.runtime.diagnosis.blockers.join(","),
+  );
   assert.equal(prepared.runtime.diagnosis.compatibility.executablePath, npmFixture.nativeCliPath);
   const debugCall = prepared.harness.calls.find(({ kind }) => kind === "debug-config");
   assert.equal(isStrictlyInside(prepared.stagingRoot, debugCall.options.command), true);
@@ -10036,8 +10387,8 @@ async function prepareRuntime(t, {
       INTRANET_RELEASE_DIGEST: "a".repeat(64),
       OPENCODE_AUTH_CONTENT: '{"fixture-provider":{"type":"api","key":"provider-secret"}}',
     }),
-    ...resolvedEnvOverrides,
   };
+  applyFixtureEnvironmentOverrides(env, resolvedEnvOverrides);
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) delete env[key];
   }
@@ -10540,6 +10891,17 @@ function createFakeHarness({ beforeInvoke, fakeOpenCodeVersion, playwrightCliPat
   };
 }
 
+function applyFixtureEnvironmentOverrides(environment, overrides) {
+  for (const [key, value] of Object.entries(overrides)) {
+    if (process.platform === "win32") {
+      for (const existingKey of Object.keys(environment)) {
+        if (existingKey.toUpperCase() === key.toUpperCase()) delete environment[existingKey];
+      }
+    }
+    environment[key] = value;
+  }
+}
+
 function createDeferred() {
   let resolve;
   let reject;
@@ -10628,6 +10990,19 @@ function executeLocalCommand(options) {
     if (options.stdin === undefined) child.stdin.end();
     else child.stdin.end(options.stdin, "utf8");
   });
+}
+
+function fixtureWindowsBootstrapEnvironment() {
+  if (process.platform !== "win32") return {};
+  const selected = {};
+  for (const canonicalName of ["ComSpec", "PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "WINDIR"]) {
+    const actualName = Object.keys(process.env).find(
+      (name) => name.toUpperCase() === canonicalName.toUpperCase(),
+    );
+    const value = actualName ? process.env[actualName] : undefined;
+    if (typeof value === "string" && value) selected[canonicalName] = value;
+  }
+  return selected;
 }
 
 function invocationKind(options, playwrightCliPath) {

@@ -187,6 +187,20 @@ const STAGE_VOLATILE_LIMITS = Object.freeze({
   [STAGE_EXECUTION_DIRECTORY]: (512 * 1024 * 1024) + (64 * 1024),
   [MCP_OUTPUT_DIRECTORY]: 8 * 1024 * 1024,
 });
+const OFFICIAL_PLAYWRIGHT_MAX_STDOUT_BYTES = 8 * 1024 * 1024;
+const OFFICIAL_PLAYWRIGHT_MAX_STDERR_BYTES = 1024 * 1024;
+const OFFICIAL_PLAYWRIGHT_PROCESS_OUTCOMES = new Set([
+  "exit-nonzero",
+  "exit-zero",
+  "other-managed-failure",
+  "spawn-failed",
+]);
+const OFFICIAL_PLAYWRIGHT_REPORT_OUTCOMES = new Set(["absent", "invalid"]);
+const OFFICIAL_PLAYWRIGHT_OTHER_MANAGED_FAILURE_CODES = new Set([
+  "PROCESS_OUTPUT_LIMIT",
+  "PROCESS_STDIN_FAILED",
+  "PROCESS_TREE_CLEANUP_FAILED",
+]);
 const SESSION_ID_PATTERN = /^ses_[a-zA-Z0-9_-]{8,155}$/;
 const MESSAGE_ID_PATTERN = /^msg_[a-zA-Z0-9_-]{8,155}$/;
 const SAFE_PACKAGE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
@@ -5342,10 +5356,21 @@ function createPlaywrightChildEnvironment({ environment, target }) {
   if (target.browserProxy?.environmentKey) allowed.add(target.browserProxy.environmentKey);
   const entries = [];
   for (const key of [...allowed].sort((left, right) => left.localeCompare(right))) {
-    const value = environment[key];
+    const value = canonicalEnvironmentValue(environment, key);
     if (typeof value === "string" && value) entries.push([key, value]);
   }
   return Object.freeze(Object.fromEntries(entries));
+}
+
+function canonicalEnvironmentValue(environment, canonicalKey) {
+  const matches = Object.keys(environment)
+    .filter((key) => key.toUpperCase() === canonicalKey)
+    .flatMap((key) => typeof environment[key] === "string" ? [environment[key]] : []);
+  if (matches.length === 0) return undefined;
+  if (matches.some((value) => value !== matches[0])) {
+    throw new TypeError("case-insensitive environment keys must have one unambiguous value");
+  }
+  return matches[0];
 }
 
 function providerAuthenticationEnvironment(env) {
@@ -7446,8 +7471,8 @@ async function verifyOfficialPlaywrightJsonValidation({
         { role: "healer", stage: "final-playwright-validation" },
       ),
       signal,
-      maxStdoutBytes: 8 * 1024 * 1024,
-      maxStderrBytes: 1024 * 1024,
+      maxStdoutBytes: OFFICIAL_PLAYWRIGHT_MAX_STDOUT_BYTES,
+      maxStderrBytes: OFFICIAL_PLAYWRIGHT_MAX_STDERR_BYTES,
     });
   } catch (error) {
     processFailure = error;
@@ -7488,6 +7513,23 @@ async function verifyOfficialPlaywrightJsonValidation({
       requirePathIdentity: true,
     });
   } catch {
+    const reportOutcome = await classifyUnavailableOfficialReport(reportPath);
+    const processOutcome = processFailure?.code === "PROCESS_SPAWN_FAILED"
+      ? "spawn-failed"
+      : processFailure?.code === "PROCESS_EXIT_NONZERO"
+        ? "exit-nonzero"
+        : OFFICIAL_PLAYWRIGHT_OTHER_MANAGED_FAILURE_CODES.has(processFailure?.code)
+          ? "other-managed-failure"
+          : !processFailure && result?.exitCode === 0
+            ? "exit-zero"
+            : null;
+    if (processOutcome !== null) {
+      throw playwrightValidationMissing({
+        processObservation: processFailure || result,
+        processOutcome,
+        reportOutcome,
+      });
+    }
     throw runtimeError(
       502,
       "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
@@ -7809,6 +7851,46 @@ function playwrightValidationFailed(details) {
   );
   error.details = details;
   return error;
+}
+
+function playwrightValidationMissing({ processObservation, processOutcome, reportOutcome }) {
+  if (
+    !OFFICIAL_PLAYWRIGHT_PROCESS_OUTCOMES.has(processOutcome)
+    || !OFFICIAL_PLAYWRIGHT_REPORT_OUTCOMES.has(reportOutcome)
+  ) throw new TypeError("invalid official Playwright validation diagnostics");
+  const error = runtimeError(
+    502,
+    "GENERATION_PLAYWRIGHT_VALIDATION_MISSING",
+    "The official Playwright JSON reporter did not produce its result file.",
+  );
+  error.details = {
+    processOutcome,
+    reportOutcome,
+    role: "healer",
+    stage: "final-playwright-validation",
+    stderrBytes: safeProcessByteCount(
+      processObservation?.stderrBytes,
+      OFFICIAL_PLAYWRIGHT_MAX_STDERR_BYTES,
+    ),
+    stdoutBytes: safeProcessByteCount(
+      processObservation?.stdoutBytes,
+      OFFICIAL_PLAYWRIGHT_MAX_STDOUT_BYTES,
+    ),
+  };
+  return error;
+}
+
+async function classifyUnavailableOfficialReport(reportPath) {
+  try {
+    await lstat(reportPath);
+    return "invalid";
+  } catch (error) {
+    return error?.code === "ENOENT" ? "absent" : "invalid";
+  }
+}
+
+function safeProcessByteCount(value, maximum) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : 0;
 }
 
 function playwrightJsonValidationError() {

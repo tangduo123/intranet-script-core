@@ -1,3 +1,44 @@
+# intranet-script-core 0.1.0-rc.37
+
+`0.1.0-rc.37` is the fix-forward successor to the immutable failed rc.36
+candidate. Rc.36 is frozen because its first source canary failed; it is not
+amended, tagged, pushed, or published.
+
+The rc.36 source identity is commit
+`d22ac9fdce1144f8b67bfee3b365559ee92f5b9b`, tree
+`748bd9a1df0c92e70a59c3bf2d898ac98121e578`, sole parent
+`08d4ca928d4eec5e96506cdaf726c64f14837924`, in the exact 32-commit history.
+
+Exactly one source-canary attempt returned `FAIL` with code
+`GENERATION_PLAYWRIGHT_VALIDATION_MISSING` after 196,268 ms.
+No ScriptVersion was created. The source, state, and stage identities showed no
+drift. This tombstone makes no more specific claim about the failure.
+
+There is no authoritative rc.36 tag, no push, and no GitHub Release. Repository
+governance forbids an rc.36 tag and requires rc.37 to be its unique 33rd-commit
+sole child. Publication verification likewise rejects any rc.36 tag or Release
+and binds rc.37 to the frozen rc.36 parent. The request budgets remain 58, 59,
+and at most 60 GitHub Core API requests: 58 for the anonymous happy path, 59
+for one bounded verified resume, and 60 as the strict ceiling.
+
+What changes in rc.37:
+
+- The final direct Playwright child resolves approved Windows bootstrap
+  environment keys through a case-insensitive canonical allowlist. If
+  differently cased entries for the same logical key carry different values,
+  setup fails closed; unapproved environment entries are not forwarded.
+- The primary `GENERATION_PLAYWRIGHT_VALIDATION_MISSING` code is retained.
+  Diagnostics expose only the strictly allowlisted `processOutcome` values
+  `spawn-failed`, `exit-nonzero`, `exit-zero`, or `other-managed-failure`; and
+  the `reportOutcome` values `absent` or `invalid`. `other-managed-failure`
+  applies only to `PROCESS_OUTPUT_LIMIT`, `PROCESS_STDIN_FAILED`, or
+  `PROCESS_TREE_CLEANUP_FAILED`; an arbitrary `PROCESS_*` code is rejected.
+  The record contains fixed role and stage; stdout byte counts are hard-bounded
+  to 8 MiB and stderr byte counts to 1 MiB. It includes no raw output, executable
+  arguments, or identifiers.
+
+No rc.37 publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.36
 
 `0.1.0-rc.36` is the fix-forward successor to the immutable failed rc.35

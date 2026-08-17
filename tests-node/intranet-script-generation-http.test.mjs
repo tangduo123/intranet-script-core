@@ -5953,6 +5953,193 @@ test("timeout governance rejects unknown stages and raw process evidence", async
   assert.equal(JSON.stringify(failure).includes(secret), false);
 });
 
+test("official validation diagnostics stay bounded across HTTP and governance", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-DIAGNOSTIC";
+  const combination = fixtureCombination();
+  const adapter = createOpenCodeGenerationAdapter({
+    supportedCombination: combination,
+    configuration: combination,
+    doctorReceipt: fixtureDoctorReceipt(combination),
+    processHarness: {
+      async run() {
+        const error = new Error(secret);
+        error.status = 502;
+        error.code = "GENERATION_PLAYWRIGHT_VALIDATION_MISSING";
+        error.details = {
+          processOutcome: "spawn-failed",
+          reportOutcome: "absent",
+          role: "healer",
+          stage: "final-playwright-validation",
+          stderrBytes: 67,
+          stdoutBytes: 53,
+          command: secret,
+          path: `C:\\private\\${secret}.spec.ts`,
+          prompt: secret,
+          sessionId: secret,
+          stderr: secret,
+          stdout: secret,
+        };
+        throw error;
+      },
+    },
+  });
+  const harness = await createHarness(t, {
+    scriptDevelopment: adapter,
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-official-validation-safe-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+
+  const expectedDetails = {
+    processOutcome: "spawn-failed",
+    reportOutcome: "absent",
+    role: "healer",
+    stage: "final-playwright-validation",
+    stderrBytes: 67,
+    stdoutBytes: 53,
+  };
+  assert.deepEqual([generated.status, generated.body.code], [502, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING"]);
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "playwright-validation");
+  assert.match(diagnostics.auditId, /^AUD-\d{6}$/u);
+  const failure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  assert.equal(failure.failureCode, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING");
+  assert.equal(failure.failurePhase, "playwright-validation");
+  assert.deepEqual(failure.failureDetails, expectedDetails);
+  assert.deepEqual(failure.processBytes, { stderr: 67, stdout: 53 });
+  for (const observable of [JSON.stringify(generated.body), JSON.stringify(failure)]) {
+    assert.equal(observable.includes(secret), false);
+    assert.equal(observable.includes("private"), false);
+    assert.equal(observable.includes("sessionId"), false);
+  }
+});
+
+test("official validation governance rejects unrecognized outcomes and out-of-bound byte counts", async (t) => {
+  const secret = "TOP-SECRET-OFFICIAL-VALIDATION-UNRECOGNIZED";
+  const uppercaseSecret = "TOP_SECRET_ENCODED_VALUE";
+  const cases = [
+    {
+      name: "recognized-other-managed-with-out-of-bound-counts",
+      details: {
+        processOutcome: "other-managed-failure",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: Number.MAX_SAFE_INTEGER,
+        stdoutBytes: Number.MAX_SAFE_INTEGER,
+      },
+      expectedDetails: {
+        processOutcome: "other-managed-failure",
+        reportOutcome: "absent",
+        role: "healer",
+        stage: "final-playwright-validation",
+      },
+      expectedProcessBytes: { stderr: 0, stdout: 0 },
+    },
+    {
+      name: "unrecognized-outcomes",
+      details: {
+        processOutcome: secret,
+        reportOutcome: secret,
+        role: "planner",
+        stage: "role-run",
+        stderrBytes: 7,
+        stdoutBytes: 5,
+        blocker: uppercaseSecret,
+        triggerCode: uppercaseSecret,
+        blockers: [uppercaseSecret],
+        secondaryFailureCodes: [
+          "GENERATION_TOOL_IDENTITY_CHANGED",
+          uppercaseSecret,
+          "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+          "GENERATION_TOOL_IDENTITY_CHANGED",
+        ],
+      },
+      expectedDetails: {
+        role: "healer",
+        stage: "final-playwright-validation",
+        stderrBytes: 7,
+        stdoutBytes: 5,
+        secondaryFailureCodes: [
+          "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+          "GENERATION_TOOL_IDENTITY_CHANGED",
+        ],
+      },
+      expectedProcessBytes: { stderr: 7, stdout: 5 },
+    },
+  ];
+
+  for (const contract of cases) {
+    await t.test(contract.name, async (subtest) => {
+      const combination = fixtureCombination();
+      const adapter = createOpenCodeGenerationAdapter({
+        supportedCombination: combination,
+        configuration: combination,
+        doctorReceipt: fixtureDoctorReceipt(combination),
+        processHarness: {
+          async run() {
+            const error = new Error(secret);
+            error.status = 502;
+            error.code = "GENERATION_PLAYWRIGHT_VALIDATION_MISSING";
+            error.details = contract.details;
+            throw error;
+          },
+        },
+      });
+      const harness = await createHarness(subtest, {
+        scriptDevelopment: adapter,
+        generationProfiles: [fixtureProfile()],
+      });
+      const task = await createDataReadyTask(harness.url);
+
+      const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+        method: "POST",
+        headers: {
+          ...projectHeaders,
+          "Idempotency-Key": `generation-official-validation-${contract.name}-0001`,
+        },
+        body: JSON.stringify({
+          expectedTaskVersion: task.version,
+          expectedTaskDigest: task.digest,
+          profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+        }),
+      });
+      const governance = await requestJson(harness.url, "/api/intranet/governance", {
+        headers: projectHeaders,
+      });
+      const failure = governance.body.audit.find(({ eventType }) => (
+        eventType === "script-version.generation-failed"
+      ));
+      const { diagnostics, ...httpDetails } = generated.body.details;
+
+      assert.deepEqual([generated.status, generated.body.code], [502, "GENERATION_PLAYWRIGHT_VALIDATION_MISSING"]);
+      assert.deepEqual(httpDetails, contract.expectedDetails);
+      assert.deepEqual(failure.failureDetails, contract.expectedDetails);
+      assert.deepEqual(failure.processBytes, contract.expectedProcessBytes);
+      assert.equal(diagnostics.phase, "playwright-validation");
+      assert.equal(JSON.stringify(generated.body).includes(secret), false);
+      assert.equal(JSON.stringify(failure).includes(secret), false);
+      assert.equal(JSON.stringify(generated.body).includes(uppercaseSecret), false);
+      assert.equal(JSON.stringify(failure).includes(uppercaseSecret), false);
+    });
+  }
+});
+
 test("OpenCode preflight failures are redacted configuration facts", async (t) => {
   const combination = fixtureCombination();
   const proxySecret = "http://proxy-user:proxy-password@proxy.example.test:8080";
