@@ -1,3 +1,67 @@
+# intranet-script-core 0.1.0-rc.41
+
+Rc.41 tombstone status: `LOCAL_FAILED_SOURCE_CANARY_DEVELOP_ROLE_TOOL`.
+Exactly one rc.41 source-canary invocation returned `FAIL` with safe code
+`GENERATION_OPENCODE_ROLE_TOOL_FAILED` at stage `develop` after 397,822 ms.
+Develop attempts were `1`; ScriptVersion counts remained `0` before and `0`
+after, runtime staging entries were `0`, and the source, state, and last-good
+bytes remained unchanged. The bounded safe stdout capture was 1,332 bytes with
+SHA-256 `d4d5a84077652f59dc8e48b0c595c69f011db1f4142a3f3966978e84a858db27`;
+stderr bytes were `0`. There was no retry and no top-up. No model or SUT result
+was persisted, but a model-backed develop was invoked; the bounded evidence
+cannot reconstruct whether the SUT was accessed. The outer wrapper irreversibly
+dropped the optional safe role, predicate, recovery, and attempt fields. Those
+fields are unknown, so this tombstone makes no role or tool attribution. The
+root cause remains under diagnosis and is not asserted here. Rc.41 is consumed
+and will not be published, tagged, or released; it requires an rc.42
+fix-forward.
+
+`0.1.0-rc.41` is the sole fix-forward successor to rc.40. Rc.40 is an
+immutable failed version frozen at commit
+`1a3a670ba0a2663116f933b1731e7a391d60c139`, tree
+`036367028847ab8a1819f0534898deaf276c1c4a`, sole parent
+`04082eb7ad7b0488fd814e13daaacfc66babe713`, in the exact 36-commit history.
+There is no rc.40 tag, no push, no GitHub Release, and no published assets.
+The rc.40 artifact canary will not be rerun.
+
+Rc.40 tombstone status:
+`LOCAL_FAILED_ARTIFACT_CANARY_DEEP_VERIFY`.
+
+Exactly one rc.40 artifact-canary attempt returned `FAIL` with safe code
+`RC40_ARTIFACT_CANARY_ARTIFACT_DRIFT` at stage `deep-verify`. The model-backed
+generation attempt count was `0`, and the consecutive pass count was `0`. No
+model and no SUT calls occurred. The exact three candidate assets remained
+valid under the release artifact verifier and were not modified or published.
+
+The root cause was outside the product: the external validation harness
+incorrectly required the build-time release CLI and supporting modules inside
+the runtime payload. Those build-only files belong to the validated source
+checkout and are intentionally absent from the manifest-bound runtime payload.
+No private values, local paths, or raw output are part of this tombstone.
+
+OpenCode drives Playwright to generate an automation script from a test case.
+输入用例，生成 Playwright 自动化脚本。
+
+What changes in rc.41:
+
+- Product runtime behavior remains the reviewed rc.40 behavior. Rc.41 supplies
+  a fresh release identity after the external validation-harness false
+  rejection.
+- Candidate validation checks build-time release tooling in the source
+  checkout and checks the runtime payload against its own manifest boundary.
+- Repository and publication governance bind rc.41 directly to frozen rc.40
+  while permanently rejecting every rc.40 tag and GitHub Release.
+
+The expected publication set remains exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.41.zip`
+- `intranet-script-core-0.1.0-rc.41.zip.sha256`
+- `intranet-script-core-0.1.0-rc.41.build-receipt.json`
+
+No successful rc.41 source canary, artifact build, downloaded offline
+transition, real 5/5 validation, push, tag, GitHub Release, or asset publication
+is claimed here. No rc.41 publication claim is made.
+
 # intranet-script-core 0.1.0-rc.40
 
 `0.1.0-rc.40` is the sole fix-forward successor to rc.39. Rc.39 is an
