@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,19 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_STDOUT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_STDERR_BYTES = 2 * 1024 * 1024;
 const MAX_DATASET_BYTES = 16 * 1024 * 1024;
+const WINDOWS_JOB_RUNNER_MANIFEST_NAME = "intranet-windows-job-runner.manifest.json";
+const WINDOWS_JOB_RUNNER_CARRIER_NAME = "intranet-windows-job-runner.exe.hex";
+const WINDOWS_JOB_RUNNER_EXECUTABLE_NAME = "intranet-windows-job-runner.exe";
+const WINDOWS_JOB_RUNNER_MANIFEST_SHA256 = "3052e61e5f9c02def5d1f76319b4cae33124f0dd1c4e0f34ce6a8b5957e16895";
+const WINDOWS_JOB_RUNNER_CARRIER_SHA256 = "8c530d4c321d14306c25e2906bea7eae119253c909bc286f5e619e535187458b";
+const WINDOWS_JOB_RUNNER_EXECUTABLE_SHA256 = "06a6352541469845a024e4d338f3a8b24ac5e14d16864466dbe2230fbde5c335";
+const WINDOWS_JOB_RUNNER_OWNER_SCHEMA_VERSION = "intranet-playwright-job-runner-owner.v1";
+const WINDOWS_JOB_RUNNER_OWNER_FILE = ".owner.json";
+const WINDOWS_JOB_RUNNER_ROOT_NAME = "playwright-job-runners";
+const WINDOWS_JOB_RUNNER_SUPERVISOR_NAME = "supervisor";
+const WINDOWS_JOB_RUNNER_DIRECTORY_PATTERN = /^runner-[a-f0-9]{48}$/;
+const WINDOWS_JOB_RUNNER_REAP_LIMIT = 32;
+const WINDOWS_JOB_RUNNER_ORPHAN_TTL_MS = 15 * 60 * 1000;
 const sha256Pattern = /^[a-f0-9]{64}$/;
 const safeSegmentPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 const runnerModulePath = fileURLToPath(import.meta.url);
@@ -190,7 +203,13 @@ export function createIntranetPlaywrightRunner({
         signal,
       });
       const targetResolver = targetLease?.resolve || resolveTarget;
+      let jobRunner = null;
       try {
+      jobRunner = await materializeOwnedWindowsJobRunner({
+        instanceRoot: instancePath,
+        productRoot: productPath,
+        runtimeIdentity,
+      });
 
       const runRoot = await createRunRoot(instancePath, runIntent.projectId, runIntent.id);
       const allExecutions = [];
@@ -240,6 +259,7 @@ export function createIntranetPlaywrightRunner({
             command: process.execPath,
             args,
             cwd: selectionRoot,
+            windowsJobRunnerDirectory: jobRunner.supervisorDirectory,
             env: commandEnv,
             timeoutMs,
             signal,
@@ -391,7 +411,20 @@ export function createIntranetPlaywrightRunner({
         },
       };
       } finally {
-        await releaseReviewedTargetLease(targetLease);
+        let cleanupFailure = null;
+        if (jobRunner) {
+          try {
+            await removeOwnedWindowsJobRunner(jobRunner);
+          } catch (error) {
+            cleanupFailure = error;
+          }
+        }
+        try {
+          await releaseReviewedTargetLease(targetLease);
+        } catch (error) {
+          cleanupFailure ||= error;
+        }
+        if (cleanupFailure) throw cleanupFailure;
       }
     },
     async readArtifact(input = {}) {
@@ -479,6 +512,7 @@ async function buildIdentity(productRoot) {
   let cliBytes;
   let packageBytes;
   let installationSha256;
+  let windowsJobRunner;
   try {
     [
       runnerBytes,
@@ -487,6 +521,7 @@ async function buildIdentity(productRoot) {
       cliBytes,
       packageBytes,
       installationSha256,
+      windowsJobRunner,
     ] = await Promise.all([
       fs.readFile(runnerModulePath),
       fs.readFile(managedProcessModulePath),
@@ -494,6 +529,7 @@ async function buildIdentity(productRoot) {
       fs.readFile(cliPath),
       fs.readFile(packagePath),
       hashPlaywrightInstallation(productRoot),
+      readWindowsJobRunnerSources(productRoot),
     ]);
   } catch (cause) {
     if (cause instanceof IntranetPlaywrightRunnerError) throw cause;
@@ -540,6 +576,11 @@ async function buildIdentity(productRoot) {
       cliSha256: sha256(cliBytes),
       packageSha256: sha256(packageBytes),
       installationSha256,
+    },
+    windowsJobRunner: {
+      carrierSha256: windowsJobRunner.carrierSha256,
+      executableSha256: windowsJobRunner.executableSha256,
+      manifestSha256: windowsJobRunner.manifestSha256,
     },
   };
   return deepFreeze({ ...payload, digest: canonicalDigest(payload) });
@@ -785,6 +826,401 @@ function validateVersionRef(value, name) {
     || !sha256Pattern.test(String(value.digest || ""))
   ) {
     throw runnerError("INTRANET_PLAYWRIGHT_VERSION_REF_INVALID", `The frozen ${name} is invalid.`);
+  }
+}
+
+async function readWindowsJobRunnerSources(productRoot) {
+  const assetRoot = path.join(productRoot, "config", "intranet-opencode", "bin");
+  const manifestPath = path.join(assetRoot, WINDOWS_JOB_RUNNER_MANIFEST_NAME);
+  const carrierPath = path.join(assetRoot, WINDOWS_JOB_RUNNER_CARRIER_NAME);
+  let manifestBytes;
+  let carrierBytes;
+  try {
+    [manifestBytes, carrierBytes] = await Promise.all([
+      readStableProductFile(manifestPath, productRoot, 64 * 1024),
+      readStableProductFile(carrierPath, productRoot, 128 * 1024),
+    ]);
+  } catch (cause) {
+    if (cause instanceof IntranetPlaywrightRunnerError) throw cause;
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_INVALID",
+      "The shipped Windows Job Runner carrier could not be read safely.",
+      { cause },
+    );
+  }
+  const manifestSha256 = sha256(manifestBytes);
+  const carrierSha256 = sha256(carrierBytes);
+  let manifest;
+  let carrierText;
+  try {
+    const manifestSource = new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes);
+    carrierText = new TextDecoder("utf-8", { fatal: true }).decode(carrierBytes);
+    if (!Buffer.from(manifestSource, "utf8").equals(manifestBytes)) throw new Error("manifest encoding");
+    if (!Buffer.from(carrierText, "utf8").equals(carrierBytes)) throw new Error("carrier encoding");
+    manifest = JSON.parse(manifestSource);
+  } catch (cause) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_INVALID",
+      "The shipped Windows Job Runner carrier is invalid.",
+      { cause },
+    );
+  }
+  if (
+    manifestSha256 !== WINDOWS_JOB_RUNNER_MANIFEST_SHA256
+    || carrierSha256 !== WINDOWS_JOB_RUNNER_CARRIER_SHA256
+    || !hasExactKeys(manifest, [
+      "schemaVersion", "protocolVersion", "minimumWindows", "source", "carrier", "executable", "compiler", "normalizer",
+    ])
+    || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v2"
+    || manifest.protocolVersion !== "intranet-windows-job-runner.v1"
+    || !hasExactKeys(manifest.carrier, ["path", "bytes", "sha256", "encoding"])
+    || manifest.carrier.path !== WINDOWS_JOB_RUNNER_CARRIER_NAME
+    || manifest.carrier.bytes !== carrierBytes.length
+    || manifest.carrier.sha256 !== carrierSha256
+    || manifest.carrier.encoding !== "lowercase-hex-lf-utf8.v1"
+    || !hasExactKeys(manifest.executable, ["path", "bytes", "sha256", "peMachine", "architecture", "runtime"])
+    || manifest.executable.path !== WINDOWS_JOB_RUNNER_EXECUTABLE_NAME
+    || manifest.executable.bytes !== 18_944
+    || manifest.executable.sha256 !== WINDOWS_JOB_RUNNER_EXECUTABLE_SHA256
+    || manifest.executable.peMachine !== "0x8664"
+    || manifest.executable.architecture !== "x64"
+    || manifest.executable.runtime !== "netfx4"
+    || !/^(?:[a-f0-9]{2})+\n$/u.test(carrierText)
+  ) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_INVALID",
+      "The shipped Windows Job Runner carrier identity is invalid.",
+    );
+  }
+  return Object.freeze({
+    carrierBytes,
+    carrierSha256,
+    executableSha256: manifest.executable.sha256,
+    manifest,
+    manifestBytes,
+    manifestSha256,
+  });
+}
+
+async function readStableProductFile(file, productRoot, maxBytes) {
+  assertPathInside(productRoot, file);
+  const before = await fs.lstat(file, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size <= 0n || before.size > BigInt(maxBytes)) {
+    throw new Error("unsafe product file");
+  }
+  const realFile = await fs.realpath(file);
+  if (!pathsEqual(realFile, file)) throw new Error("redirected product file");
+  const firstBytes = await fs.readFile(realFile);
+  const middle = await fs.lstat(file, { bigint: true });
+  const bytes = await fs.readFile(realFile);
+  const after = await fs.lstat(file, { bigint: true });
+  if (
+    !sameNativeFileIdentity(before, middle)
+    || !sameNativeFileIdentity(middle, after)
+    || !firstBytes.equals(bytes)
+    || bytes.length !== Number(after.size)
+  ) {
+    throw new Error("unstable product file");
+  }
+  return bytes;
+}
+
+function sameNativeFileIdentity(left, right) {
+  return left.isFile()
+    && right.isFile()
+    && !left.isSymbolicLink()
+    && !right.isSymbolicLink()
+    && left.nlink === 1n
+    && right.nlink === 1n
+    && left.dev === right.dev
+    && left.ino === right.ino
+    && left.mode === right.mode
+    && left.size === right.size
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs;
+}
+
+function decodeWindowsJobRunnerCarrier(assets) {
+  const carrierText = new TextDecoder("utf-8", { fatal: true }).decode(assets.carrierBytes);
+  if (!/^(?:[a-f0-9]{2})+\n$/u.test(carrierText)) throw new Error("invalid carrier text");
+  const executableBytes = Buffer.from(carrierText.slice(0, -1), "hex");
+  if (
+    executableBytes.length !== assets.manifest.executable.bytes
+    || sha256(executableBytes) !== assets.executableSha256
+    || !isDeterministicAmd64Pe32PlusExecutable(executableBytes)
+  ) throw new Error("invalid decoded executable");
+  return executableBytes;
+}
+
+function isDeterministicAmd64Pe32PlusExecutable(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 0x100 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) return false;
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (peOffset < 0x40 || peOffset + 26 > bytes.length) return false;
+  if (bytes.readUInt32LE(peOffset) !== 0x00004550) return false;
+  if (bytes.readUInt16LE(peOffset + 4) !== 0x8664 || bytes.readUInt32LE(peOffset + 8) !== 0) return false;
+  const characteristics = bytes.readUInt16LE(peOffset + 22);
+  return bytes.readUInt16LE(peOffset + 24) === 0x20b
+    && (characteristics & 0x0002) !== 0
+    && (characteristics & 0x2000) === 0;
+}
+
+async function materializeOwnedWindowsJobRunner({ instanceRoot, productRoot, runtimeIdentity }) {
+  const assets = await readWindowsJobRunnerSources(productRoot);
+  if (canonicalJson(runtimeIdentity.windowsJobRunner) !== canonicalJson({
+    carrierSha256: assets.carrierSha256,
+    executableSha256: assets.executableSha256,
+    manifestSha256: assets.manifestSha256,
+  })) {
+    throw runnerError("INTRANET_PLAYWRIGHT_IDENTITY_DRIFT", "The Windows Job Runner carrier changed after identity freeze.");
+  }
+  const managedRuntimeRoot = path.join(instanceRoot, ".intranet-runtime");
+  await ensureRealDirectory(managedRuntimeRoot, instanceRoot);
+  const jobRunnerRoot = path.join(managedRuntimeRoot, WINDOWS_JOB_RUNNER_ROOT_NAME);
+  await ensureRealDirectory(jobRunnerRoot, instanceRoot);
+  await reapOwnedWindowsJobRunners(jobRunnerRoot);
+
+  const directoryName = `runner-${randomBytes(24).toString("hex")}`;
+  const directory = path.join(jobRunnerRoot, directoryName);
+  const supervisorDirectory = path.join(directory, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME);
+  const owner = Object.freeze({
+    createdAt: new Date().toISOString(),
+    directoryName,
+    executableSha256: assets.executableSha256,
+    manifestSha256: assets.manifestSha256,
+    ownerToken: randomBytes(32).toString("hex"),
+    pid: process.pid,
+    schemaVersion: WINDOWS_JOB_RUNNER_OWNER_SCHEMA_VERSION,
+  });
+  let created = false;
+  try {
+    await fs.mkdir(directory, { mode: 0o700 });
+    created = true;
+    await assertExistingDirectoryWithin(directory, jobRunnerRoot);
+    const ownerBytes = Buffer.from(`${canonicalJson(owner)}\n`, "utf8");
+    await writeExclusiveFile(path.join(directory, WINDOWS_JOB_RUNNER_OWNER_FILE), ownerBytes);
+    const confirmedOwner = await readOwnedWindowsJobRunnerOwner(directory);
+    if (canonicalJson(confirmedOwner) !== canonicalJson(owner)) throw new Error("owner marker changed");
+
+    await fs.mkdir(supervisorDirectory, { mode: 0o700 });
+    await assertExistingDirectoryWithin(supervisorDirectory, directory);
+    const executableBytes = decodeWindowsJobRunnerCarrier(assets);
+    await writeExclusiveFile(path.join(supervisorDirectory, WINDOWS_JOB_RUNNER_MANIFEST_NAME), assets.manifestBytes);
+    await writeExclusiveFile(path.join(supervisorDirectory, WINDOWS_JOB_RUNNER_EXECUTABLE_NAME), executableBytes);
+    const binding = Object.freeze({ directory, jobRunnerRoot, owner, supervisorDirectory });
+    if (!(await inspectExactOwnedWindowsJobRunner(binding))) throw new Error("materialized closure changed");
+    return binding;
+  } catch (cause) {
+    if (created) {
+      try {
+        await removeOwnedWindowsJobRunner({ directory, jobRunnerRoot, owner, supervisorDirectory }, { allowIncomplete: true });
+      } catch (cleanupCause) {
+        throw runnerError(
+          "INTRANET_PLAYWRIGHT_JOB_RUNNER_CLEANUP_FAILED",
+          "The private Windows Job Runner directory could not be cleaned safely.",
+          { cause: cleanupCause },
+        );
+      }
+    }
+    if (cause instanceof IntranetPlaywrightRunnerError) throw cause;
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_INVALID",
+      "The private Windows Job Runner directory could not be materialized.",
+      { cause },
+    );
+  }
+}
+
+async function reapOwnedWindowsJobRunners(jobRunnerRoot) {
+  let entries;
+  try {
+    entries = await fs.readdir(jobRunnerRoot, { withFileTypes: true });
+  } catch (cause) {
+    throw runnerError("INTRANET_PLAYWRIGHT_JOB_RUNNER_CLEANUP_FAILED", "Windows Job Runner cleanup could not enumerate its root.", { cause });
+  }
+  const cutoff = Date.now() - WINDOWS_JOB_RUNNER_ORPHAN_TTL_MS;
+  let inspected = 0;
+  for (const entry of entries.sort((left, right) => compareText(left.name, right.name))) {
+    if (inspected >= WINDOWS_JOB_RUNNER_REAP_LIMIT) break;
+    if (!WINDOWS_JOB_RUNNER_DIRECTORY_PATTERN.test(entry.name)) continue;
+    inspected += 1;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const directory = path.join(jobRunnerRoot, entry.name);
+    let owner;
+    try {
+      owner = await readOwnedWindowsJobRunnerOwner(directory);
+    } catch {
+      continue;
+    }
+    const binding = {
+      directory,
+      jobRunnerRoot,
+      owner,
+      supervisorDirectory: path.join(directory, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME),
+    };
+    if (!(await inspectExactOwnedWindowsJobRunner(binding))) continue;
+    const createdAt = Date.parse(owner.createdAt);
+    if (!Number.isFinite(createdAt) || createdAt > cutoff || processIsAlive(owner.pid)) continue;
+    await removeOwnedWindowsJobRunner(binding);
+  }
+}
+
+async function inspectExactOwnedWindowsJobRunner({ directory, jobRunnerRoot, owner, supervisorDirectory }, { allowIncomplete = false } = {}) {
+  try {
+    if (!WINDOWS_JOB_RUNNER_DIRECTORY_PATTERN.test(owner.directoryName)
+      || !pathsEqual(directory, path.join(jobRunnerRoot, owner.directoryName))) return false;
+    await assertExistingDirectoryWithin(directory, jobRunnerRoot);
+    const rootEntries = (await fs.readdir(directory, { withFileTypes: true }))
+      .sort((left, right) => compareText(left.name, right.name));
+    const rootNames = rootEntries.map(({ name }) => name);
+    const allowedRoot = new Set([WINDOWS_JOB_RUNNER_OWNER_FILE, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME]);
+    if (rootNames.some((name) => !allowedRoot.has(name))) return false;
+    if (!allowIncomplete && canonicalJson(rootNames) !== canonicalJson([WINDOWS_JOB_RUNNER_OWNER_FILE, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME].sort(compareText))) return false;
+    const observedOwner = rootNames.includes(WINDOWS_JOB_RUNNER_OWNER_FILE)
+      ? await readOwnedWindowsJobRunnerOwner(directory)
+      : null;
+    if (observedOwner && canonicalJson(observedOwner) !== canonicalJson(owner)) return false;
+    if (!rootNames.includes(WINDOWS_JOB_RUNNER_SUPERVISOR_NAME)) return allowIncomplete;
+    const supervisorEntry = rootEntries.find(({ name }) => name === WINDOWS_JOB_RUNNER_SUPERVISOR_NAME);
+    if (!supervisorEntry?.isDirectory() || supervisorEntry.isSymbolicLink()) return false;
+    await assertExistingDirectoryWithin(supervisorDirectory, directory);
+    const files = (await fs.readdir(supervisorDirectory, { withFileTypes: true }))
+      .sort((left, right) => compareText(left.name, right.name));
+    const allowedFiles = new Set([WINDOWS_JOB_RUNNER_MANIFEST_NAME, WINDOWS_JOB_RUNNER_EXECUTABLE_NAME]);
+    if (files.some((entry) => !allowedFiles.has(entry.name) || !entry.isFile() || entry.isSymbolicLink())) return false;
+    if (!allowIncomplete && canonicalJson(files.map(({ name }) => name)) !== canonicalJson([...allowedFiles].sort(compareText))) return false;
+    for (const entry of files) {
+      const bytes = await readStableOwnedFile(path.join(supervisorDirectory, entry.name));
+      const expected = entry.name === WINDOWS_JOB_RUNNER_MANIFEST_NAME ? owner.manifestSha256 : owner.executableSha256;
+      if (sha256(bytes) !== expected) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readOwnedWindowsJobRunnerOwner(directory) {
+  const bytes = await readStableOwnedFile(path.join(directory, WINDOWS_JOB_RUNNER_OWNER_FILE), 4_096);
+  let owner;
+  let source;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (!Buffer.from(source, "utf8").equals(bytes)) throw new Error("owner encoding");
+    owner = JSON.parse(source);
+  } catch (cause) {
+    throw new Error("invalid owner marker", { cause });
+  }
+  const createdAt = Date.parse(String(owner?.createdAt || ""));
+  if (
+    !hasExactKeys(owner, [
+      "createdAt", "directoryName", "executableSha256", "manifestSha256", "ownerToken", "pid", "schemaVersion",
+    ])
+    || owner.schemaVersion !== WINDOWS_JOB_RUNNER_OWNER_SCHEMA_VERSION
+    || !WINDOWS_JOB_RUNNER_DIRECTORY_PATTERN.test(String(owner.directoryName || ""))
+    || !sha256Pattern.test(String(owner.ownerToken || ""))
+    || owner.manifestSha256 !== WINDOWS_JOB_RUNNER_MANIFEST_SHA256
+    || owner.executableSha256 !== WINDOWS_JOB_RUNNER_EXECUTABLE_SHA256
+    || !Number.isSafeInteger(owner.pid)
+    || owner.pid <= 0
+    || !Number.isFinite(createdAt)
+    || new Date(createdAt).toISOString() !== owner.createdAt
+    || source !== `${canonicalJson(owner)}\n`
+  ) throw new Error("invalid owner marker");
+  return Object.freeze(owner);
+}
+
+async function readStableOwnedFile(file, maxBytes = 128 * 1024) {
+  const before = await fs.lstat(file, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size < 0n || before.size > BigInt(maxBytes)) {
+    throw new Error("unsafe owned file");
+  }
+  const realFile = await fs.realpath(file);
+  if (!pathsEqual(realFile, file)) throw new Error("redirected owned file");
+  const firstBytes = await fs.readFile(realFile);
+  const middle = await fs.lstat(file, { bigint: true });
+  const bytes = await fs.readFile(realFile);
+  const after = await fs.lstat(file, { bigint: true });
+  if (
+    !sameNativeFileIdentity(before, middle)
+    || !sameNativeFileIdentity(middle, after)
+    || !firstBytes.equals(bytes)
+    || bytes.length !== Number(after.size)
+  ) throw new Error("unstable owned file");
+  return bytes;
+}
+
+async function removeOwnedWindowsJobRunner(binding, { allowIncomplete = false } = {}) {
+  if (!(await inspectExactOwnedWindowsJobRunner(binding, { allowIncomplete }))) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_CLEANUP_FAILED",
+      "The private Windows Job Runner directory changed before cleanup.",
+    );
+  }
+  const quarantine = path.join(binding.jobRunnerRoot, `.quarantine-${randomBytes(24).toString("hex")}`);
+  try {
+    await fs.rename(binding.directory, quarantine);
+    const quarantined = {
+      ...binding,
+      directory: quarantine,
+      supervisorDirectory: path.join(quarantine, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME),
+    };
+    await assertExistingDirectoryWithin(quarantine, binding.jobRunnerRoot);
+    const originalDirectoryName = binding.owner.directoryName;
+    // The marker remains bound to the original name; validate the renamed bytes and exact closure independently.
+    const ownerBytes = await readStableOwnedFile(path.join(quarantine, WINDOWS_JOB_RUNNER_OWNER_FILE), 4_096).catch(() => null);
+    if (ownerBytes) {
+      const expectedOwnerBytes = Buffer.from(`${canonicalJson({ ...binding.owner, directoryName: originalDirectoryName })}\n`, "utf8");
+      if (!ownerBytes.equals(expectedOwnerBytes)) throw new Error("owner changed during quarantine");
+    } else if (!allowIncomplete) {
+      throw new Error("owner missing during quarantine");
+    }
+    const rootEntries = (await fs.readdir(quarantine, { withFileTypes: true })).map(({ name }) => name).sort(compareText);
+    if (rootEntries.some((name) => !new Set([WINDOWS_JOB_RUNNER_OWNER_FILE, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME]).has(name))) {
+      throw new Error("extra quarantine entry");
+    }
+    if (!allowIncomplete && canonicalJson(rootEntries) !== canonicalJson([WINDOWS_JOB_RUNNER_OWNER_FILE, WINDOWS_JOB_RUNNER_SUPERVISOR_NAME].sort(compareText))) {
+      throw new Error("incomplete quarantine");
+    }
+    if (rootEntries.includes(WINDOWS_JOB_RUNNER_SUPERVISOR_NAME)) {
+      await assertExistingDirectoryWithin(quarantined.supervisorDirectory, quarantine);
+      const supervisorEntries = (await fs.readdir(quarantined.supervisorDirectory, { withFileTypes: true }));
+      const allowed = new Set([WINDOWS_JOB_RUNNER_MANIFEST_NAME, WINDOWS_JOB_RUNNER_EXECUTABLE_NAME]);
+      if (supervisorEntries.some((entry) => !allowed.has(entry.name) || !entry.isFile() || entry.isSymbolicLink())) {
+        throw new Error("unsafe quarantine supervisor");
+      }
+      if (!allowIncomplete && supervisorEntries.length !== 2) throw new Error("incomplete quarantine supervisor");
+      for (const entry of supervisorEntries) {
+        const bytes = await readStableOwnedFile(path.join(quarantined.supervisorDirectory, entry.name));
+        const expected = entry.name === WINDOWS_JOB_RUNNER_MANIFEST_NAME
+          ? binding.owner.manifestSha256
+          : binding.owner.executableSha256;
+        if (sha256(bytes) !== expected) throw new Error("quarantine file changed");
+      }
+    }
+    await fs.access(binding.directory).then(
+      () => { throw new Error("owned directory name was recreated during cleanup"); },
+      (error) => { if (error?.code !== "ENOENT") throw error; },
+    );
+    await fs.rm(quarantine, { recursive: true, force: false });
+    await fs.access(quarantine).then(
+      () => { throw new Error("quarantine survived cleanup"); },
+      (error) => { if (error?.code !== "ENOENT") throw error; },
+    );
+  } catch (cause) {
+    throw runnerError(
+      "INTRANET_PLAYWRIGHT_JOB_RUNNER_CLEANUP_FAILED",
+      "The private Windows Job Runner directory could not be cleaned safely.",
+      { cause },
+    );
+  }
+}
+
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
   }
 }
 

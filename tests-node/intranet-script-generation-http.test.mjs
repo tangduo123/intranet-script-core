@@ -1527,7 +1527,29 @@ test("approval never moves the pointer when runtime receipt revalidation reports
 test("the managed real-child role harness plugs into HTTP candidate publication without executing the candidate", async (t) => {
   const stagingParent = await mkdtemp(path.join(os.tmpdir(), "mvp1-role-adapter-http-"));
   const stagingRoot = path.join(stagingParent, "attempts");
+  const windowsJobRunnerDirectory = path.join(stagingParent, "windows-job-runner");
   await fsMkdir(stagingRoot);
+  await fsMkdir(windowsJobRunnerDirectory);
+  const windowsJobRunnerAssetRoot = path.resolve("config", "intranet-opencode", "bin");
+  const windowsJobRunnerManifest = await readFile(path.join(
+    windowsJobRunnerAssetRoot,
+    "intranet-windows-job-runner.manifest.json",
+  ));
+  const windowsJobRunnerCarrier = await readFile(path.join(
+    windowsJobRunnerAssetRoot,
+    "intranet-windows-job-runner.exe.hex",
+  ), "utf8");
+  assert.match(windowsJobRunnerCarrier, /^(?:[a-f0-9]{2})+\n$/u);
+  await writeFile(
+    path.join(windowsJobRunnerDirectory, "intranet-windows-job-runner.manifest.json"),
+    windowsJobRunnerManifest,
+    { flag: "wx" },
+  );
+  await writeFile(
+    path.join(windowsJobRunnerDirectory, "intranet-windows-job-runner.exe"),
+    Buffer.from(windowsJobRunnerCarrier.slice(0, -1), "hex"),
+    { flag: "wx" },
+  );
   t.after(() => rm(stagingParent, { recursive: true, force: true }));
   const combination = fixturePublicCombination();
   const prefixArgs = [
@@ -1547,6 +1569,7 @@ test("the managed real-child role harness plugs into HTTP candidate publication 
     fixtureRef,
     roleDefinitions,
     stagingRoot,
+    windowsJobRunnerDirectory,
     command: process.execPath,
     prefixArgs,
     argsContractDigest: canonicalDigest(prefixArgs),

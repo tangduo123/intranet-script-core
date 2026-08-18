@@ -23,7 +23,12 @@ const MAX_LOGICAL_PATH_BYTES = 512;
 const MAX_HEALER_TEST_IDENTITY_BYTES = 1_024;
 const CHILD_TERMINATION_GRACE_MS = 2_000;
 const WINDOWS_JOB_READY_TIMEOUT_MS = 5_000;
-const WINDOWS_JOB_MANIFEST_SHA256 = "a77100b3fc0d7fb8c6a2756a369b107292510d71bf11177018138d7cdef52c70";
+const WINDOWS_JOB_MANIFEST_SHA256 = "3052e61e5f9c02def5d1f76319b4cae33124f0dd1c4e0f34ce6a8b5957e16895";
+const WINDOWS_JOB_STAGE_FILES = Object.freeze([
+  "intranet-windows-job-runner.exe",
+  "intranet-windows-job-runner.manifest.json",
+  "playwright-mcp-launcher.mjs",
+]);
 const WINDOWS_JOB_PRELUDE_MAGIC = Buffer.from("INTRAJOBPRELUDE1", "ascii");
 const WINDOWS_JOB_PRELUDE_MAX_PAYLOAD_BYTES = 1024 * 1024;
 const WINDOWS_JOB_RESERVED_EXIT_CODES = new Set(Array.from({ length: 11 }, (_, index) => 240 + index));
@@ -251,6 +256,7 @@ async function loadWindowsJobRunner() {
     "MCP_LAUNCHER_JOB_RUNNER_INVALID",
   );
   const assetDirectory = path.dirname(launcherPath);
+  await assertWindowsJobRunnerStageClosure(assetDirectory);
   const manifestPath = path.join(assetDirectory, "intranet-windows-job-runner.manifest.json");
   const manifestBytes = await readStableAbsoluteFile(
     manifestPath,
@@ -269,6 +275,7 @@ async function loadWindowsJobRunner() {
   }
   if (
     !hasExactKeys(manifest, [
+      "carrier",
       "compiler",
       "executable",
       "minimumWindows",
@@ -277,11 +284,16 @@ async function loadWindowsJobRunner() {
       "schemaVersion",
       "source",
     ])
-    || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v1"
+    || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v2"
     || manifest.protocolVersion !== "intranet-windows-job-runner.v1"
     || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
     || manifest.minimumWindows.build !== 14_393
     || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+    || !hasExactKeys(manifest.carrier, ["bytes", "encoding", "path", "sha256"])
+    || manifest.carrier.path !== "intranet-windows-job-runner.exe.hex"
+    || manifest.carrier.bytes !== 37_889
+    || manifest.carrier.sha256 !== "8c530d4c321d14306c25e2906bea7eae119253c909bc286f5e619e535187458b"
+    || manifest.carrier.encoding !== "lowercase-hex-lf-utf8.v1"
     || !hasExactKeys(manifest.executable, [
       "architecture",
       "bytes",
@@ -313,7 +325,47 @@ async function loadWindowsJobRunner() {
     executableBytes.length !== manifest.executable.bytes
     || createHash("sha256").update(executableBytes).digest("hex") !== manifest.executable.sha256
   ) fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
+  validateWindowsJobRunnerPortableExecutable(executableBytes);
+  await assertWindowsJobRunnerStageClosure(assetDirectory);
   return executablePath;
+}
+
+async function assertWindowsJobRunnerStageClosure(assetDirectory) {
+  let names;
+  try {
+    names = (await readdir(assetDirectory)).sort();
+  } catch {
+    fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
+  }
+  if (
+    names.length !== WINDOWS_JOB_STAGE_FILES.length
+    || names.some((name, index) => name !== WINDOWS_JOB_STAGE_FILES[index])
+  ) fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
+}
+
+function validateWindowsJobRunnerPortableExecutable(bytes) {
+  if (bytes.length < 512 || bytes.readUInt16LE(0) !== 0x5a4d) {
+    fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
+  }
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (
+    peOffset < 0x40
+    || peOffset + 24 > bytes.length
+    || bytes.readUInt32LE(peOffset) !== 0x0000_4550
+  ) fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
+  const coffOffset = peOffset + 4;
+  const optionalHeaderSize = bytes.readUInt16LE(coffOffset + 16);
+  const characteristics = bytes.readUInt16LE(coffOffset + 18);
+  const optionalHeaderOffset = coffOffset + 20;
+  if (
+    bytes.readUInt16LE(coffOffset) !== 0x8664
+    || bytes.readUInt32LE(coffOffset + 4) !== 0
+    || (characteristics & 0x0002) === 0
+    || (characteristics & 0x2000) !== 0
+    || optionalHeaderSize < 240
+    || optionalHeaderOffset + optionalHeaderSize > bytes.length
+    || bytes.readUInt16LE(optionalHeaderOffset) !== 0x020b
+  ) fail("MCP_LAUNCHER_JOB_RUNNER_INVALID");
 }
 
 async function readStableAbsoluteFile(filePath, maxBytes, code) {

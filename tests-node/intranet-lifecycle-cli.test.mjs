@@ -656,7 +656,7 @@ async function createProductionControlCenterFixtureFiles() {
     ["config/intranet-generation-profile.example.json", "asset-generation-profile-template", "configuration-template"],
     ["config/intranet-generation-onboarding.example.json", "asset-generation-onboarding-template", "configuration-template"],
     ["config/intranet-opencode/bin/intranet-windows-job-runner.cs", "asset-windows-job-runner-source", "product-asset"],
-    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe", "asset-windows-job-runner-binary", "product-asset"],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", "asset-windows-job-runner-carrier", "product-asset"],
     ["config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json", "asset-windows-job-runner-manifest", "product-asset"],
     ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", "asset-playwright-mcp-launcher", "product-asset"],
     ["config/intranet-opencode/opencode.json.template", "asset-opencode-template", "configuration-template"],
@@ -3976,23 +3976,37 @@ test("install refuses to switch the current release while an owned service is ru
   startedPid = null;
 });
 
-test("the canonical offline runner proves two long-path dispatchers and both rollback directions", async (t) => {
+test("the model-off lifecycle fixture preserves the rc32-to-carrier seven-step compatibility plan", async (t) => {
   const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "intra-lifecycle-dispatcher-"));
   t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
   const dispatcherTracePath = path.join(fixtureRoot, "dispatcher-trace.txt");
   const baseline = await createDispatcherPayload(path.join(fixtureRoot, "baseline"), {
-    version: "0.1.0-rc.8",
+    version: "0.1.0-rc.32",
     dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.13",
+    version: "0.1.0-rc.38",
     dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
-    additionalFiles: [{
-      path: "release/build-identity.txt",
-      bytes: Buffer.from("candidate\n", "utf8"),
-      sourceId: "build-identity",
-      role: "operator-doc",
-    }],
+    additionalFiles: [
+      {
+        path: "release/build-identity.txt",
+        bytes: Buffer.from("candidate\n", "utf8"),
+        sourceId: "build-identity",
+        role: "operator-doc",
+      },
+      {
+        path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+        bytes: await readFile(path.join(
+          productRoot,
+          "config",
+          "intranet-opencode",
+          "bin",
+          "intranet-windows-job-runner.exe.hex",
+        )),
+        sourceId: "asset-windows-job-runner-carrier",
+        role: "product-asset",
+      },
+    ],
   });
   const longInstallParent = path.join(
     fixtureRoot,
@@ -4046,6 +4060,30 @@ test("the canonical offline runner proves two long-path dispatchers and both rol
   assert.deepEqual(
     summary.installedReleaseDigests,
     [baseline.releaseDigest, candidate.releaseDigest].sort(),
+  );
+  await assert.rejects(
+    readFile(path.join(
+      baseline.payloadRoot,
+      "config",
+      "intranet-opencode",
+      "bin",
+      "intranet-windows-job-runner.exe.hex",
+    )),
+    { code: "ENOENT" },
+  );
+  const candidateManifest = await readJson(path.join(
+    candidate.payloadRoot,
+    "release",
+    "payload-manifest.json",
+  ));
+  assert.deepEqual(
+    candidateManifest.files.filter(({ sourceId }) => (
+      sourceId === "asset-windows-job-runner-carrier"
+    )).map(({ path, role }) => ({ path, role })),
+    [{
+      path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+      role: "product-asset",
+    }],
   );
   assert.deepEqual(
     (await readFile(dispatcherTracePath, "utf8")).trim().split(/\r?\n/u),

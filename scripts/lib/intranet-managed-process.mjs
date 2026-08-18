@@ -1,23 +1,17 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 export const MANAGED_PROCESS_COMPLETE = Symbol("MANAGED_PROCESS_COMPLETE");
 /** Hard memory and pipe budget for one frozen generation request (1 MiB). */
 export const MAX_MANAGED_PROCESS_STDIN_BYTES = 1024 * 1024;
 
-const WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH = path.join(
-  "config",
-  "intranet-opencode",
-  "bin",
-  "intranet-windows-job-runner.manifest.json",
-);
+const WINDOWS_JOB_RUNNER_MANIFEST = "intranet-windows-job-runner.manifest.json";
 // Replaced only when the canonical manifest and executable have been rebuilt
 // and independently reviewed as one immutable product asset pair.
-const WINDOWS_JOB_RUNNER_MANIFEST_SHA256 = "a77100b3fc0d7fb8c6a2756a369b107292510d71bf11177018138d7cdef52c70";
-const WINDOWS_JOB_RUNNER_SCHEMA = "intranet-windows-job-runner-manifest.v1";
+const WINDOWS_JOB_RUNNER_MANIFEST_SHA256 = "3052e61e5f9c02def5d1f76319b4cae33124f0dd1c4e0f34ce6a8b5957e16895";
+const WINDOWS_JOB_RUNNER_SCHEMA = "intranet-windows-job-runner-manifest.v2";
 const WINDOWS_JOB_RUNNER_PROTOCOL = "intranet-windows-job-runner.v1";
 const WINDOWS_JOB_RUNNER_EXECUTABLE = "intranet-windows-job-runner.exe";
 const WINDOWS_JOB_RUNNER_PRELUDE_MAGIC = Buffer.from("INTRAJOBPRELUDE1", "ascii");
@@ -34,7 +28,6 @@ const WINDOWS_JOB_RUNNER_INFRASTRUCTURE_EXIT_CODES = new Set(
   Array.from({ length: 11 }, (_, index) => 240 + index),
 );
 const WINDOWS_ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_().-]*$/;
-const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export class ManagedProcessError extends Error {
   constructor(code, message, details = {}) {
@@ -68,6 +61,7 @@ export function runManagedProcess({
   maxStdoutBytes,
   maxStderrBytes,
   inspectChunk,
+  windowsJobRunnerDirectory,
 }) {
   if (typeof command !== "string" || command.trim().length === 0) {
     throw new TypeError("command must be a non-empty string");
@@ -134,7 +128,7 @@ export function runManagedProcess({
     let windowsProtocol = null;
     try {
       windowsProtocol = process.platform === "win32"
-        ? createWindowsJobRunnerProtocol({ command, args, cwd, env })
+        ? createWindowsJobRunnerProtocol({ command, args, cwd, env, windowsJobRunnerDirectory })
         : null;
       child = spawn(
         windowsProtocol?.runnerPath ?? command,
@@ -318,6 +312,7 @@ export function runManagedProcess({
       release();
       try {
         await terminateProcessTree(child, childClosed);
+        if (!verifyWindowsSupervisorAfterUse()) return;
         reject(new ManagedProcessError(code, message, { ...snapshot(), ...details }));
       } catch (cause) {
         reject(
@@ -336,6 +331,7 @@ export function runManagedProcess({
       release();
       try {
         await terminateProcessTree(child, childClosed);
+        if (!verifyWindowsSupervisorAfterUse()) return;
         const stdinOutcome = await stdinCompletion;
         if (!stdinOutcome.ok) {
           reject(
@@ -361,6 +357,21 @@ export function runManagedProcess({
             { ...snapshot(), cause, triggerCode: "PROCESS_INSPECTOR_COMPLETE" },
           ),
         );
+      }
+    }
+
+    function verifyWindowsSupervisorAfterUse() {
+      if (!windowsProtocol) return true;
+      try {
+        assertWindowsJobRunnerIdentityUnchanged(windowsProtocol);
+        return true;
+      } catch (cause) {
+        reject(new ManagedProcessError(
+          "PROCESS_SPAWN_FAILED",
+          "Managed process supervisor identity changed during execution.",
+          { ...snapshot(), cause },
+        ));
+        return false;
       }
     }
 
@@ -415,6 +426,7 @@ export function runManagedProcess({
         );
         return;
       }
+      if (!verifyWindowsSupervisorAfterUse()) return;
       if (windowsProtocol && (!readyComplete || WINDOWS_JOB_RUNNER_INFRASTRUCTURE_EXIT_CODES.has(exitCode))) {
         reject(
           new ManagedProcessError(
@@ -455,7 +467,10 @@ export function runManagedProcess({
   });
 }
 
-function createWindowsJobRunnerProtocol({ command, args, cwd, env }) {
+function createWindowsJobRunnerProtocol({ command, args, cwd, env, windowsJobRunnerDirectory }) {
+  if (typeof windowsJobRunnerDirectory !== "string" || !path.win32.isAbsolute(windowsJobRunnerDirectory)) {
+    throw new TypeError("windowsJobRunnerDirectory must be an explicit absolute path on Windows.");
+  }
   if (!path.isAbsolute(command)) {
     throw new TypeError("command must be an absolute path on Windows");
   }
@@ -509,13 +524,14 @@ function createWindowsJobRunnerProtocol({ command, args, cwd, env }) {
   const preludeDigest = sha256Hex(prelude);
   const ready = Buffer.from(`${WINDOWS_JOB_RUNNER_READY_PREFIX}${preludeDigest}\n`, "ascii");
   const commit = Buffer.from(`${WINDOWS_JOB_RUNNER_COMMIT_PREFIX}${preludeDigest}\n`, "ascii");
-  const runnerPath = verifyWindowsJobRunnerAsset();
+  const runner = verifyWindowsJobRunnerAsset(windowsJobRunnerDirectory);
   return {
     commit,
     prelude,
     ready,
-    runnerDirectory: path.dirname(runnerPath),
-    runnerPath,
+    runnerDirectory: runner.directory,
+    runnerIdentity: runner.identity,
+    runnerPath: runner.path,
   };
 }
 
@@ -541,24 +557,43 @@ function encodeUnsigned32(value) {
   return bytes;
 }
 
-function verifyWindowsJobRunnerAsset() {
-  const productRoot = realpathSync(PRODUCT_ROOT);
-  const manifestPath = path.join(productRoot, WINDOWS_JOB_RUNNER_MANIFEST_RELATIVE_PATH);
-  const manifestBytes = readStableRegularFile(
+function verifyWindowsJobRunnerAsset(directory) {
+  const resolvedDirectory = path.resolve(directory);
+  const directoryInfo = lstatSync(resolvedDirectory, { bigint: true });
+  if (
+    !directoryInfo.isDirectory()
+    || directoryInfo.isSymbolicLink()
+    || !pathsEqual(realpathSync(resolvedDirectory), resolvedDirectory)
+  ) {
+    throw new Error("Windows job runner directory must be a canonical real directory.");
+  }
+  const entries = readdirSync(resolvedDirectory, { withFileTypes: true })
+    .map((entry) => `${entry.isFile() && !entry.isSymbolicLink() ? "file" : "other"}:${entry.name}`)
+    .sort();
+  if (JSON.stringify(entries) !== JSON.stringify([
+    `file:${WINDOWS_JOB_RUNNER_EXECUTABLE}`,
+    `file:${WINDOWS_JOB_RUNNER_MANIFEST}`,
+  ].sort())) {
+    throw new Error("Windows job runner directory must contain exactly the approved two files.");
+  }
+  const manifestPath = path.join(resolvedDirectory, WINDOWS_JOB_RUNNER_MANIFEST);
+  const manifestFile = readStableRegularFile(
     manifestPath,
     "Windows job runner manifest",
     WINDOWS_JOB_RUNNER_MAX_MANIFEST_BYTES,
   );
+  const manifestBytes = manifestFile.bytes;
   if (sha256Hex(manifestBytes) !== WINDOWS_JOB_RUNNER_MANIFEST_SHA256) {
     throw new Error("Windows job runner manifest digest is unsupported.");
   }
   const manifest = parseStrictUtf8Json(manifestBytes, "Windows job runner manifest");
   if (
     !hasExactKeys(manifest, [
-      "schemaVersion", "protocolVersion", "minimumWindows", "source", "executable", "compiler", "normalizer",
+      "schemaVersion", "protocolVersion", "minimumWindows", "source", "carrier", "executable", "compiler", "normalizer",
     ])
     || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
     || !hasExactKeys(manifest.source, ["path", "bytes", "sha256"])
+    || !hasExactKeys(manifest.carrier, ["path", "bytes", "sha256", "encoding"])
     || !hasExactKeys(manifest.executable, ["path", "bytes", "sha256", "peMachine", "architecture", "runtime"])
     || !hasExactKeys(manifest.compiler, ["path", "fileVersion", "sha256", "arguments"])
     || !hasExactKeys(manifest.normalizer, ["path", "bytes", "sha256", "policy"])
@@ -566,6 +601,11 @@ function verifyWindowsJobRunnerAsset() {
     || manifest.protocolVersion !== WINDOWS_JOB_RUNNER_PROTOCOL
     || manifest.minimumWindows.build !== 14393
     || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
+    || manifest.carrier.path !== "intranet-windows-job-runner.exe.hex"
+    || manifest.carrier.encoding !== "lowercase-hex-lf-utf8.v1"
+    || !Number.isSafeInteger(manifest.carrier.bytes)
+    || manifest.carrier.bytes <= 0
+    || !/^[a-f0-9]{64}$/.test(manifest.carrier.sha256)
     || manifest.executable.path !== WINDOWS_JOB_RUNNER_EXECUTABLE
     || manifest.executable.peMachine !== "0x8664"
     || manifest.executable.architecture !== "x64"
@@ -577,19 +617,27 @@ function verifyWindowsJobRunnerAsset() {
     throw new Error("Windows job runner manifest contract is invalid.");
   }
 
-  const runnerPath = path.join(path.dirname(manifestPath), manifest.executable.path);
-  const runnerBytes = readStableRegularFile(
+  const runnerPath = path.join(resolvedDirectory, manifest.executable.path);
+  const runnerFile = readStableRegularFile(
     runnerPath,
     "Windows job runner executable",
     WINDOWS_JOB_RUNNER_MAX_EXECUTABLE_BYTES,
   );
+  const runnerBytes = runnerFile.bytes;
   if (
     runnerBytes.length !== manifest.executable.bytes
     || sha256Hex(runnerBytes) !== manifest.executable.sha256
   ) {
     throw new Error("Windows job runner executable identity is invalid.");
   }
-  return runnerPath;
+  return {
+    directory: resolvedDirectory,
+    identity: {
+      executable: runnerFile.snapshot,
+      manifest: manifestFile.snapshot,
+    },
+    path: runnerPath,
+  };
 }
 
 function readStableRegularFile(file, label, maxBytes) {
@@ -606,7 +654,19 @@ function readStableRegularFile(file, label, maxBytes) {
   ) {
     throw new Error(`${label} changed while its identity was being verified.`);
   }
-  return secondBytes;
+  return { bytes: secondBytes, snapshot: finalStat };
+}
+
+function assertWindowsJobRunnerIdentityUnchanged(protocol) {
+  try {
+    const observed = verifyWindowsJobRunnerAsset(protocol.runnerDirectory);
+    if (
+      !sameFileSnapshot(protocol.runnerIdentity.manifest, observed.identity.manifest)
+      || !sameFileSnapshot(protocol.runnerIdentity.executable, observed.identity.executable)
+    ) throw new Error("Windows job runner files were replaced");
+  } catch (cause) {
+    throw new Error("Windows job runner identity changed after spawn.", { cause });
+  }
 }
 
 function assertRegularNonLinkFile(file, label, maxBytes) {

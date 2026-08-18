@@ -122,7 +122,215 @@ test("runner identity freezes the exact runner, Node, and Playwright installatio
     assert.equal(Object.isFrozen(first.runner), true);
     assert.equal(Object.isFrozen(first.node), true);
     assert.equal(Object.isFrozen(first.playwright), true);
+    assert.deepEqual(Object.keys(first.windowsJobRunner), [
+      "carrierSha256", "executableSha256", "manifestSha256",
+    ]);
+    assert.equal(first.windowsJobRunner.carrierSha256, "8c530d4c321d14306c25e2906bea7eae119253c909bc286f5e619e535187458b");
+    assert.equal(first.windowsJobRunner.executableSha256, "06a6352541469845a024e4d338f3a8b24ac5e14d16864466dbe2230fbde5c335");
+    assert.equal(first.windowsJobRunner.manifestSha256, "3052e61e5f9c02def5d1f76319b4cae33124f0dd1c4e0f34ce6a8b5957e16895");
+    assert.equal(Object.isFrozen(first.windowsJobRunner), true);
     assert.equal(JSON.stringify(first).includes(productRoot), false);
+  } finally {
+    await fs.rm(instanceRoot, { recursive: true, force: true });
+  }
+});
+
+test("each execution uses and cleans one private owned Windows Job Runner closure", { timeout: 30_000 }, async () => {
+  const instanceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-runner-job-runner-"));
+  const jobRunnerRoot = path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners");
+  let targetCalls = 0;
+  try {
+    const runner = createIntranetPlaywrightRunner({
+      productRoot,
+      instanceRoot,
+      async resolveTarget(input) {
+        targetCalls += 1;
+        if (targetCalls === 2) {
+          const ownedNames = await fs.readdir(jobRunnerRoot);
+          assert.equal(ownedNames.length, 1);
+          assert.match(ownedNames[0], /^runner-[a-f0-9]{48}$/);
+          const ownedRoot = path.join(jobRunnerRoot, ownedNames[0]);
+          assert.deepEqual((await fs.readdir(ownedRoot)).sort(), [".owner.json", "supervisor"]);
+          assert.deepEqual((await fs.readdir(path.join(ownedRoot, "supervisor"))).sort(), [
+            "intranet-windows-job-runner.exe",
+            "intranet-windows-job-runner.manifest.json",
+          ]);
+          const owner = JSON.parse(await fs.readFile(path.join(ownedRoot, ".owner.json"), "utf8"));
+          assert.deepEqual(Object.keys(owner).sort(), [
+            "createdAt", "directoryName", "executableSha256", "manifestSha256", "ownerToken", "pid", "schemaVersion",
+          ]);
+          assert.equal(owner.schemaVersion, "intranet-playwright-job-runner-owner.v1");
+          assert.equal(owner.directoryName, ownedNames[0]);
+          assert.equal(owner.pid, process.pid);
+          assert.match(owner.ownerToken, sha256Pattern);
+        }
+        return resolvedTarget(input);
+      },
+    });
+    const specContent = [
+      'import { test, expect } from "@playwright/test";',
+      'import { loadTestRecords } from "../../src/data/testData";',
+      'for (const rec of loadTestRecords("DATA-000001")) test(rec.name, async () => expect(rec.data.value).toBe("ok"));',
+      '',
+    ].join("\n");
+    const selections = [fixtureSelection({
+      specContent,
+      records: [{ name: "one", enabled: true, data: { value: "ok" } }],
+    })];
+    const runIntent = await fixtureRun({ runner, selections, id: "RUN-JOB-RUNNER" });
+
+    const result = await runner.execute({ runIntent, selections });
+
+    assert.equal(result.status, "passed");
+    assert.equal(targetCalls, 2);
+    assert.deepEqual(await fs.readdir(jobRunnerRoot), []);
+  } finally {
+    await fs.rm(instanceRoot, { recursive: true, force: true });
+  }
+});
+
+test("the bounded orphan reaper removes only expired dead exact closures", { timeout: 30_000 }, async () => {
+  const instanceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-runner-job-reaper-"));
+  const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-runner-job-linked-"));
+  const jobRunnerRoot = path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners");
+  const expiredDead = `runner-${"a".repeat(48)}`;
+  const freshDead = `runner-${"b".repeat(48)}`;
+  const expiredLive = `runner-${"c".repeat(48)}`;
+  const unowned = `runner-${"d".repeat(48)}`;
+  const extra = `runner-${"e".repeat(48)}`;
+  const linked = `runner-${"f".repeat(48)}`;
+  const hardlinked = `runner-${"1".repeat(48)}`;
+  try {
+    await fs.mkdir(jobRunnerRoot, { recursive: true });
+    await materializeOrphanJobRunner(jobRunnerRoot, expiredDead, {
+      createdAt: "2000-01-01T00:00:00.000Z",
+      pid: 2_147_483_647,
+    });
+    await materializeOrphanJobRunner(jobRunnerRoot, freshDead, {
+      createdAt: new Date().toISOString(),
+      pid: 2_147_483_647,
+    });
+    await materializeOrphanJobRunner(jobRunnerRoot, expiredLive, {
+      createdAt: "2000-01-01T00:00:00.000Z",
+      pid: process.pid,
+    });
+    await fs.mkdir(path.join(jobRunnerRoot, unowned));
+    await materializeOrphanJobRunner(jobRunnerRoot, extra, {
+      createdAt: "2000-01-01T00:00:00.000Z",
+      pid: 2_147_483_647,
+    });
+    await fs.writeFile(path.join(jobRunnerRoot, extra, "sidecar"), "preserve\n", "utf8");
+    await fs.writeFile(path.join(outsideRoot, "sentinel"), "preserve\n", "utf8");
+    await fs.symlink(outsideRoot, path.join(jobRunnerRoot, linked), process.platform === "win32" ? "junction" : "dir");
+    await materializeOrphanJobRunner(jobRunnerRoot, hardlinked, {
+      createdAt: "2000-01-01T00:00:00.000Z",
+      pid: 2_147_483_647,
+    });
+    const hardlinkedManifest = path.join(
+      jobRunnerRoot, hardlinked, "supervisor", "intranet-windows-job-runner.manifest.json",
+    );
+    await fs.link(hardlinkedManifest, path.join(outsideRoot, "hardlinked-manifest"));
+
+    const runner = createIntranetPlaywrightRunner({ productRoot, instanceRoot, resolveTarget: resolvedTarget });
+    const specContent = [
+      'import { test } from "@playwright/test";',
+      'import { loadTestRecords } from "../../src/data/testData";',
+      'for (const rec of loadTestRecords("DATA-000001")) test(rec.name, async () => {});',
+      '',
+    ].join("\n");
+    const selections = [fixtureSelection({
+      specContent,
+      records: [{ name: "one", enabled: true, data: { value: "ok" } }],
+    })];
+    const runIntent = await fixtureRun({ runner, selections, id: "RUN-JOB-REAPER" });
+
+    await runner.execute({ runIntent, selections });
+
+    assert.deepEqual(
+      (await fs.readdir(jobRunnerRoot)).sort(),
+      [extra, freshDead, expiredLive, unowned, linked, hardlinked].sort(),
+    );
+    assert.equal(await fs.readFile(path.join(jobRunnerRoot, extra, "sidecar"), "utf8"), "preserve\n");
+    assert.equal(await fs.readFile(path.join(outsideRoot, "sentinel"), "utf8"), "preserve\n");
+  } finally {
+    await fs.rm(instanceRoot, { recursive: true, force: true });
+    await fs.rm(outsideRoot, { recursive: true, force: true });
+  }
+});
+
+test("one execution reaps at most thirty-two expired owned Job Runner closures", { timeout: 30_000 }, async () => {
+  const instanceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-runner-job-reaper-bound-"));
+  const jobRunnerRoot = path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners");
+  try {
+    await fs.mkdir(jobRunnerRoot, { recursive: true });
+    for (let index = 0; index < 33; index += 1) {
+      await materializeOrphanJobRunner(
+        jobRunnerRoot,
+        `runner-${index.toString(16).padStart(48, "0")}`,
+        { createdAt: "2000-01-01T00:00:00.000Z", pid: 2_147_483_647 },
+      );
+    }
+    const runner = createIntranetPlaywrightRunner({ productRoot, instanceRoot, resolveTarget: resolvedTarget });
+    const specContent = [
+      'import { test } from "@playwright/test";',
+      'import { loadTestRecords } from "../../src/data/testData";',
+      'for (const rec of loadTestRecords("DATA-000001")) test(rec.name, async () => {});',
+      '',
+    ].join("\n");
+    const selections = [fixtureSelection({
+      specContent,
+      records: [{ name: "one", enabled: true, data: { value: "ok" } }],
+    })];
+    const runIntent = await fixtureRun({ runner, selections, id: "RUN-JOB-REAPER-BOUND" });
+
+    await runner.execute({ runIntent, selections });
+
+    assert.equal((await fs.readdir(jobRunnerRoot)).length, 1);
+  } finally {
+    await fs.rm(instanceRoot, { recursive: true, force: true });
+  }
+});
+
+test("owned Job Runner cleanup fails closed when its directory gains an unowned sidecar", { timeout: 30_000 }, async () => {
+  const instanceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-runner-job-cleanup-drift-"));
+  const jobRunnerRoot = path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners");
+  let targetCalls = 0;
+  try {
+    const runner = createIntranetPlaywrightRunner({
+      productRoot,
+      instanceRoot,
+      async resolveTarget(input) {
+        targetCalls += 1;
+        if (targetCalls === 2) {
+          const ownedNames = await fs.readdir(jobRunnerRoot);
+          assert.equal(ownedNames.length, 1);
+          await fs.writeFile(path.join(jobRunnerRoot, ownedNames[0], "unowned-sidecar"), "preserve\n", "utf8");
+        }
+        return resolvedTarget(input);
+      },
+    });
+    const specContent = [
+      'import { test } from "@playwright/test";',
+      'import { loadTestRecords } from "../../src/data/testData";',
+      'for (const rec of loadTestRecords("DATA-000001")) test(rec.name, async () => {});',
+      '',
+    ].join("\n");
+    const selections = [fixtureSelection({
+      specContent,
+      records: [{ name: "one", enabled: true, data: { value: "ok" } }],
+    })];
+    const runIntent = await fixtureRun({ runner, selections, id: "RUN-JOB-CLEANUP-DRIFT" });
+
+    await assert.rejects(
+      runner.execute({ runIntent, selections }),
+      ({ code }) => code === "INTRANET_PLAYWRIGHT_JOB_RUNNER_CLEANUP_FAILED",
+    );
+    const preservedNames = await fs.readdir(jobRunnerRoot);
+    assert.equal(preservedNames.length, 1);
+    assert.equal(
+      await fs.readFile(path.join(jobRunnerRoot, preservedNames[0], "unowned-sidecar"), "utf8"),
+      "preserve\n",
+    );
   } finally {
     await fs.rm(instanceRoot, { recursive: true, force: true });
   }
@@ -1040,6 +1248,10 @@ test("a managed-process deadline aborts the isolated Playwright tree with a stab
         && error.processCode === "PROCESS_TIMEOUT"
       ),
     );
+    assert.deepEqual(
+      await fs.readdir(path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners")),
+      [],
+    );
   } finally {
     await fs.rm(instanceRoot, { recursive: true, force: true });
   }
@@ -1080,8 +1292,38 @@ test("an AbortSignal stops the isolated Playwright tree with a stable cancellati
         && error.processCode === "PROCESS_ABORTED"
       ),
     );
+    assert.deepEqual(
+      await fs.readdir(path.join(instanceRoot, ".intranet-runtime", "playwright-job-runners")),
+      [],
+    );
   } finally {
     clearTimeout(abortTimer);
     await fs.rm(instanceRoot, { recursive: true, force: true });
   }
 });
+
+async function materializeOrphanJobRunner(jobRunnerRoot, directoryName, { createdAt, pid }) {
+  const directory = path.join(jobRunnerRoot, directoryName);
+  const supervisor = path.join(directory, "supervisor");
+  const manifestPath = path.join(productRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json");
+  const carrierPath = path.join(productRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe.hex");
+  const [manifestBytes, carrierBytes] = await Promise.all([fs.readFile(manifestPath), fs.readFile(carrierPath)]);
+  const carrierText = carrierBytes.toString("utf8");
+  assert.match(carrierText, /^(?:[a-f0-9]{2})+\n$/);
+  const owner = {
+    createdAt,
+    directoryName,
+    executableSha256: "06a6352541469845a024e4d338f3a8b24ac5e14d16864466dbe2230fbde5c335",
+    manifestSha256: "3052e61e5f9c02def5d1f76319b4cae33124f0dd1c4e0f34ce6a8b5957e16895",
+    ownerToken: "9".repeat(64),
+    pid,
+    schemaVersion: "intranet-playwright-job-runner-owner.v1",
+  };
+  await fs.mkdir(supervisor, { recursive: true });
+  await fs.writeFile(path.join(directory, ".owner.json"), `${canonicalJson(owner)}\n`, "utf8");
+  await fs.writeFile(path.join(supervisor, "intranet-windows-job-runner.manifest.json"), manifestBytes);
+  await fs.writeFile(
+    path.join(supervisor, "intranet-windows-job-runner.exe"),
+    Buffer.from(carrierText.slice(0, -1), "hex"),
+  );
+}

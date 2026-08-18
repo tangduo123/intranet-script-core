@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
@@ -19,6 +19,41 @@ const require = createRequire(import.meta.url);
 const { parseAgentSpec } = require(path.join(officialAgentRoot, "agentParser.js"));
 const { Client, StdioClientTransport } = require("playwright-core/lib/utilsBundle");
 const seedManifestPath = path.join(assetRoot, "seed", "manifest.json");
+const sourceMcpLauncherPath = path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs");
+const sourceJobRunnerManifestPath = path.join(
+  assetRoot,
+  "bin",
+  "intranet-windows-job-runner.manifest.json",
+);
+const sourceJobRunnerCarrierPath = path.join(
+  assetRoot,
+  "bin",
+  "intranet-windows-job-runner.exe.hex",
+);
+const stagedWindowsJobRunnerDirectory = await fs.mkdtemp(
+  path.join(os.tmpdir(), "intranet-job-runner-assets-test-"),
+);
+const stagedMcpLauncherPath = path.join(
+  stagedWindowsJobRunnerDirectory,
+  "playwright-mcp-launcher.mjs",
+);
+const stagedWindowsJobRunnerPath = path.join(
+  stagedWindowsJobRunnerDirectory,
+  "intranet-windows-job-runner.exe",
+);
+await Promise.all([
+  fs.copyFile(sourceMcpLauncherPath, stagedMcpLauncherPath),
+  fs.copyFile(
+    sourceJobRunnerManifestPath,
+    path.join(stagedWindowsJobRunnerDirectory, "intranet-windows-job-runner.manifest.json"),
+  ),
+  fs.writeFile(
+    stagedWindowsJobRunnerPath,
+    await decodeJobRunnerCarrierForTest(sourceJobRunnerCarrierPath, sourceJobRunnerManifestPath),
+    { flag: "wx" },
+  ),
+]);
+after(() => removeFixtureDirectory(stagedWindowsJobRunnerDirectory));
 
 const PROMPT_CONTRACTS = [
   {
@@ -246,7 +281,7 @@ test("the support matrix binds the canonical LF bytes shipped to clean release c
     },
     {
       name: "MCP launcher",
-      path: path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+      path: sourceMcpLauncherPath,
       digest: combination.mcpLauncherDigest,
     },
   ];
@@ -269,31 +304,48 @@ test("the support matrix binds the canonical LF bytes shipped to clean release c
   );
 });
 
+test("the Windows Job Runner is stored only as one canonical lowercase-hex LF carrier", async () => {
+  const carrierPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe.hex");
+  const rawExecutablePath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe");
+  const carrierBytes = await fs.readFile(carrierPath);
+  const carrierSource = carrierBytes.toString("utf8");
+
+  assert.equal(carrierBytes.equals(Buffer.from(carrierSource, "utf8")), true);
+  assert.match(carrierSource, /^(?:[a-f0-9]{2})+\n$/u);
+  assert.equal(carrierSource.slice(0, -1).includes("\n"), false);
+  assert.equal(await fileExists(rawExecutablePath), false, "the repository must not track a raw PE");
+  assert.match(await fs.readFile(path.join(root, ".gitattributes"), "utf8"), /^\*\.hex text eol=lf$/mu);
+});
+
 test("the Windows Job Runner source, normalized executable, and manifest reproduce exactly", {
   skip: process.platform !== "win32",
 }, async () => {
   const sourcePath = path.join(assetRoot, "bin", "intranet-windows-job-runner.cs");
-  const executablePath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe");
+  const carrierPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe.hex");
   const manifestPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.manifest.json");
   const normalizerPath = path.join(root, "scripts", "intranet-windows-job-runner-build.mjs");
-  const [sourceBytes, executableBytes, manifestBytes, normalizerBytes, launcherSource] = await Promise.all([
+  const [sourceBytes, carrierBytes, manifestBytes, normalizerBytes, launcherSource] = await Promise.all([
     fs.readFile(sourcePath),
-    fs.readFile(executablePath),
+    fs.readFile(carrierPath),
     fs.readFile(manifestPath),
     fs.readFile(normalizerPath),
-    fs.readFile(path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"), "utf8"),
+    fs.readFile(sourceMcpLauncherPath, "utf8"),
   ]);
+  const carrierSource = carrierBytes.toString("utf8");
+  assert.match(carrierSource, /^(?:[a-f0-9]{2})+\n$/u);
+  const executableBytes = Buffer.from(carrierSource.slice(0, -1), "hex");
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   assert.deepEqual(Object.keys(manifest), [
     "schemaVersion",
     "protocolVersion",
     "minimumWindows",
     "source",
+    "carrier",
     "executable",
     "compiler",
     "normalizer",
   ]);
-  assert.equal(manifest.schemaVersion, "intranet-windows-job-runner-manifest.v1");
+  assert.equal(manifest.schemaVersion, "intranet-windows-job-runner-manifest.v2");
   assert.equal(manifest.protocolVersion, "intranet-windows-job-runner.v1");
   assert.deepEqual(manifest.minimumWindows, {
     build: 14393,
@@ -303,6 +355,12 @@ test("the Windows Job Runner source, normalized executable, and manifest reprodu
     path: "intranet-windows-job-runner.cs",
     bytes: sourceBytes.length,
     sha256: rawDigest(sourceBytes),
+  });
+  assert.deepEqual(manifest.carrier, {
+    path: "intranet-windows-job-runner.exe.hex",
+    bytes: carrierBytes.length,
+    sha256: rawDigest(carrierBytes),
+    encoding: "lowercase-hex-lf-utf8.v1",
   });
   assert.deepEqual(manifest.executable, {
     path: "intranet-windows-job-runner.exe",
@@ -331,6 +389,8 @@ test("the Windows Job Runner source, normalized executable, and manifest reprodu
   );
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {
+    carrierBytes: carrierBytes.length,
+    carrierSha256: rawDigest(carrierBytes),
     executableBytes: executableBytes.length,
     executableSha256: rawDigest(executableBytes),
     manifestBytes: manifestBytes.length,
@@ -338,6 +398,90 @@ test("the Windows Job Runner source, normalized executable, and manifest reprodu
     sourceSha256: rawDigest(sourceBytes),
   });
   assert.deepEqual(after, [], "reproducibility build must remove both temporary roots");
+});
+
+test("the Windows Job Runner build rejects malformed carriers and a source-tree raw PE", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const canonicalCarrier = await fs.readFile(sourceJobRunnerCarrierPath, "utf8");
+  const nonzeroTimestampExecutable = Buffer.from(canonicalCarrier.slice(0, -1), "hex");
+  const nonzeroTimestampPeOffset = nonzeroTimestampExecutable.readUInt32LE(0x3c);
+  nonzeroTimestampExecutable.writeUInt32LE(1, nonzeroTimestampPeOffset + 8);
+  const scenarios = [
+    {
+      name: "uppercase hex",
+      expected: /JOB_RUNNER_BUILD_CARRIER_INVALID/u,
+      carrier: canonicalCarrier.replace(/[a-f]/u, (value) => value.toUpperCase()),
+    },
+    {
+      name: "missing terminal LF",
+      expected: /JOB_RUNNER_BUILD_CARRIER_INVALID/u,
+      carrier: canonicalCarrier.slice(0, -1),
+    },
+    {
+      name: "extra terminal LF",
+      expected: /JOB_RUNNER_BUILD_CARRIER_INVALID/u,
+      carrier: `${canonicalCarrier}\n`,
+    },
+    {
+      name: "raw executable sibling",
+      expected: /JOB_RUNNER_BUILD_TRACKED_RAW_EXE_FORBIDDEN/u,
+      carrier: canonicalCarrier,
+      rawExecutable: true,
+    },
+    {
+      name: "decoded PE with nonzero COFF timestamp",
+      expected: /JOB_RUNNER_BUILD_PE_SHAPE_INVALID/u,
+      carrier: `${nonzeroTimestampExecutable.toString("hex")}\n`,
+    },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-build-negative-"));
+      t.after(() => removeFixtureDirectory(fixtureRoot));
+      const fixtureScriptDirectory = path.join(fixtureRoot, "scripts");
+      const fixtureAssetDirectory = path.join(fixtureRoot, "config", "intranet-opencode", "bin");
+      await Promise.all([
+        fs.mkdir(fixtureScriptDirectory, { recursive: true }),
+        fs.mkdir(fixtureAssetDirectory, { recursive: true }),
+      ]);
+      await Promise.all([
+        fs.copyFile(
+          path.join(root, "scripts", "intranet-windows-job-runner-build.mjs"),
+          path.join(fixtureScriptDirectory, "intranet-windows-job-runner-build.mjs"),
+        ),
+        fs.copyFile(
+          path.join(assetRoot, "bin", "intranet-windows-job-runner.cs"),
+          path.join(fixtureAssetDirectory, "intranet-windows-job-runner.cs"),
+        ),
+        fs.copyFile(
+          sourceJobRunnerManifestPath,
+          path.join(fixtureAssetDirectory, "intranet-windows-job-runner.manifest.json"),
+        ),
+        fs.writeFile(
+          path.join(fixtureAssetDirectory, "intranet-windows-job-runner.exe.hex"),
+          scenario.carrier,
+          "utf8",
+        ),
+      ]);
+      if (scenario.rawExecutable) {
+        await fs.copyFile(
+          stagedWindowsJobRunnerPath,
+          path.join(fixtureAssetDirectory, "intranet-windows-job-runner.exe"),
+        );
+      }
+
+      const result = await runProcess(process.execPath, [
+        path.join(fixtureScriptDirectory, "intranet-windows-job-runner-build.mjs"),
+      ], {
+        cwd: fixtureRoot,
+        env: process.env,
+        timeout: 30_000,
+      });
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, scenario.expected);
+    });
+  }
 });
 
 test("the Windows Job Runner accepts one-byte prelude writes and exposes only target stdio and environment", {
@@ -372,7 +516,7 @@ test("the Windows Job Runner accepts one-byte prelude writes and exposes only ta
     environment: targetEnvironment,
     workingDirectory: stage,
   });
-  const runner = spawn(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), [], {
+  const runner = spawn(stagedWindowsJobRunnerPath, [], {
     cwd: stage,
     env: definedEnvironment({
       SystemRoot: process.env.SystemRoot,
@@ -412,7 +556,7 @@ test("the Windows Job Runner fails closed without stdout or stderr on an invalid
   skip: process.platform !== "win32",
 }, async () => {
   const result = await runProcessWithInput(
-    path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"),
+    stagedWindowsJobRunnerPath,
     [],
     {
       cwd: root,
@@ -453,7 +597,7 @@ test("the Windows Job Runner owns no target outside its locked parent lifetime",
       });
       const fakeTarget = path.join(stage, "parent-bound-target.mjs");
       const controllerPath = path.join(stage, "controller.mjs");
-      const runnerPath = path.join(assetRoot, "bin", "intranet-windows-job-runner.exe");
+      const runnerPath = stagedWindowsJobRunnerPath;
       await fs.writeFile(fakeTarget, [
         'import { spawn } from "node:child_process";',
         'import { writeFileSync } from "node:fs";',
@@ -576,7 +720,7 @@ test("the Windows Job Runner rejects wrong, partial, missing, and body-substitut
         environment: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR },
         workingDirectory: stage,
       });
-      const runner = spawn(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), [], {
+      const runner = spawn(stagedWindowsJobRunnerPath, [], {
         cwd: stage,
         env: definedEnvironment({
           SystemRoot: process.env.SystemRoot,
@@ -634,7 +778,7 @@ test("the governed MCP launcher replaces model-supplied Generator setup argument
     },
   };
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -686,7 +830,7 @@ test("the governed MCP launcher preserves ordinary MCP traffic byte for byte wit
   ].join("\n"), "utf8");
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -724,7 +868,7 @@ test("the governed MCP launcher preserves split multibyte UTF-8 and CRLF frames 
   const splitStart = input.indexOf(Buffer.from("跨", "utf8"));
   assert.notEqual(splitStart, -1);
   launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -808,7 +952,7 @@ test("the governed MCP launcher rejects every incomplete Generator binding befor
       };
       delete environment[missingKey];
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -841,7 +985,7 @@ test("the governed MCP launcher requires a complete Healer pretest binding befor
   ].join("\n"), "utf8");
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -877,7 +1021,7 @@ test("the governed MCP launcher rejects a non-canonical Healer broker token befo
   ].join("\n"), "utf8");
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -995,7 +1139,7 @@ test("the governed MCP launcher withholds unauthenticated or malformed Healer br
 
       const startedAt = Date.now();
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -1092,7 +1236,7 @@ test("the governed MCP launcher rejects unsafe Healer execution mirror identitie
         },
       });
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -1158,7 +1302,7 @@ test("the governed MCP launcher authenticates Healer prepare before spawning in 
   });
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1243,7 +1387,7 @@ test("the governed MCP launcher replaces a governed Healer test_run with broker 
   };
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1341,7 +1485,7 @@ test("the governed MCP launcher withholds a concurrent Healer test-loading reque
   ].map((message) => `${JSON.stringify(message)}\n`).join("");
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1442,7 +1586,7 @@ test("the governed MCP launcher preserves different-id ordinary traffic and rele
     },
   });
   launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1566,7 +1710,7 @@ test("the governed MCP launcher rejects reuse of a completed Healer request id",
     },
   };
   launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1686,7 +1830,7 @@ test("the governed MCP launcher does not let a same-id ordinary request release 
     id: 82,
   };
   launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1783,7 +1927,7 @@ test("the governed MCP launcher fails closed when a Healer child exits without t
   })}\n`;
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -1876,7 +2020,7 @@ test("the governed MCP launcher withholds malformed or duplicate Healer child re
         },
       });
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -1954,7 +2098,7 @@ test("the governed MCP launcher rejects every Healer JSON-RPC batch before child
   ])}\n`;
 
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2035,7 +2179,7 @@ test("the governed MCP launcher rejects removed or malformed Healer test tools b
         },
       });
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -2125,7 +2269,7 @@ test("a broker-rejected Healer request terminates the complete Windows Playwrigh
     },
   });
   launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2169,10 +2313,18 @@ test("a broker-rejected Healer request terminates the complete Windows Playwrigh
   assert.equal(await waitForProcessExit(descendantPid, 5_000), true);
 });
 
-test("the governed MCP launcher rejects missing, changed, or multiply-linked Job Runner assets without fallback", {
+test("the governed MCP launcher pins the v2 raw stage and rejects every side-loaded sibling", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const scenarios = ["missing executable", "changed executable", "multiply linked executable"];
+  const scenarios = [
+    "missing executable",
+    "changed executable",
+    "multiply linked executable",
+    "side-loaded carrier",
+    "side-loaded source",
+    "side-loaded configuration",
+    "changed v2 carrier binding",
+  ];
   for (const scenario of scenarios) {
     await t.test(scenario, async (t) => {
       const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-asset-identity-"));
@@ -2188,9 +2340,9 @@ test("the governed MCP launcher rejects missing, changed, or multiply-linked Job
       const copiedManifest = path.join(binDirectory, "intranet-windows-job-runner.manifest.json");
       const copiedExecutable = path.join(binDirectory, "intranet-windows-job-runner.exe");
       await Promise.all([
-        fs.copyFile(path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"), copiedLauncher),
+        fs.copyFile(sourceMcpLauncherPath, copiedLauncher),
         fs.copyFile(path.join(assetRoot, "bin", "intranet-windows-job-runner.manifest.json"), copiedManifest),
-        fs.copyFile(path.join(assetRoot, "bin", "intranet-windows-job-runner.exe"), copiedExecutable),
+        fs.copyFile(stagedWindowsJobRunnerPath, copiedExecutable),
       ]);
       if (scenario === "missing executable") {
         await fs.rm(copiedExecutable);
@@ -2198,8 +2350,28 @@ test("the governed MCP launcher rejects missing, changed, or multiply-linked Job
         const bytes = await fs.readFile(copiedExecutable);
         bytes[bytes.length - 1] ^= 0xff;
         await fs.writeFile(copiedExecutable, bytes);
-      } else {
+      } else if (scenario === "multiply linked executable") {
         await fs.link(copiedExecutable, path.join(binDirectory, "runner-second-link.exe"));
+      } else if (scenario === "side-loaded carrier") {
+        await fs.copyFile(
+          sourceJobRunnerCarrierPath,
+          path.join(binDirectory, "intranet-windows-job-runner.exe.hex"),
+        );
+      } else if (scenario === "side-loaded source") {
+        await fs.copyFile(
+          path.join(assetRoot, "bin", "intranet-windows-job-runner.cs"),
+          path.join(binDirectory, "intranet-windows-job-runner.cs"),
+        );
+      } else if (scenario === "side-loaded configuration") {
+        await fs.writeFile(
+          path.join(binDirectory, "intranet-windows-job-runner.exe.config"),
+          "<configuration/>\n",
+          "utf8",
+        );
+      } else {
+        const manifest = JSON.parse(await fs.readFile(copiedManifest, "utf8"));
+        manifest.carrier.sha256 = "f".repeat(64);
+        await fs.writeFile(copiedManifest, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
       }
       const childMarker = path.join(stage, "child-started.txt");
       const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
@@ -2227,6 +2399,87 @@ test("the governed MCP launcher rejects missing, changed, or multiply-linked Job
       assert.equal(result.stdout, "", scenario);
       assert.equal(result.stderr, "MCP_LAUNCHER_JOB_RUNNER_INVALID\n", scenario);
       await assert.rejects(fs.access(childMarker), scenario);
+    });
+  }
+});
+
+test("the governed MCP launcher independently rejects every malformed rebound raw PE identity", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const canonicalExecutable = await fs.readFile(stagedWindowsJobRunnerPath);
+  const canonicalManifest = JSON.parse(await fs.readFile(sourceJobRunnerManifestPath, "utf8"));
+  const launcherSource = await fs.readFile(sourceMcpLauncherPath, "utf8");
+  const scenarios = [
+    { name: "DOS magic", mutate(bytes) { bytes.writeUInt16LE(0, 0); } },
+    { name: "PE signature", mutate(bytes, peOffset) { bytes.writeUInt32LE(0, peOffset); } },
+    { name: "AMD64 machine", mutate(bytes, peOffset) { bytes.writeUInt16LE(0x014c, peOffset + 4); } },
+    { name: "PE32+ magic", mutate(bytes, peOffset) { bytes.writeUInt16LE(0x010b, peOffset + 24); } },
+    {
+      name: "executable characteristic",
+      mutate(bytes, peOffset) {
+        bytes.writeUInt16LE(bytes.readUInt16LE(peOffset + 22) & ~0x0002, peOffset + 22);
+      },
+    },
+    { name: "COFF timestamp", mutate(bytes, peOffset) { bytes.writeUInt32LE(1, peOffset + 8); } },
+  ];
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async (t) => {
+      const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-job-pe-shape-"));
+      t.after(() => removeFixtureDirectory(fixtureRoot));
+      const binDirectory = path.join(fixtureRoot, "bin");
+      const stage = path.join(fixtureRoot, "stage");
+      const outputDirectory = path.join(stage, ".playwright-mcp");
+      await Promise.all([
+        fs.mkdir(binDirectory, { recursive: true }),
+        fs.mkdir(outputDirectory, { recursive: true }),
+      ]);
+      const copiedLauncher = path.join(binDirectory, "playwright-mcp-launcher.mjs");
+      const copiedManifest = path.join(binDirectory, "intranet-windows-job-runner.manifest.json");
+      const copiedExecutable = path.join(binDirectory, "intranet-windows-job-runner.exe");
+      const executableBytes = Buffer.from(canonicalExecutable);
+      const peOffset = executableBytes.readUInt32LE(0x3c);
+      scenario.mutate(executableBytes, peOffset);
+      const manifest = structuredClone(canonicalManifest);
+      manifest.executable.sha256 = rawDigest(executableBytes);
+      const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      const reboundLauncher = launcherSource.replace(
+        /(?<=WINDOWS_JOB_MANIFEST_SHA256 = ")[a-f0-9]{64}(?=";)/u,
+        rawDigest(manifestBytes),
+      );
+      assert.notEqual(reboundLauncher, launcherSource);
+      await Promise.all([
+        fs.writeFile(copiedLauncher, reboundLauncher, "utf8"),
+        fs.writeFile(copiedManifest, manifestBytes),
+        fs.writeFile(copiedExecutable, executableBytes),
+      ]);
+      const childMarker = path.join(stage, "child-started.txt");
+      const fakeCli = path.join(stage, "fake-playwright-cli.mjs");
+      await fs.writeFile(fakeCli, [
+        'import { writeFileSync } from "node:fs";',
+        'writeFileSync("child-started.txt", "started");',
+        "process.stdin.resume();",
+        "",
+      ].join("\n"), "utf8");
+
+      const result = await runProcessWithInput(process.execPath, [
+        copiedLauncher,
+        process.execPath,
+        fakeCli,
+        "run-test-mcp-server",
+      ], {
+        cwd: stage,
+        env: {
+          ...process.env,
+          AIAUTOTEST_MCP_COMMAND_SHA256: rawDigest(await fs.readFile(fakeCli)),
+          AIAUTOTEST_MCP_OUTPUT_DIR: outputDirectory,
+        },
+        input: "",
+      });
+
+      assert.equal(result.status, 70, scenario.name);
+      assert.equal(result.stdout, "", scenario.name);
+      assert.equal(result.stderr, "MCP_LAUNCHER_JOB_RUNNER_INVALID\n", scenario.name);
+      await assert.rejects(fs.access(childMarker), scenario.name);
     });
   }
 });
@@ -2319,7 +2572,7 @@ test("the governed MCP launcher rejects unsafe or unverified Generator stage bin
         fs.writeFile(fakeCli, "process.stdin.resume();\n", "utf8"),
       ]);
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -2380,7 +2633,7 @@ test("the governed MCP launcher rejects malformed, residual, invalid UTF-8, and 
       await fs.mkdir(outputDirectory);
       await fs.writeFile(fakeCli, "process.stdin.resume();\nsetInterval(() => {}, 1000);\n", "utf8");
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -2440,7 +2693,7 @@ test("the governed MCP launcher rejects a Generator rewrite that would exceed th
   });
   assert.ok(Buffer.byteLength(request, "utf8") < 8 * 1024 * 1024);
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2492,7 +2745,7 @@ test("the governed MCP launcher consumes policy bindings internally and discards
     ].join("\n"), "utf8"),
   ]);
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2548,7 +2801,7 @@ test("the governed MCP launcher injects its verified in-memory plan snapshot aft
     ].join("\n"), "utf8"),
   ]);
   const launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2632,7 +2885,7 @@ test("the governed MCP launcher preserves child exit status and enforces diagnos
       await fs.mkdir(outputDirectory);
       await fs.writeFile(fakeCli, scenario.source, "utf8");
       const result = await runProcessWithInput(process.execPath, [
-        path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+        stagedMcpLauncherPath,
         process.execPath,
         fakeCli,
         "run-test-mcp-server",
@@ -2682,7 +2935,7 @@ test("the governed MCP launcher confirms the complete Windows child tree exits o
     "",
   ].join("\n"), "utf8");
   const launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2741,7 +2994,7 @@ test("the governed MCP launcher confirms orphaned Windows descendants exit after
     "",
   ].join("\n"), "utf8");
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2801,7 +3054,7 @@ test("the governed MCP launcher contains a detached Windows grandchild after its
     "",
   ].join("\n"), "utf8");
   const result = await runProcessWithInput(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2846,7 +3099,7 @@ test("the governed MCP launcher contains a detached Windows grandchild on a prot
   await fs.mkdir(outputDirectory);
   await fs.writeFile(fakeCli, windowsVanishedMiddleFixtureSource(), "utf8");
   const launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2897,7 +3150,7 @@ test("the governed MCP launcher contains its Windows job when the launcher is te
   await fs.mkdir(outputDirectory);
   await fs.writeFile(fakeCli, windowsVanishedMiddleFixtureSource({ writeRootPid: true }), "utf8");
   const launcher = spawn(process.execPath, [
-    path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs"),
+    stagedMcpLauncherPath,
     process.execPath,
     fakeCli,
     "run-test-mcp-server",
@@ -2932,7 +3185,7 @@ test("the pinned Playwright 1.61 MCP catalog stays official and Generator setup 
   ));
   assert.equal(playwrightPackage.version, "1.61.0");
   const playwrightCli = path.join(root, "node_modules", "@playwright", "test", "cli.js");
-  const launcher = path.join(assetRoot, "bin", "playwright-mcp-launcher.mjs");
+  const launcher = stagedMcpLauncherPath;
 
   await t.test("no-role doctor/list traffic exposes the unchanged official catalog", async (t) => {
     const stage = await fs.mkdtemp(path.join(os.tmpdir(), "intranet-mcp-official-list-"));
@@ -3498,6 +3751,24 @@ function digest(value) {
 
 function rawDigest(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+async function decodeJobRunnerCarrierForTest(carrierPath, manifestPath) {
+  const [carrierBytes, manifestSource] = await Promise.all([
+    fs.readFile(carrierPath),
+    fs.readFile(manifestPath, "utf8"),
+  ]);
+  const carrierSource = carrierBytes.toString("utf8");
+  const manifest = JSON.parse(manifestSource);
+  assert.equal(Buffer.from(carrierSource, "utf8").equals(carrierBytes), true);
+  assert.match(carrierSource, /^(?:[a-f0-9]{2})+\n$/u);
+  assert.equal(carrierBytes.length, manifest.carrier.bytes);
+  assert.equal(rawDigest(carrierBytes), manifest.carrier.sha256);
+  assert.equal(manifest.carrier.encoding, "lowercase-hex-lf-utf8.v1");
+  const executableBytes = Buffer.from(carrierSource.slice(0, -1), "hex");
+  assert.equal(executableBytes.length, manifest.executable.bytes);
+  assert.equal(rawDigest(executableBytes), manifest.executable.sha256);
+  return executableBytes;
 }
 
 function encodeJobRunnerPreludeForTest({ arguments: targetArguments, command, environment, workingDirectory }) {

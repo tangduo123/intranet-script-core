@@ -42,6 +42,13 @@ Job Object 收口整棵进程树；不再依赖 PID/父子链扫描。最低系�
 或 Windows Server 2016（x64）。doctor 会在调用 OpenCode 或模型前验证系统能力、runner manifest
 与可执行文件身份；缺失、篡改、错架构或不支持的系统会直接失败关闭。
 
+Release payload 和安装目录只保存可接受常规 UTF-8 purity 扫描的小写十六进制载体
+`intranet-windows-job-runner.exe.hex`，不保存原始 `.exe`。产品先在内存中严格解码载体，并把
+解码后的 PE 同时与 manifest 的 carrier、executable 身份及 launcher 固定摘要交叉校验；只有
+隔离 stage 的 owner marker 建立后，原始 PE 才会写入该私有 stage。正常完成时 `finally` 会立即
+删除 stage；强杀、掉电等异常中断留下的 stage 由后续 owner-bound reaper 回收，回收完成前绝不
+复用。解码完全在本机完成，不调用编译器、包管理器、下载器、OpenCode、模型或被测系统。
+
 宿主在每个角色完成后立即导出并审计该角色的 child transcript；审计结论决定是否启动下游角色。
 唯一例外是 Generator 的合法 ToolPart 仅报告 `browser-assertion` / `assertion-not-satisfied`，且
 其后仍完成完整、可审计的 Generator checkpoint：该错误可标记为 `provisional` 并允许进入

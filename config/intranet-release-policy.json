@@ -116,12 +116,12 @@
       "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.cs"
     },
     {
-      "id": "asset-windows-job-runner-binary",
+      "id": "asset-windows-job-runner-carrier",
       "role": "product-asset",
       "root": "source",
       "kind": "file",
-      "sourcePath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
-      "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe"
+      "sourcePath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+      "targetPath": "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex"
     },
     {
       "id": "asset-windows-job-runner-manifest",

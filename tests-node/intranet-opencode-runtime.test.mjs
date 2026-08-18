@@ -45,13 +45,19 @@ const mcpLauncher = path.join(root, "config", "intranet-opencode", "bin", "playw
 const windowsJobRunnerManifest = path.join(
   root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json",
 );
-const windowsJobRunnerExecutable = path.join(
-  root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe",
+const windowsJobRunnerCarrier = path.join(
+  root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe.hex",
 );
 const windowsJobRunnerManifestSource = await readFile(windowsJobRunnerManifest, "utf8");
 const windowsJobRunnerManifestContract = JSON.parse(windowsJobRunnerManifestSource);
 const windowsJobRunnerManifestDigest = rawDigest(windowsJobRunnerManifestSource);
 const windowsJobRunnerExecutableDigest = windowsJobRunnerManifestContract.executable.sha256;
+const windowsJobRunnerCarrierSource = await readFile(windowsJobRunnerCarrier, "utf8");
+assert.match(windowsJobRunnerCarrierSource, /^(?:[a-f0-9]{2})+\n$/u);
+const windowsJobRunnerExecutableBytes = Buffer.from(
+  windowsJobRunnerCarrierSource.slice(0, -1),
+  "hex",
+);
 const playwrightSpecParserSourcePath = path.join(
   root, "node_modules", "playwright", "lib", "transform", "babelBundle.js",
 );
@@ -1275,15 +1281,15 @@ test("doctor revalidates the frozen Windows Job Runner identity before any model
     runPreflight: false,
     simpleRuntime: true,
   });
-  const executablePath = path.join(
+  const carrierPath = path.join(
     prepared.workspaceRoot,
     "config",
     "intranet-opencode",
     "bin",
-    "intranet-windows-job-runner.exe",
+    "intranet-windows-job-runner.exe.hex",
   );
   await prepared.runtime.scriptDevelopment.configureTarget({ baseUrl: "https://example.com/app" });
-  await writeFile(executablePath, "identity drift", "utf8");
+  await writeFile(carrierPath, "identity drift", "utf8");
 
   const local = await prepared.runtime.scriptDevelopment.doctor();
   assert.equal(local.ready, false);
@@ -4205,9 +4211,16 @@ test("doctor stages the exact Windows Job Runner manifest and executable beside 
     async mutate({ kind, options, result }) {
       if (kind !== "debug-config") return result;
       const assetDirectory = path.dirname(options.env.AIAUTOTEST_MCP_LAUNCHER_PATH);
+      const directDirectory = options.windowsJobRunnerDirectory;
       const manifestPath = path.join(assetDirectory, "intranet-windows-job-runner.manifest.json");
       const executablePath = path.join(assetDirectory, "intranet-windows-job-runner.exe");
       observed = {
+        assetDirectory,
+        assetEntries: await readdir(assetDirectory),
+        directDirectory,
+        directEntries: await readdir(directDirectory),
+        directManifest: await readFile(path.join(directDirectory, "intranet-windows-job-runner.manifest.json")),
+        directExecutable: await readFile(path.join(directDirectory, "intranet-windows-job-runner.exe")),
         manifest: await readFile(manifestPath).catch(() => null),
         executable: await readFile(executablePath).catch(() => null),
         manifestInfo: await lstat(manifestPath).catch(() => null),
@@ -4220,8 +4233,22 @@ test("doctor stages the exact Windows Job Runner manifest and executable beside 
 
   assert.equal(prepared.runtime.diagnosis.ready, true, JSON.stringify(prepared.runtime.diagnosis));
   assert.ok(observed);
+  assert.equal(path.isAbsolute(observed.directDirectory), true);
+  assert.equal(isStrictlyInside(path.dirname(observed.directDirectory), observed.directDirectory), true);
+  assert.notEqual(observed.directDirectory, observed.assetDirectory);
+  assert.deepEqual(observed.assetEntries.sort(), [
+    "intranet-windows-job-runner.exe",
+    "intranet-windows-job-runner.manifest.json",
+    "playwright-mcp-launcher.mjs",
+  ]);
+  assert.deepEqual(observed.directEntries.sort(), [
+    "intranet-windows-job-runner.exe",
+    "intranet-windows-job-runner.manifest.json",
+  ]);
+  assert.deepEqual(observed.directManifest, await readFile(windowsJobRunnerManifest));
+  assert.deepEqual(observed.directExecutable, windowsJobRunnerExecutableBytes);
   assert.deepEqual(observed.manifest, await readFile(windowsJobRunnerManifest));
-  assert.deepEqual(observed.executable, await readFile(windowsJobRunnerExecutable));
+  assert.deepEqual(observed.executable, windowsJobRunnerExecutableBytes);
   assert.equal(observed.manifestInfo?.isFile(), true);
   assert.equal(observed.manifestInfo?.isSymbolicLink(), false);
   assert.equal(observed.manifestInfo?.nlink, 1);
@@ -4232,6 +4259,12 @@ test("doctor stages the exact Windows Job Runner manifest and executable beside 
     observed.environmentKeys.some((key) => /JOB_RUNNER_(?:EXE|MANIFEST|PATH)/u.test(key)),
     false,
   );
+  const stageCalls = prepared.harness.calls.filter(({ kind }) => !["node-version", "playwright-version"].includes(kind));
+  assert.ok(stageCalls.length > 0);
+  assert.deepEqual(new Set(stageCalls.map(({ options }) => options.windowsJobRunnerDirectory)), new Set([observed.directDirectory]));
+  for (const { options } of stageCalls) {
+    assert.equal(isStrictlyInside(options.cwd, options.windowsJobRunnerDirectory), true);
+  }
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
@@ -4696,10 +4729,16 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
   const stage = await mkdtemp(path.join(os.tmpdir(), "intranet-mcp-launcher-"));
   t.after(() => rm(stage, { recursive: true, force: true }));
   const outputDirectory = path.join(stage, ".playwright-mcp");
+  const launcherDirectory = await materializeWindowsJobRunnerFixture(
+    stage,
+    "launcher-bin",
+  );
+  const stagedMcpLauncher = path.join(launcherDirectory, path.basename(mcpLauncher));
+  await copyFile(mcpLauncher, stagedMcpLauncher);
   await mkdir(outputDirectory);
   const result = await executeLocalCommand({
     command: process.execPath,
-    args: [mcpLauncher, process.execPath, fakeCli, "run-test-mcp-server"],
+    args: [stagedMcpLauncher, process.execPath, fakeCli, "run-test-mcp-server"],
     cwd: stage,
     env: {
       AIAUTOTEST_BROWSER_PROXY: "http://browser-proxy.fixture.internal:9090",
@@ -4741,6 +4780,10 @@ test("the governed MCP launcher passes only target transport and a fixed volatil
 test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme receipt contract", async (t) => {
   const temporaryRoot = await mkdtemp(path.join(root, ".tmp-playwright-json-contract-"));
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
+  const windowsJobRunnerDirectory = await materializeWindowsJobRunnerFixture(
+    temporaryRoot,
+    ".aiautotest-windows-job-runner",
+  );
   const specPath = "tests/generated/AUT-000001.spec.ts";
   const absoluteSpecPath = path.join(temporaryRoot, ...specPath.split("/"));
   const playwrightCliPath = path.join(root, "node_modules", "@playwright", "test", "cli.js");
@@ -4810,6 +4853,7 @@ test("the pinned Playwright 1.61 JSON reporter matches the executable and fixme 
         timeoutMs: 60_000,
         maxStdoutBytes: 8 * 1024 * 1024,
         maxStderrBytes: 1024 * 1024,
+        windowsJobRunnerDirectory,
       });
       assert.equal(result.exitCode, 0, result.stderr);
       const reportBytes = await readFile(reportPath);
@@ -5046,6 +5090,7 @@ test("final Playwright canonicalizes mixed-case Windows bootstrap environment ke
         timeoutMs: 30_000,
         maxStdoutBytes: 1024,
         maxStderrBytes: 1024,
+        windowsJobRunnerDirectory: options.windowsJobRunnerDirectory,
       });
       return result;
     },
@@ -9452,6 +9497,35 @@ test("corrupt or missing manifest, shipped assets and profile inputs produce sta
 });
 
 test("runtime loads the supported Windows Job Runner only from stable single-link x64 assets", async (t) => {
+  const rewriteCarrier = async (workspaceRoot, carrierBytes, executableBytes = null) => {
+    const bin = path.join(workspaceRoot, "config", "intranet-opencode", "bin");
+    const carrierPath = path.join(bin, "intranet-windows-job-runner.exe.hex");
+    const manifestPath = path.join(bin, "intranet-windows-job-runner.manifest.json");
+    const supportPath = path.join(workspaceRoot, "config", "intranet-opencode-supported-combinations.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    manifest.carrier.bytes = carrierBytes.length;
+    manifest.carrier.sha256 = rawDigest(carrierBytes);
+    if (executableBytes) {
+      manifest.executable.bytes = executableBytes.length;
+      manifest.executable.sha256 = rawDigest(executableBytes);
+    }
+    const manifestSource = `${JSON.stringify(manifest, null, 2)}\n`;
+    const support = JSON.parse(await readFile(supportPath, "utf8"));
+    support.combinations[0].windowsJobRunnerManifestDigest = rawDigest(manifestSource);
+    await writeFile(carrierPath, carrierBytes);
+    await writeFile(manifestPath, manifestSource, "utf8");
+    await writeFile(supportPath, `${JSON.stringify(support, null, 2)}\n`, "utf8");
+  };
+  const rewriteExecutable = (mutate) => async (workspaceRoot) => {
+    const executable = Buffer.from(windowsJobRunnerExecutableBytes);
+    mutate(executable);
+    await rewriteCarrier(
+      workspaceRoot,
+      Buffer.from(`${executable.toString("hex")}\n`, "utf8"),
+      executable,
+    );
+  };
+  const peOffset = windowsJobRunnerExecutableBytes.readUInt32LE(0x3c);
   const cases = [
     {
       name: "hardlinked manifest",
@@ -9468,9 +9542,9 @@ test("runtime loads the supported Windows Job Runner only from stable single-lin
       },
     },
     {
-      name: "hardlinked executable",
+      name: "hardlinked carrier",
       async mutate(workspaceRoot) {
-        const asset = path.join(workspaceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe");
+        const asset = path.join(workspaceRoot, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe.hex");
         await link(asset, `${asset}.peer`);
       },
     },
@@ -9496,20 +9570,97 @@ test("runtime loads the supported Windows Job Runner only from stable single-lin
       name: "digest-consistent non-x64 executable",
       async mutate(workspaceRoot) {
         const bin = path.join(workspaceRoot, "config", "intranet-opencode", "bin");
-        const executablePath = path.join(bin, "intranet-windows-job-runner.exe");
+        const carrierPath = path.join(bin, "intranet-windows-job-runner.exe.hex");
         const manifestPath = path.join(bin, "intranet-windows-job-runner.manifest.json");
         const supportPath = path.join(workspaceRoot, "config", "intranet-opencode-supported-combinations.json");
         const executable = Buffer.from("not-a-pe32-plus-x64-executable", "utf8");
+        const carrier = Buffer.from(`${executable.toString("hex")}\n`, "utf8");
         const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+        manifest.carrier.bytes = carrier.length;
+        manifest.carrier.sha256 = rawDigest(carrier);
         manifest.executable.bytes = executable.length;
         manifest.executable.sha256 = rawDigest(executable);
         const manifestSource = `${JSON.stringify(manifest, null, 2)}\n`;
         const support = JSON.parse(await readFile(supportPath, "utf8"));
         support.combinations[0].windowsJobRunnerManifestDigest = rawDigest(manifestSource);
-        await writeFile(executablePath, executable);
+        await writeFile(carrierPath, carrier);
         await writeFile(manifestPath, manifestSource, "utf8");
         await writeFile(supportPath, `${JSON.stringify(support, null, 2)}\n`, "utf8");
       },
+    },
+    {
+      name: "digest-consistent uppercase carrier",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.from(windowsJobRunnerCarrierSource.toUpperCase(), "utf8"),
+      ),
+    },
+    {
+      name: "digest-consistent CRLF carrier",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.from(`${windowsJobRunnerCarrierSource.slice(0, -1)}\r\n`, "utf8"),
+      ),
+    },
+    {
+      name: "digest-consistent carrier without terminal LF",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.from(windowsJobRunnerCarrierSource.slice(0, -1), "utf8"),
+      ),
+    },
+    {
+      name: "digest-consistent BOM carrier",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(windowsJobRunnerCarrierSource, "utf8")]),
+      ),
+    },
+    {
+      name: "digest-consistent carrier whitespace",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.from(`${windowsJobRunnerCarrierSource.slice(0, -1)} \n`, "utf8"),
+      ),
+    },
+    {
+      name: "digest-consistent truncated decoded executable",
+      mutate: (workspaceRoot) => rewriteCarrier(
+        workspaceRoot,
+        Buffer.from(`${windowsJobRunnerExecutableBytes.subarray(0, -1).toString("hex")}\n`, "utf8"),
+      ),
+    },
+    {
+      name: "digest-consistent invalid DOS signature",
+      mutate: rewriteExecutable((bytes) => bytes.writeUInt16LE(0, 0)),
+    },
+    {
+      name: "digest-consistent invalid PE signature",
+      mutate: rewriteExecutable((bytes) => bytes.writeUInt32LE(0, peOffset)),
+    },
+    {
+      name: "digest-consistent non-AMD64 machine",
+      mutate: rewriteExecutable((bytes) => bytes.writeUInt16LE(0x014c, peOffset + 4)),
+    },
+    {
+      name: "digest-consistent nonzero COFF timestamp",
+      mutate: rewriteExecutable((bytes) => bytes.writeUInt32LE(1, peOffset + 8)),
+    },
+    {
+      name: "digest-consistent non-PE32-plus optional header",
+      mutate: rewriteExecutable((bytes) => bytes.writeUInt16LE(0x010b, peOffset + 24)),
+    },
+    {
+      name: "digest-consistent non-executable PE characteristics",
+      mutate: rewriteExecutable((bytes) => {
+        bytes.writeUInt16LE(bytes.readUInt16LE(peOffset + 22) & ~0x0002, peOffset + 22);
+      }),
+    },
+    {
+      name: "digest-consistent DLL PE characteristics",
+      mutate: rewriteExecutable((bytes) => {
+        bytes.writeUInt16LE(bytes.readUInt16LE(peOffset + 22) | 0x2000, peOffset + 22);
+      }),
     },
   ];
 
@@ -11793,6 +11944,23 @@ async function waitForFixture(predicate, message) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(message);
+}
+
+async function materializeWindowsJobRunnerFixture(parentDirectory, directoryName) {
+  const directory = path.join(parentDirectory, directoryName);
+  await mkdir(directory);
+  await Promise.all([
+    writeFile(
+      path.join(directory, path.basename(windowsJobRunnerManifest)),
+      windowsJobRunnerManifestSource,
+      "utf8",
+    ),
+    writeFile(
+      path.join(directory, windowsJobRunnerManifestContract.executable.path),
+      windowsJobRunnerExecutableBytes,
+    ),
+  ]);
+  return directory;
 }
 
 function digest(value) {

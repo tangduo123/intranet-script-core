@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const assetDirectory = path.join(root, "config", "intranet-opencode", "bin");
 const sourcePath = path.join(assetDirectory, "intranet-windows-job-runner.cs");
-const executablePath = path.join(assetDirectory, "intranet-windows-job-runner.exe");
+const carrierPath = path.join(assetDirectory, "intranet-windows-job-runner.exe.hex");
+const forbiddenRawExecutablePath = path.join(assetDirectory, "intranet-windows-job-runner.exe");
 const manifestPath = path.join(assetDirectory, "intranet-windows-job-runner.manifest.json");
 const compilerRelativePath = path.join(
   "Microsoft.NET",
@@ -41,6 +42,7 @@ await main();
 
 async function main() {
   if (process.platform !== "win32") throw new Error("JOB_RUNNER_BUILD_WINDOWS_REQUIRED");
+  await refuseRawExecutable();
   const windowsRoot = String(process.env.WINDIR || process.env.SystemRoot || "");
   if (!path.isAbsolute(windowsRoot)) throw new Error("JOB_RUNNER_BUILD_COMPILER_INVALID");
   const compilerPath = path.join(windowsRoot, compilerRelativePath);
@@ -58,13 +60,14 @@ async function main() {
     const first = await compileOnce(compilerPath, path.join(buildRoot, "first"));
     const second = await compileOnce(compilerPath, path.join(buildRoot, "second"));
     if (!first.equals(second)) throw new Error("JOB_RUNNER_BUILD_NOT_REPRODUCIBLE");
+    const carrierBytes = encodeCarrier(first);
 
     const [sourceBytes, normalizerBytes] = await Promise.all([
       fs.readFile(sourcePath),
       fs.readFile(fileURLToPath(import.meta.url)),
     ]);
     const manifest = {
-      schemaVersion: "intranet-windows-job-runner-manifest.v1",
+      schemaVersion: "intranet-windows-job-runner-manifest.v2",
       protocolVersion: "intranet-windows-job-runner.v1",
       minimumWindows: {
         build: 14393,
@@ -74,6 +77,12 @@ async function main() {
         path: "intranet-windows-job-runner.cs",
         bytes: sourceBytes.length,
         sha256: digest(sourceBytes),
+      },
+      carrier: {
+        path: "intranet-windows-job-runner.exe.hex",
+        bytes: carrierBytes.length,
+        sha256: digest(carrierBytes),
+        encoding: "lowercase-hex-lf-utf8.v1",
       },
       executable: {
         path: "intranet-windows-job-runner.exe",
@@ -100,17 +109,25 @@ async function main() {
 
     if (writeArtifacts) {
       await Promise.all([
-        fs.writeFile(executablePath, first),
+        fs.writeFile(carrierPath, carrierBytes),
         fs.writeFile(manifestPath, manifestBytes),
       ]);
     }
-    const [trackedExecutable, trackedManifest] = await Promise.all([
-      fs.readFile(executablePath),
+    await refuseRawExecutable();
+    const [trackedCarrier, trackedManifest] = await Promise.all([
+      fs.readFile(carrierPath),
       fs.readFile(manifestPath),
     ]);
-    if (!trackedExecutable.equals(first)) throw new Error("JOB_RUNNER_BUILD_TRACKED_EXE_MISMATCH");
+    if (!decodeCarrier(trackedCarrier).equals(first)) {
+      throw new Error("JOB_RUNNER_BUILD_TRACKED_CARRIER_MISMATCH");
+    }
+    if (!trackedCarrier.equals(carrierBytes)) {
+      throw new Error("JOB_RUNNER_BUILD_TRACKED_CARRIER_MISMATCH");
+    }
     if (!trackedManifest.equals(manifestBytes)) throw new Error("JOB_RUNNER_BUILD_TRACKED_MANIFEST_MISMATCH");
     process.stdout.write(`${JSON.stringify({
+      carrierBytes: carrierBytes.length,
+      carrierSha256: digest(carrierBytes),
       executableBytes: first.length,
       executableSha256: digest(first),
       manifestBytes: manifestBytes.length,
@@ -120,6 +137,32 @@ async function main() {
   } finally {
     await fs.rm(buildRoot, { recursive: true, force: true });
   }
+}
+
+async function refuseRawExecutable() {
+  const raw = await fs.lstat(forbiddenRawExecutablePath).catch((error) => {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  });
+  if (raw) throw new Error("JOB_RUNNER_BUILD_TRACKED_RAW_EXE_FORBIDDEN");
+}
+
+function encodeCarrier(executableBytes) {
+  return Buffer.from(`${executableBytes.toString("hex")}\n`, "utf8");
+}
+
+function decodeCarrier(carrierBytes) {
+  const source = carrierBytes.toString("utf8");
+  if (
+    !Buffer.from(source, "utf8").equals(carrierBytes)
+    || !/^(?:[a-f0-9]{2})+\n$/u.test(source)
+  ) throw new Error("JOB_RUNNER_BUILD_CARRIER_INVALID");
+  const executableBytes = Buffer.from(source.slice(0, -1), "hex");
+  if (!encodeCarrier(executableBytes).equals(carrierBytes)) {
+    throw new Error("JOB_RUNNER_BUILD_CARRIER_INVALID");
+  }
+  validateNormalizedPortableExecutable(executableBytes);
+  return executableBytes;
 }
 
 async function compileOnce(compilerPath, buildDirectory) {
@@ -167,8 +210,15 @@ function normalizeManagedPortableExecutable(source) {
   const machine = bytes.readUInt16LE(coffOffset);
   const sectionCount = bytes.readUInt16LE(coffOffset + 2);
   const optionalHeaderSize = bytes.readUInt16LE(coffOffset + 16);
+  const characteristics = bytes.readUInt16LE(coffOffset + 18);
   const optionalHeaderOffset = coffOffset + 20;
-  if (machine !== 0x8664 || sectionCount < 1 || bytes.readUInt16LE(optionalHeaderOffset) !== 0x20b) {
+  if (
+    machine !== 0x8664
+    || sectionCount < 1
+    || (characteristics & 0x0002) === 0
+    || (characteristics & 0x2000) !== 0
+    || bytes.readUInt16LE(optionalHeaderOffset) !== 0x20b
+  ) {
     throw new Error("JOB_RUNNER_BUILD_PE_SHAPE_INVALID");
   }
   if (optionalHeaderOffset + optionalHeaderSize > bytes.length || optionalHeaderSize < 240) {
@@ -241,7 +291,33 @@ function normalizeManagedPortableExecutable(source) {
   }
   bytes.writeUInt32LE(0, coffOffset + 4);
   bytes.fill(0, guidHeap.offset, guidHeap.offset + guidHeap.size);
+  validateNormalizedPortableExecutable(bytes);
   return bytes;
+}
+
+function validateNormalizedPortableExecutable(bytes) {
+  if (bytes.length < 512 || bytes.readUInt16LE(0) !== 0x5a4d) {
+    throw new Error("JOB_RUNNER_BUILD_PE_SHAPE_INVALID");
+  }
+  const peOffset = bytes.readUInt32LE(0x3c);
+  if (
+    peOffset < 0x40
+    || peOffset + 24 > bytes.length
+    || bytes.readUInt32LE(peOffset) !== 0x0000_4550
+  ) throw new Error("JOB_RUNNER_BUILD_PE_SHAPE_INVALID");
+  const coffOffset = peOffset + 4;
+  const optionalHeaderSize = bytes.readUInt16LE(coffOffset + 16);
+  const characteristics = bytes.readUInt16LE(coffOffset + 18);
+  const optionalHeaderOffset = coffOffset + 20;
+  if (
+    bytes.readUInt16LE(coffOffset) !== 0x8664
+    || bytes.readUInt32LE(coffOffset + 4) !== 0
+    || (characteristics & 0x0002) === 0
+    || (characteristics & 0x2000) !== 0
+    || optionalHeaderSize < 240
+    || optionalHeaderOffset + optionalHeaderSize > bytes.length
+    || bytes.readUInt16LE(optionalHeaderOffset) !== 0x020b
+  ) throw new Error("JOB_RUNNER_BUILD_PE_SHAPE_INVALID");
 }
 
 function rvaToOffset(rva, sections, fileLength) {

@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,13 +10,51 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   MANAGED_PROCESS_COMPLETE,
   MAX_MANAGED_PROCESS_STDIN_BYTES,
-  runManagedProcess,
+  runManagedProcess as runManagedProcessImplementation,
 } from "../scripts/lib/intranet-managed-process.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fakeCli = path.join(root, "tests-node", "fixtures", "intranet-opencode-fake-cli.mjs");
 const managedProcessModule = path.join(root, "scripts", "lib", "intranet-managed-process.mjs");
 const windowsJobRunnerBin = path.join(root, "config", "intranet-opencode", "bin");
+
+async function materializeWindowsJobRunnerDirectory(parent, name = "windows-job-runner") {
+  const directory = path.join(parent, name);
+  const [manifestBytes, carrierBytes] = await Promise.all([
+    fs.readFile(path.join(windowsJobRunnerBin, "intranet-windows-job-runner.manifest.json")),
+    fs.readFile(path.join(windowsJobRunnerBin, "intranet-windows-job-runner.exe.hex")),
+  ]);
+  const carrierSource = carrierBytes.toString("utf8");
+  assert.match(carrierSource, /^(?:[a-f0-9]{2})+\n$/u);
+  const executableBytes = Buffer.from(carrierSource.slice(0, -1), "hex");
+  await fs.mkdir(directory, { recursive: true });
+  await Promise.all([
+    fs.writeFile(
+      path.join(directory, "intranet-windows-job-runner.manifest.json"),
+      manifestBytes,
+      { flag: "wx" },
+    ),
+    fs.writeFile(
+      path.join(directory, "intranet-windows-job-runner.exe"),
+      executableBytes,
+      { flag: "wx" },
+    ),
+  ]);
+  return directory;
+}
+
+const sharedRunnerRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-shared-runner-"));
+const sharedWindowsJobRunnerDirectory = await materializeWindowsJobRunnerDirectory(sharedRunnerRoot);
+after(async () => {
+  await fs.rm(sharedRunnerRoot, { recursive: true, force: true });
+});
+
+function runManagedProcess(options) {
+  return runManagedProcessImplementation({
+    windowsJobRunnerDirectory: sharedWindowsJobRunnerDirectory,
+    ...options,
+  });
+}
 
 function processIsRunning(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -117,23 +155,24 @@ async function createIsolatedManagedProcessProduct(tempRoot) {
   const isolatedModule = path.join(moduleDirectory, "intranet-managed-process.mjs");
   const manifest = path.join(binDirectory, "intranet-windows-job-runner.manifest.json");
   const executable = path.join(binDirectory, "intranet-windows-job-runner.exe");
-  await Promise.all([
-    fs.mkdir(moduleDirectory, { recursive: true }),
-    fs.mkdir(binDirectory, { recursive: true }),
-  ]);
+  await fs.mkdir(moduleDirectory, { recursive: true });
   await Promise.all([
     fs.copyFile(managedProcessModule, isolatedModule),
-    fs.copyFile(
-      path.join(windowsJobRunnerBin, "intranet-windows-job-runner.manifest.json"),
-      manifest,
-    ),
-    fs.copyFile(
-      path.join(windowsJobRunnerBin, "intranet-windows-job-runner.exe"),
-      executable,
+    materializeWindowsJobRunnerDirectory(
+      tempRoot,
+      path.join("config", "intranet-opencode", "bin"),
     ),
   ]);
   const isolated = await import(pathToFileURL(isolatedModule).href);
-  return { ...isolated, executable, manifest };
+  return {
+    ...isolated,
+    executable,
+    manifest,
+    runManagedProcess(options) {
+      return isolated.runManagedProcess({ windowsJobRunnerDirectory: binDirectory, ...options });
+    },
+    windowsJobRunnerDirectory: binDirectory,
+  };
 }
 
 test("managed process runs an explicit command without interpreting its arguments as shell syntax", async () => {
@@ -255,6 +294,159 @@ test("command, args, absolute cwd, and string-only env must all be explicit", ()
 
   for (const [override, expected] of invalid) {
     assert.throws(() => runManagedProcess({ ...valid, ...override }), expected);
+  }
+});
+
+test("Windows managed processes require an explicit Job Runner directory", {
+  skip: process.platform !== "win32",
+}, async () => {
+  await assert.rejects(
+    runManagedProcessImplementation({
+      command: process.execPath,
+      args: [fakeCli, "normal"],
+      cwd: root,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+    }),
+    (error) => {
+      assert.equal(error.code, "PROCESS_SPAWN_FAILED");
+      assert.equal(
+        error.cause?.message,
+        "windowsJobRunnerDirectory must be an explicit absolute path on Windows.",
+      );
+      return true;
+    },
+  );
+});
+
+test("Windows managed processes use only the explicit two-file Job Runner directory", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-explicit-runner-"));
+  try {
+    const windowsJobRunnerDirectory = await materializeWindowsJobRunnerDirectory(tempRoot);
+    const result = await runManagedProcess({
+      command: process.execPath,
+      args: [fakeCli, "normal", "explicit-runner"],
+      cwd: root,
+      env: {
+        ...process.env,
+        AIAUTOTEST_WINDOWS_JOB_RUNNER_DIRECTORY: path.join(tempRoot, "ignored-fallback"),
+        INTRA_FAKE_MARKER: "explicit-directory",
+      },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+      windowsJobRunnerDirectory,
+    });
+    assert.deepEqual(JSON.parse(result.stdout), {
+      args: ["explicit-runner"],
+      marker: "explicit-directory",
+    });
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Windows managed processes reject non-exact or linked Job Runner directories before target spawn", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-runner-shape-"));
+  const marker = path.join(tempRoot, "target-started");
+  t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));
+  const cases = [
+    {
+      name: "sidecar",
+      async prepare(caseRoot) {
+        const directory = await materializeWindowsJobRunnerDirectory(caseRoot);
+        await fs.writeFile(path.join(directory, "sidecar"), "unowned", { flag: "wx" });
+        return directory;
+      },
+    },
+    {
+      name: "hardlinked manifest",
+      async prepare(caseRoot) {
+        const directory = await materializeWindowsJobRunnerDirectory(caseRoot);
+        await fs.link(
+          path.join(directory, "intranet-windows-job-runner.manifest.json"),
+          path.join(caseRoot, "manifest-peer"),
+        );
+        return directory;
+      },
+    },
+    {
+      name: "linked directory",
+      async prepare(caseRoot) {
+        const directory = await materializeWindowsJobRunnerDirectory(caseRoot, "real-runner");
+        const linked = path.join(caseRoot, "linked-runner");
+        await fs.symlink(directory, linked, "junction");
+        return linked;
+      },
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async () => {
+      const caseRoot = path.join(tempRoot, fixture.name.replaceAll(" ", "-"));
+      await fs.mkdir(caseRoot);
+      const windowsJobRunnerDirectory = await fixture.prepare(caseRoot);
+      await assert.rejects(
+        runManagedProcess({
+          command: process.execPath,
+          args: ["-e", 'require("node:fs").writeFileSync(process.argv[1], "started")', marker],
+          cwd: tempRoot,
+          env: { ...process.env },
+          timeoutMs: 5_000,
+          maxStdoutBytes: 4_096,
+          maxStderrBytes: 4_096,
+          windowsJobRunnerDirectory,
+        }),
+        ({ code }) => code === "PROCESS_SPAWN_FAILED",
+      );
+      await assert.rejects(fs.access(marker), ({ code }) => code === "ENOENT");
+    });
+  }
+});
+
+test("Windows managed processes reject Job Runner closure drift after the target exits", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-managed-runner-drift-"));
+  try {
+    const windowsJobRunnerDirectory = await materializeWindowsJobRunnerDirectory(tempRoot);
+    const started = path.join(tempRoot, "target-started");
+    const release = path.join(tempRoot, "release-target");
+    const targetSource = [
+      'const fs = require("node:fs");',
+      "const [started, release] = process.argv.slice(1);",
+      'fs.writeFileSync(started, "started", "utf8");',
+      "const timer = setInterval(() => {",
+      "  if (!fs.existsSync(release)) return;",
+      "  clearInterval(timer);",
+      "}, 20);",
+    ].join("\n");
+    const run = runManagedProcess({
+      command: process.execPath,
+      args: ["-e", targetSource, started, release],
+      cwd: tempRoot,
+      env: { ...process.env },
+      timeoutMs: 5_000,
+      maxStdoutBytes: 4_096,
+      maxStderrBytes: 4_096,
+      windowsJobRunnerDirectory,
+    });
+    await waitForFile(started);
+    await fs.writeFile(path.join(windowsJobRunnerDirectory, "late-sidecar"), "drift", { flag: "wx" });
+    await fs.writeFile(release, "release", { flag: "wx" });
+    await assert.rejects(run, (error) => {
+      assert.equal(error.code, "PROCESS_SPAWN_FAILED");
+      assert.equal(error.cause?.message, "Windows job runner identity changed after spawn.");
+      return true;
+    });
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
 
@@ -1027,15 +1219,18 @@ test("the Windows supervisor kills its job when the runManagedProcess parent die
   });
   const moduleUrl = new URL("../scripts/lib/intranet-managed-process.mjs", import.meta.url).href;
   const wrapperSource = [
-    "const [moduleUrl, targetJson, cwd] = process.argv.slice(1);",
+    "const [moduleUrl, targetJson, cwd, windowsJobRunnerDirectory] = process.argv.slice(1);",
     "const { runManagedProcess } = await import(moduleUrl);",
     "const target = JSON.parse(targetJson);",
     "await runManagedProcess({",
     "  ...target, cwd, env: { ...process.env }, timeoutMs: 15000,",
     "  maxStdoutBytes: 4096, maxStderrBytes: 4096,",
+    "  windowsJobRunnerDirectory,",
     "}).catch(() => {});",
   ].join("\n");
-  const wrapper = spawn(process.execPath, ["-e", wrapperSource, moduleUrl, JSON.stringify(target), root], {
+  const wrapper = spawn(process.execPath, [
+    "-e", wrapperSource, moduleUrl, JSON.stringify(target), root, sharedWindowsJobRunnerDirectory,
+  ], {
     cwd: root,
     env: { ...process.env },
     stdio: "ignore",

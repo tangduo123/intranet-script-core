@@ -41,6 +41,9 @@ const MCP_LAUNCHER_PATH = path.join("config", "intranet-opencode", "bin", "playw
 const WINDOWS_JOB_RUNNER_MANIFEST_PATH = path.join(
   "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json",
 );
+const WINDOWS_JOB_RUNNER_CARRIER_PATH = path.join(
+  "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe.hex",
+);
 const WINDOWS_JOB_RUNNER_EXECUTABLE_PATH = path.join(
   "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe",
 );
@@ -151,6 +154,7 @@ const ORPHAN_STAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const STAGE_OWNER_FILE = ".aiautotest-stage-owner.json";
 const STAGE_RUNTIME_DIRECTORY = ".aiautotest-runtime";
 const STAGE_EXECUTION_DIRECTORY = ".aiautotest-execution";
+const STAGE_WINDOWS_JOB_RUNNER_DIRECTORY = ".aiautotest-windows-job-runner";
 const STAGE_EXECUTION_MANIFEST = "identity.json";
 const MCP_OUTPUT_DIRECTORY = ".playwright-mcp";
 const PLAYWRIGHT_ARTIFACT_DIRECTORY_PATTERN =
@@ -3360,14 +3364,18 @@ async function assertPrivateOpenCodeExecution({ sourceIdentity, execution }) {
 
 function createStageProcessRunner({ runProcess, stage, tooling }) {
   return async (options) => {
-    if (!pathEquals(options?.command, tooling.cli.commandPath)) return runProcess(options);
+    const boundOptions = {
+      ...options,
+      windowsJobRunnerDirectory: stage.windowsJobRunnerDirectory,
+    };
+    if (!pathEquals(options?.command, tooling.cli.commandPath)) return runProcess(boundOptions);
     await assertPrivateOpenCodeExecution({
       sourceIdentity: tooling.cli,
       execution: stage.openCodeExecution,
     });
     try {
       return await runProcess({
-        ...options,
+        ...boundOptions,
         command: stage.openCodeExecution.commandPath,
       });
     } finally {
@@ -3798,10 +3806,10 @@ async function readWindowsJobRunnerAssets({ supported, workspaceRoot }) {
     const manifest = JSON.parse(manifestBytes.toString("utf8"));
     if (
       !hasExactKeys(manifest, [
-        "compiler", "executable", "minimumWindows", "normalizer", "protocolVersion",
+        "carrier", "compiler", "executable", "minimumWindows", "normalizer", "protocolVersion",
         "schemaVersion", "source",
       ])
-      || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v1"
+      || manifest.schemaVersion !== "intranet-windows-job-runner-manifest.v2"
       || manifest.protocolVersion !== supported.windowsJobRunnerContractVersion
       || manifestDigest !== supported.windowsJobRunnerManifestDigest
       || !hasExactKeys(manifest.minimumWindows, ["build", "jobListAttribute"])
@@ -3810,19 +3818,20 @@ async function readWindowsJobRunnerAssets({ supported, workspaceRoot }) {
       || manifest.minimumWindows.build > 999_999
       || manifest.minimumWindows.jobListAttribute !== "PROC_THREAD_ATTRIBUTE_JOB_LIST"
       || !validWindowsJobRunnerSourceManifest(manifest.source)
+      || !validWindowsJobRunnerCarrierManifest(manifest.carrier)
       || !validWindowsJobRunnerExecutableManifest(manifest.executable)
       || !validWindowsJobRunnerCompilerManifest(manifest.compiler)
       || !validWindowsJobRunnerNormalizerManifest(manifest.normalizer)
     ) throw new Error("invalid Windows Job Runner manifest");
     const sourcePath = path.join(assetDirectory, manifest.source.path);
-    const executablePath = path.join(assetDirectory, manifest.executable.path);
-    const [sourceBytes, executableBytes] = await Promise.all([
+    const carrierPath = path.join(assetDirectory, manifest.carrier.path);
+    const [sourceBytes, carrierBytes] = await Promise.all([
       readRegularFile(sourcePath, {
         blockerCode: "GENERATION_WINDOWS_JOB_RUNNER_INVALID",
         maxBytes: 1024 * 1024,
         requirePathIdentity: true,
       }),
-      readRegularFile(executablePath, {
+      readRegularFile(carrierPath, {
         blockerCode: "GENERATION_WINDOWS_JOB_RUNNER_INVALID",
         maxBytes: 1024 * 1024,
         requirePathIdentity: true,
@@ -3831,11 +3840,13 @@ async function readWindowsJobRunnerAssets({ supported, workspaceRoot }) {
     if (
       sourceBytes.length !== manifest.source.bytes
       || rawDigest(sourceBytes) !== manifest.source.sha256
-      || executableBytes.length !== manifest.executable.bytes
-      || rawDigest(executableBytes) !== manifest.executable.sha256
-      || !isPe32PlusX64Executable(executableBytes)
+      || carrierBytes.length !== manifest.carrier.bytes
+      || rawDigest(carrierBytes) !== manifest.carrier.sha256
     ) throw new Error("invalid Windows Job Runner asset identity");
+    const executableBytes = decodeWindowsJobRunnerCarrier({ carrierBytes, manifest });
     return Object.freeze({
+      carrierDigest: manifest.carrier.sha256,
+      carrierPath,
       contractVersion: manifest.protocolVersion,
       minimumWindowsBuild: manifest.minimumWindows.build,
       manifestDigest,
@@ -3845,12 +3856,37 @@ async function readWindowsJobRunnerAssets({ supported, workspaceRoot }) {
       sourcePath,
       executableDigest: manifest.executable.sha256,
       executableBytes,
-      executablePath,
     });
   } catch (error) {
     if (error?.blockerCode === "GENERATION_WINDOWS_JOB_RUNNER_INVALID") throw error;
     throw blocker("GENERATION_WINDOWS_JOB_RUNNER_INVALID");
   }
+}
+
+function validWindowsJobRunnerCarrierManifest(value) {
+  return hasExactKeys(value, ["bytes", "encoding", "path", "sha256"])
+    && value.path === "intranet-windows-job-runner.exe.hex"
+    && value.encoding === "lowercase-hex-lf-utf8.v1"
+    && Number.isSafeInteger(value.bytes)
+    && value.bytes > 0
+    && value.bytes <= 2 * 1024 * 1024 + 1
+    && SHA256_PATTERN.test(String(value.sha256 || ""));
+}
+
+function decodeWindowsJobRunnerCarrier({ carrierBytes, manifest }) {
+  const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(carrierBytes);
+  if (
+    !Buffer.from(source, "utf8").equals(carrierBytes)
+    || !/^(?:[a-f0-9]{2})+\n$/u.test(source)
+    || source.length !== manifest.executable.bytes * 2 + 1
+  ) throw new Error("invalid Windows Job Runner carrier encoding");
+  const executableBytes = Buffer.from(source.slice(0, -1), "hex");
+  if (
+    executableBytes.length !== manifest.executable.bytes
+    || rawDigest(executableBytes) !== manifest.executable.sha256
+    || !isPe32PlusX64Executable(executableBytes)
+  ) throw new Error("invalid Windows Job Runner decoded identity");
+  return executableBytes;
 }
 
 function validWindowsJobRunnerSourceManifest(value) {
@@ -3909,10 +3945,12 @@ function isPe32PlusX64Executable(bytes) {
   const optionalHeaderSize = bytes.readUInt16LE(peOffset + 20);
   return bytes.readUInt32LE(peOffset) === 0x00004550
     && bytes.readUInt16LE(peOffset + 4) === 0x8664
+    && bytes.readUInt32LE(peOffset + 8) === 0
     && bytes.readUInt16LE(peOffset + 6) > 0
     && optionalHeaderSize >= 240
     && peOffset + 24 + optionalHeaderSize <= bytes.length
     && (bytes.readUInt16LE(peOffset + 22) & 0x0002) === 0x0002
+    && (bytes.readUInt16LE(peOffset + 22) & 0x2000) === 0
     && bytes.readUInt16LE(peOffset + 24) === 0x020b;
 }
 
@@ -3924,10 +3962,11 @@ async function assertWindowsJobRunnerIdentity({ expected, supported, workspaceRo
       || observed.minimumWindowsBuild !== expected.minimumWindowsBuild
       || observed.manifestDigest !== expected.manifestDigest
       || observed.sourceDigest !== expected.sourceDigest
+      || observed.carrierDigest !== expected.carrierDigest
       || observed.executableDigest !== expected.executableDigest
       || !pathEquals(observed.manifestPath, expected.manifestPath)
       || !pathEquals(observed.sourcePath, expected.sourcePath)
-      || !pathEquals(observed.executablePath, expected.executablePath)
+      || !pathEquals(observed.carrierPath, expected.carrierPath)
     ) throw new Error("Windows Job Runner identity changed");
   } catch {
     throw runtimeError(
@@ -4013,6 +4052,15 @@ async function createStage({
     const launcherPath = path.join(directory, MCP_LAUNCHER_PATH);
     const windowsJobRunnerManifestPath = path.join(directory, WINDOWS_JOB_RUNNER_MANIFEST_PATH);
     const windowsJobRunnerExecutablePath = path.join(directory, WINDOWS_JOB_RUNNER_EXECUTABLE_PATH);
+    const windowsJobRunnerDirectory = path.join(directory, STAGE_WINDOWS_JOB_RUNNER_DIRECTORY);
+    const directWindowsJobRunnerManifestPath = path.join(
+      windowsJobRunnerDirectory,
+      path.basename(WINDOWS_JOB_RUNNER_MANIFEST_PATH),
+    );
+    const directWindowsJobRunnerExecutablePath = path.join(
+      windowsJobRunnerDirectory,
+      path.basename(WINDOWS_JOB_RUNNER_EXECUTABLE_PATH),
+    );
     const runtimeRoot = path.join(directory, STAGE_RUNTIME_DIRECTORY);
     const runtimePaths = {
       appData: path.join(runtimeRoot, "appdata", "roaming"),
@@ -4030,6 +4078,7 @@ async function createStage({
     await Promise.all(Object.values(runtimePaths).map((runtimePath) => mkdir(runtimePath, { recursive: true })));
     await mkdir(path.join(runtimePaths.config, "opencode"), { recursive: true });
     await mkdir(mcpOutputDirectory, { recursive: true });
+    await mkdir(windowsJobRunnerDirectory, { recursive: false, mode: 0o700 });
     await mkdir(path.join(directory, "plans"), { recursive: true });
     await mkdir(path.join(directory, "tests", "generated"), { recursive: true });
     await mkdir(path.join(directory, "test-results"), { recursive: true });
@@ -4043,6 +4092,16 @@ async function createStage({
     await writeFile(launcherPath, assets.mcpLauncherContent, { encoding: "utf8", flag: "wx" });
     await writeFile(windowsJobRunnerManifestPath, assets.windowsJobRunner.manifestBytes, { flag: "wx" });
     await writeFile(windowsJobRunnerExecutablePath, assets.windowsJobRunner.executableBytes, { flag: "wx" });
+    await writeFile(
+      directWindowsJobRunnerManifestPath,
+      assets.windowsJobRunner.manifestBytes,
+      { flag: "wx" },
+    );
+    await writeFile(
+      directWindowsJobRunnerExecutablePath,
+      assets.windowsJobRunner.executableBytes,
+      { flag: "wx" },
+    );
     for (const contract of ROLE_CONTRACTS) {
       await writeFile(
         path.join(promptRoot, contract.promptName),
@@ -4122,6 +4181,8 @@ async function createStage({
       MCP_LAUNCHER_PATH,
       WINDOWS_JOB_RUNNER_MANIFEST_PATH,
       WINDOWS_JOB_RUNNER_EXECUTABLE_PATH,
+      path.join(STAGE_WINDOWS_JOB_RUNNER_DIRECTORY, path.basename(WINDOWS_JOB_RUNNER_MANIFEST_PATH)),
+      path.join(STAGE_WINDOWS_JOB_RUNNER_DIRECTORY, path.basename(WINDOWS_JOB_RUNNER_EXECUTABLE_PATH)),
       ...ROLE_CONTRACTS.map(({ promptName }) => (
         `config/intranet-opencode/prompts/${promptName}`
       )),
@@ -4158,6 +4219,7 @@ async function createStage({
       playwrightEnvironment,
       manifest,
       stagingRoot,
+      windowsJobRunnerDirectory,
     });
   } catch (error) {
     await closeHealerPreTestBroker(healerPreTest).catch(() => {});

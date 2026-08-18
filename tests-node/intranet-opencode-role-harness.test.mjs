@@ -56,7 +56,9 @@ test("disabled, missing-proof, and missing-receipt harnesses fail before the pro
 test("a valid offline receipt runs planner, generator, and healer in isolated staging and trusts only their files", async (t) => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "intra-role-happy-"));
   const stagingRoot = path.join(tempRoot, "staging");
+  const windowsJobRunnerDirectory = path.join(tempRoot, "windows-job-runner");
   await fs.mkdir(stagingRoot);
+  await materializeWindowsJobRunnerDirectory(windowsJobRunnerDirectory);
   t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));
 
   const previousSentinel = process.env.INTRA_UNTRUSTED_SENTINEL;
@@ -74,12 +76,14 @@ test("a valid offline receipt runs planner, generator, and healer in isolated st
       cwd: options.cwd,
       env: options.env,
       timeoutMs: options.timeoutMs,
+      windowsJobRunnerDirectory: options.windowsJobRunnerDirectory,
     }), signal: options.signal });
     return runManagedProcess(options);
   };
   const proofDecision = fixtureProofDecision();
   const base = fixtureHarnessOptions({
     stagingRoot,
+    windowsJobRunnerDirectory,
     runProcess,
     prefixArgs: [fakeCli, "official-role", "happy"],
   });
@@ -120,6 +124,7 @@ test("a valid offline receipt runs planner, generator, and healer in isolated st
     assert.equal(isInside(stagingRoot, entry.cwd), true);
     assert.equal(entry.env.INTRA_UNTRUSTED_SENTINEL, undefined);
     assert.equal(entry.signal, controller.signal);
+    assert.equal(entry.windowsJobRunnerDirectory, windowsJobRunnerDirectory);
     assert.deepEqual(Object.keys(entry.env).sort(), [
       "AIAUTOTEST_INPUT_DIGEST", "AIAUTOTEST_REQUEST_ID", "AIAUTOTEST_ROLE",
       "CI", "FORCE_COLOR", "NO_COLOR",
@@ -191,6 +196,11 @@ test("the frozen doctor receipt binds proof, CLI, args, environment values, stag
     },
     {
       code: "ROLE_DOCTOR_RECEIPT_MISMATCH",
+      options: { ...base, windowsJobRunnerDirectory: path.join(tempRoot, "different-windows-job-runner") },
+      receipt: valid,
+    },
+    {
+      code: "ROLE_DOCTOR_RECEIPT_MISMATCH",
       options: base,
       receipt: await validReceipt(base, proofDecision, { proofDecisionDigest: "f".repeat(64) }),
     },
@@ -253,6 +263,10 @@ test("the frozen doctor receipt binds proof, CLI, args, environment values, stag
   assert.throws(
     () => createManagedOfficialRoleHarness({ ...base, environment: { CI: "1", ci: "2" } }),
     /environment key is not allowed/,
+  );
+  assert.throws(
+    () => createManagedOfficialRoleHarness({ ...base, windowsJobRunnerDirectory: undefined }),
+    /windowsJobRunnerDirectory must be a normalized absolute path/,
   );
   assert.equal(processCalls, 0);
   assert.deepEqual(await fs.readdir(stagingRoot), []);
@@ -402,7 +416,12 @@ test("forbidden tool rejection cleans a detached descendant and never starts a l
   assert.deepEqual(await fs.readdir(fixture.stagingRoot), []);
 });
 
-function fixtureHarnessOptions({ stagingRoot, runProcess, prefixArgs = [fakeCli, "official-role"] }) {
+function fixtureHarnessOptions({
+  stagingRoot,
+  runProcess,
+  prefixArgs = [fakeCli, "official-role"],
+  windowsJobRunnerDirectory = path.join(stagingRoot, "fixture-windows-job-runner"),
+}) {
   return {
     supportedCombination: {
       openCodeVersion: "0.0.0-fixture",
@@ -426,6 +445,7 @@ function fixtureHarnessOptions({ stagingRoot, runProcess, prefixArgs = [fakeCli,
       { role: "healer", path: "config/intranet-opencode/prompts/playwright-test-healer.md", digest: "3".repeat(64) },
     ],
     stagingRoot,
+    windowsJobRunnerDirectory,
     command: process.execPath,
     prefixArgs,
     argsContractDigest: digest(prefixArgs),
@@ -477,7 +497,9 @@ async function validReceipt(base, proofDecision, overrides = {}) {
 async function readyFixtureHarness(t, behavior, overrides = {}) {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `intra-role-${behavior}-`));
   const stagingRoot = path.join(tempRoot, "staging");
+  const windowsJobRunnerDirectory = path.join(tempRoot, "windows-job-runner");
   await fs.mkdir(stagingRoot);
+  await materializeWindowsJobRunnerDirectory(windowsJobRunnerDirectory);
   t.after(() => fs.rm(tempRoot, { recursive: true, force: true }));
   const calls = [];
   const runProcess = async (options) => {
@@ -515,6 +537,7 @@ async function readyFixtureHarness(t, behavior, overrides = {}) {
   const base = {
     ...fixtureHarnessOptions({
       stagingRoot,
+      windowsJobRunnerDirectory,
       runProcess,
       prefixArgs: [fakeCli, "official-role", behavior],
     }),
@@ -526,6 +549,22 @@ async function readyFixtureHarness(t, behavior, overrides = {}) {
   const doctorReceipt = await validReceipt(base, proofDecision);
   const harness = createManagedOfficialRoleHarness({ ...base, enabled: true, proofDecision, doctorReceipt });
   return { harness, calls, doctorReceipt, stagingRoot, tempRoot };
+}
+
+async function materializeWindowsJobRunnerDirectory(directory) {
+  const manifestPath = path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json");
+  const carrierPath = path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe.hex");
+  const manifestBytes = await fs.readFile(manifestPath);
+  const carrierBytes = await fs.readFile(carrierPath);
+  const carrierText = carrierBytes.toString("utf8");
+  assert.match(carrierText, /^(?:[a-f0-9]{2})+\n$/);
+  await fs.mkdir(directory);
+  await fs.writeFile(path.join(directory, "intranet-windows-job-runner.manifest.json"), manifestBytes, { flag: "wx" });
+  await fs.writeFile(
+    path.join(directory, "intranet-windows-job-runner.exe"),
+    Buffer.from(carrierText.slice(0, -1), "hex"),
+    { flag: "wx" },
+  );
 }
 
 function fixtureProofDecision() {

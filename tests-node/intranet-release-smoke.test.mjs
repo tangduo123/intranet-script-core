@@ -330,17 +330,29 @@ test("release smoke verifies one private staged launcher against the installed r
     createHash("sha256").update(fixture.jobRunnerSourceBytes).digest("hex"),
   );
   assert.equal(
-    binding.installedJobRunnerExecutableSha256,
-    createHash("sha256").update(fixture.jobRunnerExecutableBytes).digest("hex"),
+    binding.installedJobRunnerCarrierSha256,
+    createHash("sha256").update(fixture.jobRunnerCarrierBytes).digest("hex"),
   );
   assert.equal(binding.installedJobRunnerManifestSha256, fixture.jobRunnerManifestDigest);
-  assert.equal(binding.jobRunnerExecutableSha256, binding.installedJobRunnerExecutableSha256);
+  assert.equal(
+    binding.jobRunnerExecutableSha256,
+    createHash("sha256").update(fixture.jobRunnerExecutableBytes).digest("hex"),
+  );
   assert.equal(binding.jobRunnerManifestSha256, binding.installedJobRunnerManifestSha256);
   assert.equal(binding.installedJobRunnerSourcePath, fixture.installedJobRunnerSourcePath);
-  assert.equal(binding.installedJobRunnerExecutablePath, fixture.installedJobRunnerExecutablePath);
+  assert.equal(binding.installedJobRunnerCarrierPath, fixture.installedJobRunnerCarrierPath);
   assert.equal(binding.installedJobRunnerManifestPath, fixture.installedJobRunnerManifestPath);
   assert.equal(binding.jobRunnerExecutablePath, fixture.stagedJobRunnerExecutablePath);
   assert.equal(binding.jobRunnerManifestPath, fixture.stagedJobRunnerManifestPath);
+  assert.equal(binding.jobRunnerPrivateDirectory, fixture.jobRunnerPrivateDirectory);
+  assert.equal(
+    binding.jobRunnerPrivateExecutableSha256,
+    binding.jobRunnerExecutableSha256,
+  );
+  assert.equal(
+    binding.jobRunnerPrivateManifestSha256,
+    binding.jobRunnerManifestSha256,
+  );
   assert.equal(binding.ownerValid, true);
   assert.equal(binding.ownerPid, process.pid);
   assert.match(binding.ownerDigest, /^[a-f0-9]{64}$/u);
@@ -354,6 +366,85 @@ test("release smoke verifies one private staged launcher against the installed r
   const serialized = JSON.stringify(binding);
   assert.equal(serialized.includes(fixture.owner.ownerToken), false);
   assert.equal(serialized.includes("ownerToken"), false);
+});
+
+test("release smoke enforces carrier-only installation and raw-only private staging", async (t) => {
+  await t.test("installed raw PE is forbidden", async (subtest) => {
+    const fixture = await createStagedMcpBindingFixture(subtest);
+    await writeFile(
+      path.join(
+        fixture.installedReleaseRoot,
+        "config",
+        "intranet-opencode",
+        "bin",
+        "intranet-windows-job-runner.exe",
+      ),
+      fixture.jobRunnerExecutableBytes,
+    );
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("staged carrier is forbidden", async (subtest) => {
+    const fixture = await createStagedMcpBindingFixture(subtest);
+    await writeFile(
+      path.join(
+        fixture.stage,
+        "config",
+        "intranet-opencode",
+        "bin",
+        "intranet-windows-job-runner.exe.hex",
+      ),
+      fixture.jobRunnerCarrierBytes,
+    );
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+});
+
+test("release smoke strictly decodes the installed Windows Job Runner carrier", async (t) => {
+  for (const [name, mutate] of [
+    ["UTF-8 BOM", (bytes) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), bytes])],
+    ["uppercase", (bytes) => Buffer.from(bytes.toString("utf8").toUpperCase(), "utf8")],
+    ["missing LF", (bytes) => bytes.subarray(0, -1)],
+    ["CRLF", (bytes) => Buffer.concat([bytes.subarray(0, -1), Buffer.from("\r\n")])],
+    ["non-hex", (bytes) => Buffer.concat([Buffer.from("g"), bytes.subarray(1)])],
+    ["odd hex body", (bytes) => Buffer.concat([bytes.subarray(0, -2), Buffer.from("\n")])],
+    ["ASCII whitespace", (bytes) => Buffer.concat([Buffer.from(" "), bytes])],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const fixture = await createStagedMcpBindingFixture(subtest);
+      await rebindStagedMcpCarrier(fixture, mutate(fixture.jobRunnerCarrierBytes));
+      await assert.rejects(
+        verifyStagedMcpFixture(fixture),
+        (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      );
+    });
+  }
+});
+
+test("release smoke requires exactly one launcher Windows Job Runner manifest pin", async (t) => {
+  for (const [name, extraLine] of [
+    ["duplicate declaration", (digest) => `const WINDOWS_JOB_MANIFEST_SHA256 = "${digest}";`],
+    ["commented duplicate", (digest) => `// const WINDOWS_JOB_MANIFEST_SHA256 = "${digest}";`],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const fixture = await createStagedMcpBindingFixture(subtest);
+      const launcherBytes = Buffer.from(
+        `${fixture.launcherBytes.toString("utf8")}\n${extraLine(fixture.jobRunnerManifestDigest)}\n`,
+        "utf8",
+      );
+      await rebindStagedMcpLauncher(fixture, launcherBytes);
+      await assert.rejects(
+        verifyStagedMcpFixture(fixture),
+        (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      );
+    });
+  }
 });
 
 test("release smoke accepts production slash-normalized Windows MCP paths", {
@@ -838,11 +929,11 @@ test("release smoke rejects staged launcher tampering and linked installed sourc
     );
   });
 
-  await t.test("one installed Job Runner byte", async (t) => {
+  await t.test("one installed Job Runner carrier byte", async (t) => {
     const fixture = await createStagedMcpBindingFixture(t);
-    const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
-    executableBytes[executableBytes.length - 1] ^= 1;
-    await writeFile(fixture.installedJobRunnerExecutablePath, executableBytes);
+    const carrierBytes = Buffer.from(fixture.jobRunnerCarrierBytes);
+    carrierBytes[carrierBytes.length - 2] ^= 1;
+    await writeFile(fixture.installedJobRunnerCarrierPath, carrierBytes);
     await assert.rejects(
       verifyStagedMcpFixture(fixture),
       (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
@@ -860,14 +951,46 @@ test("release smoke rejects staged launcher tampering and linked installed sourc
       (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
     );
   });
+
+  await t.test("private Job Runner copy drift", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
+    executableBytes[executableBytes.length - 1] ^= 1;
+    await writeFile(fixture.privateJobRunnerExecutablePath, executableBytes);
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("private Job Runner closure has an extra file", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await writeFile(path.join(fixture.jobRunnerPrivateDirectory, "extra.txt"), "extra\n", "utf8");
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
+
+  await t.test("launcher closure has an extra file", async (t) => {
+    const fixture = await createStagedMcpBindingFixture(t);
+    await writeFile(path.join(path.dirname(fixture.stagedLauncherPath), "extra.txt"), "extra\n", "utf8");
+    await assert.rejects(
+      verifyStagedMcpFixture(fixture),
+      (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+    );
+  });
 });
 
 test("release smoke rejects a fully rebound non-x64 Windows Job Runner", async (t) => {
   const fixture = await createStagedMcpBindingFixture(t);
   const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
   executableBytes.writeUInt16LE(0x014c, 0x84);
+  const carrierBytes = encodeWindowsJobRunnerCarrier(executableBytes);
   const executableDigest = createHash("sha256").update(executableBytes).digest("hex");
   const runnerManifest = structuredClone(fixture.jobRunnerManifest);
+  runnerManifest.carrier.bytes = carrierBytes.length;
+  runnerManifest.carrier.sha256 = createHash("sha256").update(carrierBytes).digest("hex");
   runnerManifest.executable.sha256 = executableDigest;
   const runnerManifestBytes = Buffer.from(`${JSON.stringify(runnerManifest, null, 2)}\n`, "utf8");
   const runnerManifestDigest = createHash("sha256").update(runnerManifestBytes).digest("hex");
@@ -880,17 +1003,19 @@ test("release smoke rejects a fully rebound non-x64 Windows Job Runner", async (
   );
   const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
   await Promise.all([
-    writeFile(fixture.installedJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.installedJobRunnerCarrierPath, carrierBytes),
     writeFile(fixture.stagedJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.privateJobRunnerExecutablePath, executableBytes),
     writeFile(fixture.installedJobRunnerManifestPath, runnerManifestBytes),
     writeFile(fixture.stagedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.privateJobRunnerManifestPath, runnerManifestBytes),
     writeFile(fixture.installedLauncherPath, launcherBytes),
     writeFile(fixture.stagedLauncherPath, launcherBytes),
   ]);
   const payloadManifest = JSON.parse(await readFile(fixture.manifestPath, "utf8"));
   const changedFiles = new Map([
     ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", launcherBytes],
-    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe", executableBytes],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", carrierBytes],
     ["config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json", runnerManifestBytes],
   ]);
   for (const entry of payloadManifest.files) {
@@ -901,6 +1026,7 @@ test("release smoke rejects a fully rebound non-x64 Windows Job Runner", async (
   }
   const supported = JSON.parse(await readFile(fixture.supportedPath, "utf8"));
   supported.combinations[0].mcpLauncherDigest = launcherDigest;
+  supported.combinations[0].windowsJobRunnerManifestDigest = runnerManifestDigest;
   await Promise.all([
     writeFile(fixture.manifestPath, `${JSON.stringify(payloadManifest)}\n`, "utf8"),
     writeFile(fixture.supportedPath, `${JSON.stringify(supported)}\n`, "utf8"),
@@ -912,6 +1038,28 @@ test("release smoke rejects a fully rebound non-x64 Windows Job Runner", async (
   );
 });
 
+test("release smoke rejects fully rebound Windows Job Runner PE structural impersonators", async (t) => {
+  for (const [name, mutate] of [
+    ["DLL", (bytes, peOffset) => {
+      bytes.writeUInt16LE(bytes.readUInt16LE(peOffset + 22) | 0x2000, peOffset + 22);
+    }],
+    ["truncated optional header", (bytes, peOffset) => {
+      bytes.writeUInt16LE(bytes.length, peOffset + 20);
+    }],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const fixture = await createStagedMcpBindingFixture(subtest);
+      const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
+      mutate(executableBytes, executableBytes.readUInt32LE(0x3c));
+      await rebindStagedMcpExecutable(fixture, executableBytes);
+      await assert.rejects(
+        verifyStagedMcpFixture(fixture),
+        (error) => error?.code === "RELEASE_SMOKE_MCP_BINDING_INVALID",
+      );
+    });
+  }
+});
+
 test("release smoke rejects a fully rebound Windows Job Runner when support is not rebound", async (t) => {
   const fixture = await createStagedMcpBindingFixture(t);
   const sourceBytes = Buffer.concat([
@@ -920,11 +1068,14 @@ test("release smoke rejects a fully rebound Windows Job Runner when support is n
   ]);
   const executableBytes = Buffer.from(fixture.jobRunnerExecutableBytes);
   executableBytes[executableBytes.length - 1] ^= 1;
+  const carrierBytes = encodeWindowsJobRunnerCarrier(executableBytes);
   const runnerManifest = structuredClone(fixture.jobRunnerManifest);
   runnerManifest.source.bytes = sourceBytes.length;
   runnerManifest.source.sha256 = createHash("sha256").update(sourceBytes).digest("hex");
   runnerManifest.executable.bytes = executableBytes.length;
   runnerManifest.executable.sha256 = createHash("sha256").update(executableBytes).digest("hex");
+  runnerManifest.carrier.bytes = carrierBytes.length;
+  runnerManifest.carrier.sha256 = createHash("sha256").update(carrierBytes).digest("hex");
   const runnerManifestBytes = Buffer.from(`${JSON.stringify(runnerManifest, null, 2)}\n`, "utf8");
   const runnerManifestDigest = createHash("sha256").update(runnerManifestBytes).digest("hex");
   const launcherBytes = Buffer.from(
@@ -937,10 +1088,12 @@ test("release smoke rejects a fully rebound Windows Job Runner when support is n
   const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
   await Promise.all([
     writeFile(fixture.installedJobRunnerSourcePath, sourceBytes),
-    writeFile(fixture.installedJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.installedJobRunnerCarrierPath, carrierBytes),
     writeFile(fixture.stagedJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.privateJobRunnerExecutablePath, executableBytes),
     writeFile(fixture.installedJobRunnerManifestPath, runnerManifestBytes),
     writeFile(fixture.stagedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.privateJobRunnerManifestPath, runnerManifestBytes),
     writeFile(fixture.installedLauncherPath, launcherBytes),
     writeFile(fixture.stagedLauncherPath, launcherBytes),
   ]);
@@ -948,7 +1101,7 @@ test("release smoke rejects a fully rebound Windows Job Runner when support is n
   const changedFiles = new Map([
     ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", launcherBytes],
     ["config/intranet-opencode/bin/intranet-windows-job-runner.cs", sourceBytes],
-    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe", executableBytes],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", carrierBytes],
     ["config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json", runnerManifestBytes],
   ]);
   for (const entry of payloadManifest.files) {
@@ -1464,12 +1617,12 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     "bin",
     "intranet-windows-job-runner.cs",
   );
-  const installedJobRunnerExecutablePath = path.join(
+  const installedJobRunnerCarrierPath = path.join(
     installedReleaseRoot,
     "config",
     "intranet-opencode",
     "bin",
-    "intranet-windows-job-runner.exe",
+    "intranet-windows-job-runner.exe.hex",
   );
   const installedJobRunnerManifestPath = path.join(
     installedReleaseRoot,
@@ -1492,17 +1645,37 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
     "bin",
     "intranet-windows-job-runner.manifest.json",
   );
+  const jobRunnerPrivateDirectory = path.join(stage, ".aiautotest-windows-job-runner");
+  const privateJobRunnerExecutablePath = path.join(
+    jobRunnerPrivateDirectory,
+    "intranet-windows-job-runner.exe",
+  );
+  const privateJobRunnerManifestPath = path.join(
+    jobRunnerPrivateDirectory,
+    "intranet-windows-job-runner.manifest.json",
+  );
   const installedNodeModules = path.join(installedReleaseRoot, "node_modules");
   const installedBrowserRoot = path.join(installedReleaseRoot, "runtime", "playwright-browsers");
   const playwrightCliPath = path.join(installedNodeModules, "@playwright", "test", "cli.js");
   const seedPath = path.join(stage, "tests", "seed.spec.ts");
   const configPath = path.join(stage, "opencode.json");
+  const jobRunnerCarrierBytes = await readFile(path.join(
+    root,
+    "config",
+    "intranet-opencode",
+    "bin",
+    "intranet-windows-job-runner.exe.hex",
+  ));
+  const jobRunnerCarrierText = jobRunnerCarrierBytes.toString("utf8");
+  assert.match(jobRunnerCarrierText, /^(?:[a-f0-9]{2})+\n$/u);
+  const jobRunnerExecutableBytes = Buffer.from(jobRunnerCarrierText.slice(0, -1), "hex");
   await Promise.all([
     mkdir(path.dirname(seedPath), { recursive: true }),
     mkdir(outputRoot, { recursive: true }),
     mkdir(path.join(stage, "src", "data"), { recursive: true }),
     mkdir(path.join(stage, "test-data"), { recursive: true }),
     mkdir(stageRuntimeTemp, { recursive: true }),
+    mkdir(jobRunnerPrivateDirectory, { recursive: true }),
     mkdir(path.dirname(installedNodePath), { recursive: true }),
     mkdir(path.join(installedReleaseRoot, "release"), { recursive: true }),
     mkdir(path.dirname(installedLauncherPath), { recursive: true }),
@@ -1522,14 +1695,9 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
       path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.cs"),
       installedJobRunnerSourcePath,
     ),
-    copyFile(
-      path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe"),
-      installedJobRunnerExecutablePath,
-    ),
-    copyFile(
-      path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.exe"),
-      stagedJobRunnerExecutablePath,
-    ),
+    writeFile(installedJobRunnerCarrierPath, jobRunnerCarrierBytes),
+    writeFile(stagedJobRunnerExecutablePath, jobRunnerExecutableBytes),
+    writeFile(privateJobRunnerExecutablePath, jobRunnerExecutableBytes),
     copyFile(
       path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json"),
       installedJobRunnerManifestPath,
@@ -1538,6 +1706,10 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
       path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json"),
       stagedJobRunnerManifestPath,
     ),
+    copyFile(
+      path.join(root, "config", "intranet-opencode", "bin", "intranet-windows-job-runner.manifest.json"),
+      privateJobRunnerManifestPath,
+    ),
     cp(path.join(root, "node_modules"), installedNodeModules, { recursive: true }),
     symlink(localBrowserRoot, installedBrowserRoot, "junction"),
   ]);
@@ -1545,7 +1717,7 @@ test("release smoke fake drives the real Playwright MCP launcher and headless br
   const launcherDigest = createHash("sha256").update(installedLauncher).digest("hex");
   const jobRunnerFiles = await Promise.all([
     ["config/intranet-opencode/bin/intranet-windows-job-runner.cs", installedJobRunnerSourcePath],
-    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe", installedJobRunnerExecutablePath],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", installedJobRunnerCarrierPath],
     [
       "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
       installedJobRunnerManifestPath,
@@ -2108,9 +2280,13 @@ function createPe64Fixture() {
   return bytes;
 }
 
-function createWindowsJobRunnerManifest({ sourceBytes, executableBytes }) {
+function encodeWindowsJobRunnerCarrier(executableBytes) {
+  return Buffer.from(`${executableBytes.toString("hex")}\n`, "utf8");
+}
+
+function createWindowsJobRunnerManifest({ sourceBytes, carrierBytes, executableBytes }) {
   return {
-    schemaVersion: "intranet-windows-job-runner-manifest.v1",
+    schemaVersion: "intranet-windows-job-runner-manifest.v2",
     protocolVersion: "intranet-windows-job-runner.v1",
     minimumWindows: {
       build: 14393,
@@ -2120,6 +2296,12 @@ function createWindowsJobRunnerManifest({ sourceBytes, executableBytes }) {
       path: "intranet-windows-job-runner.cs",
       bytes: sourceBytes.length,
       sha256: createHash("sha256").update(sourceBytes).digest("hex"),
+    },
+    carrier: {
+      path: "intranet-windows-job-runner.exe.hex",
+      bytes: carrierBytes.length,
+      sha256: createHash("sha256").update(carrierBytes).digest("hex"),
+      encoding: "lowercase-hex-lf-utf8.v1",
     },
     executable: {
       path: "intranet-windows-job-runner.exe",
@@ -2183,12 +2365,12 @@ async function createStagedMcpBindingFixture(t) {
     "bin",
     "intranet-windows-job-runner.cs",
   );
-  const installedJobRunnerExecutablePath = path.join(
+  const installedJobRunnerCarrierPath = path.join(
     installedReleaseRoot,
     "config",
     "intranet-opencode",
     "bin",
-    "intranet-windows-job-runner.exe",
+    "intranet-windows-job-runner.exe.hex",
   );
   const installedJobRunnerManifestPath = path.join(
     installedReleaseRoot,
@@ -2211,6 +2393,15 @@ async function createStagedMcpBindingFixture(t) {
     "bin",
     "intranet-windows-job-runner.manifest.json",
   );
+  const jobRunnerPrivateDirectory = path.join(stage, ".aiautotest-windows-job-runner");
+  const privateJobRunnerExecutablePath = path.join(
+    jobRunnerPrivateDirectory,
+    "intranet-windows-job-runner.exe",
+  );
+  const privateJobRunnerManifestPath = path.join(
+    jobRunnerPrivateDirectory,
+    "intranet-windows-job-runner.manifest.json",
+  );
   const outputRoot = path.join(stage, ".playwright-mcp");
   const configPath = path.join(stage, "opencode.json");
   const ownerPath = path.join(stage, ".aiautotest-stage-owner.json");
@@ -2226,6 +2417,7 @@ async function createStagedMcpBindingFixture(t) {
   await Promise.all([
     mkdir(path.dirname(installedLauncherPath), { recursive: true }),
     mkdir(path.dirname(stagedLauncherPath), { recursive: true }),
+    mkdir(jobRunnerPrivateDirectory, { recursive: true }),
     mkdir(outputRoot, { recursive: true }),
     mkdir(path.dirname(manifestPath), { recursive: true }),
   ]);
@@ -2234,8 +2426,10 @@ async function createStagedMcpBindingFixture(t) {
     "utf8",
   );
   const jobRunnerExecutableBytes = createPe64Fixture();
+  const jobRunnerCarrierBytes = encodeWindowsJobRunnerCarrier(jobRunnerExecutableBytes);
   const jobRunnerManifest = createWindowsJobRunnerManifest({
     sourceBytes: jobRunnerSourceBytes,
+    carrierBytes: jobRunnerCarrierBytes,
     executableBytes: jobRunnerExecutableBytes,
   });
   const jobRunnerManifestBytes = Buffer.from(
@@ -2270,10 +2464,12 @@ async function createStagedMcpBindingFixture(t) {
     writeFile(installedLauncherPath, launcherBytes),
     writeFile(stagedLauncherPath, launcherBytes),
     writeFile(installedJobRunnerSourcePath, jobRunnerSourceBytes),
-    writeFile(installedJobRunnerExecutablePath, jobRunnerExecutableBytes),
+    writeFile(installedJobRunnerCarrierPath, jobRunnerCarrierBytes),
     writeFile(installedJobRunnerManifestPath, jobRunnerManifestBytes),
     writeFile(stagedJobRunnerExecutablePath, jobRunnerExecutableBytes),
     writeFile(stagedJobRunnerManifestPath, jobRunnerManifestBytes),
+    writeFile(privateJobRunnerExecutablePath, jobRunnerExecutableBytes),
+    writeFile(privateJobRunnerManifestPath, jobRunnerManifestBytes),
     writeFile(ownerPath, `${JSON.stringify(owner)}\n`, "utf8"),
     writeFile(manifestPath, `${JSON.stringify({
       schemaVersion: "intranet-release-payload-manifest.v1",
@@ -2289,9 +2485,9 @@ async function createStagedMcpBindingFixture(t) {
           sha256: createHash("sha256").update(jobRunnerSourceBytes).digest("hex"),
         },
         {
-          path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
-          size: jobRunnerExecutableBytes.length,
-          sha256: createHash("sha256").update(jobRunnerExecutableBytes).digest("hex"),
+          path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+          size: jobRunnerCarrierBytes.length,
+          sha256: createHash("sha256").update(jobRunnerCarrierBytes).digest("hex"),
         },
         {
           path: "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
@@ -2339,23 +2535,27 @@ async function createStagedMcpBindingFixture(t) {
     environment: Object.freeze(environment),
     installedLauncherPath,
     installedJobRunnerSourcePath,
-    installedJobRunnerExecutablePath,
+    installedJobRunnerCarrierPath,
     installedJobRunnerManifestPath,
     installedNodePath,
     installedReleaseRoot,
     launcherBytes,
     launcherDigest,
     jobRunnerSourceBytes,
+    jobRunnerCarrierBytes,
     jobRunnerExecutableBytes,
     jobRunnerManifest,
     jobRunnerManifestBytes,
     jobRunnerManifestDigest,
+    jobRunnerPrivateDirectory,
     manifestPath,
     nodeModulesRoot,
     outputRoot,
     owner: Object.freeze(owner),
     ownerPath,
     playwrightCliPath,
+    privateJobRunnerExecutablePath,
+    privateJobRunnerManifestPath,
     stage,
     stagedLauncherPath,
     stagedJobRunnerExecutablePath,
@@ -2370,6 +2570,119 @@ function verifyStagedMcpFixture(fixture) {
     processPath: fixture.installedNodePath,
     stageDirectory: fixture.stage,
   });
+}
+
+async function rebindStagedMcpCarrier(fixture, carrierBytes) {
+  const runnerManifest = structuredClone(fixture.jobRunnerManifest);
+  runnerManifest.carrier.bytes = carrierBytes.length;
+  runnerManifest.carrier.sha256 = createHash("sha256").update(carrierBytes).digest("hex");
+  const runnerManifestBytes = Buffer.from(
+    `${JSON.stringify(runnerManifest, null, 2)}\n`,
+    "utf8",
+  );
+  const runnerManifestDigest = createHash("sha256").update(runnerManifestBytes).digest("hex");
+  const launcherBytes = Buffer.from(
+    fixture.launcherBytes.toString("utf8").replace(
+      fixture.jobRunnerManifestDigest,
+      runnerManifestDigest,
+    ),
+    "utf8",
+  );
+  const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
+  const payloadManifest = JSON.parse(await readFile(fixture.manifestPath, "utf8"));
+  const payloadChanges = new Map([
+    ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", launcherBytes],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", carrierBytes],
+    [
+      "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
+      runnerManifestBytes,
+    ],
+  ]);
+  for (const entry of payloadManifest.files) {
+    const bytes = payloadChanges.get(entry.path);
+    if (!bytes) continue;
+    entry.size = bytes.length;
+    entry.sha256 = createHash("sha256").update(bytes).digest("hex");
+  }
+  const supported = JSON.parse(await readFile(fixture.supportedPath, "utf8"));
+  supported.combinations[0].mcpLauncherDigest = launcherDigest;
+  supported.combinations[0].windowsJobRunnerManifestDigest = runnerManifestDigest;
+  await Promise.all([
+    writeFile(fixture.installedJobRunnerCarrierPath, carrierBytes),
+    writeFile(fixture.installedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.stagedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.privateJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.installedLauncherPath, launcherBytes),
+    writeFile(fixture.stagedLauncherPath, launcherBytes),
+    writeFile(fixture.manifestPath, `${JSON.stringify(payloadManifest)}\n`, "utf8"),
+    writeFile(fixture.supportedPath, `${JSON.stringify(supported)}\n`, "utf8"),
+  ]);
+}
+
+async function rebindStagedMcpLauncher(fixture, launcherBytes) {
+  const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
+  const payloadManifest = JSON.parse(await readFile(fixture.manifestPath, "utf8"));
+  const launcherEntry = payloadManifest.files.find(
+    ({ path: relativePath }) => relativePath === "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
+  );
+  assert.ok(launcherEntry);
+  launcherEntry.size = launcherBytes.length;
+  launcherEntry.sha256 = launcherDigest;
+  const supported = JSON.parse(await readFile(fixture.supportedPath, "utf8"));
+  supported.combinations[0].mcpLauncherDigest = launcherDigest;
+  await Promise.all([
+    writeFile(fixture.installedLauncherPath, launcherBytes),
+    writeFile(fixture.stagedLauncherPath, launcherBytes),
+    writeFile(fixture.manifestPath, `${JSON.stringify(payloadManifest)}\n`, "utf8"),
+    writeFile(fixture.supportedPath, `${JSON.stringify(supported)}\n`, "utf8"),
+  ]);
+}
+
+async function rebindStagedMcpExecutable(fixture, executableBytes) {
+  const carrierBytes = encodeWindowsJobRunnerCarrier(executableBytes);
+  const executableDigest = createHash("sha256").update(executableBytes).digest("hex");
+  const runnerManifest = structuredClone(fixture.jobRunnerManifest);
+  runnerManifest.carrier.bytes = carrierBytes.length;
+  runnerManifest.carrier.sha256 = createHash("sha256").update(carrierBytes).digest("hex");
+  runnerManifest.executable.bytes = executableBytes.length;
+  runnerManifest.executable.sha256 = executableDigest;
+  const runnerManifestBytes = Buffer.from(`${JSON.stringify(runnerManifest, null, 2)}\n`, "utf8");
+  const runnerManifestDigest = createHash("sha256").update(runnerManifestBytes).digest("hex");
+  const launcherBytes = Buffer.from(
+    fixture.launcherBytes.toString("utf8").replace(
+      fixture.jobRunnerManifestDigest,
+      runnerManifestDigest,
+    ),
+    "utf8",
+  );
+  const launcherDigest = createHash("sha256").update(launcherBytes).digest("hex");
+  const payloadManifest = JSON.parse(await readFile(fixture.manifestPath, "utf8"));
+  const payloadChanges = new Map([
+    ["config/intranet-opencode/bin/playwright-mcp-launcher.mjs", launcherBytes],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", carrierBytes],
+    ["config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json", runnerManifestBytes],
+  ]);
+  for (const entry of payloadManifest.files) {
+    const bytes = payloadChanges.get(entry.path);
+    if (!bytes) continue;
+    entry.size = bytes.length;
+    entry.sha256 = createHash("sha256").update(bytes).digest("hex");
+  }
+  const supported = JSON.parse(await readFile(fixture.supportedPath, "utf8"));
+  supported.combinations[0].mcpLauncherDigest = launcherDigest;
+  supported.combinations[0].windowsJobRunnerManifestDigest = runnerManifestDigest;
+  await Promise.all([
+    writeFile(fixture.installedJobRunnerCarrierPath, carrierBytes),
+    writeFile(fixture.stagedJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.privateJobRunnerExecutablePath, executableBytes),
+    writeFile(fixture.installedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.stagedJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.privateJobRunnerManifestPath, runnerManifestBytes),
+    writeFile(fixture.installedLauncherPath, launcherBytes),
+    writeFile(fixture.stagedLauncherPath, launcherBytes),
+    writeFile(fixture.manifestPath, `${JSON.stringify(payloadManifest)}\n`, "utf8"),
+    writeFile(fixture.supportedPath, `${JSON.stringify(supported)}\n`, "utf8"),
+  ]);
 }
 
 async function createReleaseSmokeHealerPretest({ stageDirectory, stagingRoot }) {

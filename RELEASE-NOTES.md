@@ -1,3 +1,72 @@
+# intranet-script-core 0.1.0-rc.38
+
+Rc.38 tombstone status: `LOCAL_FAILED_SOURCE_CANARY_PREFLIGHT`.
+
+Exactly one source-canary attempt returned `FAIL` with safe code
+`CANARY_PREFLIGHT_NOT_READY` and underlying blocker
+`GENERATION_OPENCODE_REGION_UNAVAILABLE` at stage `preflight`, with proxy
+inheritance mode `0`. Develop attempts remained `0`. No model or SUT calls
+occurred. The state and last-good bytes remained unchanged. No runtime staging
+entries remained after cleanup. The canary will not be rerun.
+
+`0.1.0-rc.38` is the fix-forward successor to the immutable failed rc.37
+candidate. Rc.37 is frozen because its post-build offline transition stopped;
+it is not amended or published.
+
+Rc.37 tombstone status:
+`LOCAL_FAILED_POST_BUILD_OFFLINE_TRANSITION_COMPATIBILITY`. Its source identity
+is commit `6e092da2ab2c27ffc0153e47c9f4d14bf7bf66ec`, tree
+`1fab8a7b5b6e355ee0bb72b6490e864b4fdc1267`, sole parent
+`d22ac9fdce1144f8b67bfee3b365559ee92f5b9b`, in the exact 33-commit history.
+
+The single source canary returned `PASS`. The full repository gate, two
+byte-identical builds, and release smoke also returned `PASS`. The offline
+transition then stopped at `rollback-baseline-to-candidate-pass` with outer
+code `OFFLINE_TRANSITION_DISPATCHER_FAILED` and child code
+`LIFECYCLE_ROLLBACK_RELEASE_INVALID`. Installed current remained rc.32. The
+real 5/5 validation did not start. This tombstone makes no more specific claim
+about the stopped transition.
+
+The mirror-only annotated tag object
+`feb2c1e547f7b7788088b3c2fde3d2314f2614b6` is local audit evidence only. It is
+not an authoritative tag and does not authorize a push or Release. There is no
+authoritative rc.37 tag, no push, and no GitHub Release.
+
+What changes in rc.38:
+
+- The Windows Job Runner is now a product-asset lowercase hexadecimal carrier
+  with exactly one terminal LF. The raw PE is absent from Git and from the
+  release payload.
+- Job Runner manifest v2 retains protocol v1 and binds both representations:
+  the carrier path, bytes, and SHA-256, and the decoded executable path, bytes,
+  and SHA-256. Loading also independently verifies the MZ header, PE signature,
+  AMD64 machine, PE32+ format, executable and non-DLL characteristics, and a
+  COFF timestamp of zero.
+- Carrier bytes are decoded and verified in memory. The owner marker is
+  written before any raw executable write. Each owner-bound private stage is
+  raw-only: it contains the reviewed manifest and decoded executable, never
+  the carrier.
+- Every Windows managed child receives an explicit supervisor binding. Its
+  exact two-file closure and stable file identity are checked before and after
+  use, with no sidecars. The binding has no working directory, product root, or
+  environment fallback.
+- Owned Playwright Job Runner cleanup covers success, failure, timeout, and
+  cancellation. A bounded dead-owner reaper removes only expired exact
+  closures; live, unowned, linked, or extra-content directories are preserved.
+- There is no target compiler. Decoded executable bytes come only from the
+  reviewed carrier; the private-stage raw copy is reverified before use.
+- The offline transition compatibility gate is not weakened.
+
+If all remaining validation succeeds, the expected publication set contains
+exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.38.zip`
+- `intranet-script-core-0.1.0-rc.38.zip.sha256`
+- `intranet-script-core-0.1.0-rc.38.build-receipt.json`
+
+The real 5/5 validation has not yet run. No rc.38 publication claim is made
+here.
+
 # intranet-script-core 0.1.0-rc.37
 
 `0.1.0-rc.37` is the fix-forward successor to the immutable failed rc.36

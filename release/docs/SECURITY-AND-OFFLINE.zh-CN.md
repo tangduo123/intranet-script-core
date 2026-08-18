@@ -55,6 +55,21 @@ Windows 子进程由随包发布、manifest 与 SHA-256 双重绑定的第一方
 provider、目标 URL 或代理值固化进产品。该能力要求 Windows 10 build 14393 或 Windows Server
 2016 及以上 x64 系统，doctor 在任何 OpenCode/模型进程启动前完成能力和字节身份验证。
 
+产品 ZIP 与安装目录不携带原始 Job Runner PE，只携带 UTF-8 文本载体
+`config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex`。载体必须是连续的小写十六进制
+字节对并且只以一个 LF 结尾；manifest v2 同时固定载体的路径、编码、长度、SHA-256，以及解码后
+`.exe` 的长度、SHA-256、x64 PE32+ 身份。载体与其他第一方文本一样接受完整 purity 扫描，不存在
+第一方原始 PE 的扫描例外。
+
+doctor 和生成流程先在内存中严格解码并校验载体；只有本次隔离 stage 的 owner marker 建立后，
+原始 PE 才会写入该私有 stage。launcher 旁的私有闭包包含 launcher、manifest 和解码后的 `.exe`；
+同一 stage 的 `.aiautotest-windows-job-runner` 目录严格只包含相同 manifest 与相同 `.exe` 两个普通、
+单链接文件。两个位置必须逐字节一致，两个位置都不得残留载体；安装目录则必须只有载体而不得出现
+原始 `.exe`。任何额外文件、链接、摘要漂移、非规范载体、解码差异或 launcher/manifest 绑定差异
+都会在启动受控子进程前失败关闭。隔离 stage 清理会删除这些原始 PE，正常完成时 `finally` 立即
+删除；强杀、掉电等异常中断留下的 stage 由后续 owner-bound reaper 回收，回收完成前绝不复用。
+不得把原始 PE 复制回安装目录、Release payload、备份或诊断材料。
+
 ## 被测系统 URL
 
 安装和 setup 不接收被测系统 URL。URL 由用户在 loopback 页面中为当前项目/服务会话设置，
@@ -74,6 +89,10 @@ provider、目标 URL 或代理值固化进产品。该能力要求 Windows 10 b
 安装包包含运行本机服务、Playwright 和浏览器所需的闭包。Lifecycle 不运行包管理器或下载器。
 在没有公网时，model-off 操作和已生成脚本的本地管理仍可工作；新的脚本生成是否可用取决于
 使用方配置的 OpenCode 服务。
+
+Job Runner 载体的校验与解码也是纯本地、model-off 操作：不调用编译器，不重新构建 PE，也不
+下载任何依赖。离线安装获得的载体、manifest 和 launcher 已包含完成内存解码、私有 stage
+materialization 与身份校验所需的全部字节。
 
 应用没有发出请求不等于操作系统级网络隔离。需要正式离线证明时，由环境所有者在产品之外
 配置 OS 网络策略并保存证据；本产品不自动宣称该外部门已通过。

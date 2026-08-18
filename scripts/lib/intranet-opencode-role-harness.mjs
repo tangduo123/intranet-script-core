@@ -134,6 +134,7 @@ export function createManagedOfficialRoleHarness({
   fixtureRef,
   roleDefinitions,
   stagingRoot,
+  windowsJobRunnerDirectory,
   command,
   prefixArgs = [],
   argsContractDigest,
@@ -154,6 +155,7 @@ export function createManagedOfficialRoleHarness({
     fixtureRef,
     roleDefinitions,
     stagingRoot,
+    windowsJobRunnerDirectory,
     command,
     prefixArgs,
     argsContractDigest,
@@ -346,6 +348,7 @@ async function executeRole({
       command: fixed.command,
       args: [...fixed.prefixArgs, role, normalized.generationRequestId, normalized.inputDigest],
       cwd,
+      windowsJobRunnerDirectory: fixed.windowsJobRunnerDirectory,
       env,
       timeoutMs: remaining,
       signal: normalized.signal,
@@ -726,6 +729,7 @@ function validateFixedConfiguration({
   fixtureRef,
   roleDefinitions,
   stagingRoot,
+  windowsJobRunnerDirectory,
   command,
   prefixArgs,
   argsContractDigest,
@@ -746,6 +750,11 @@ function validateFixedConfiguration({
   if (!areValidRoleDefinitions(roleDefinitions)) throw new TypeError("roleDefinitions are invalid");
   if (typeof stagingRoot !== "string" || !stagingRoot.trim()) {
     throw new TypeError("stagingRoot must be a non-empty string");
+  }
+  if (typeof windowsJobRunnerDirectory !== "string"
+    || !path.isAbsolute(windowsJobRunnerDirectory)
+    || path.normalize(windowsJobRunnerDirectory) !== windowsJobRunnerDirectory) {
+    throw new TypeError("windowsJobRunnerDirectory must be a normalized absolute path");
   }
   if (typeof command !== "string" || !command.trim()) throw new TypeError("command must be a non-empty string");
   if (!Array.isArray(prefixArgs) || prefixArgs.some((value) => typeof value !== "string")) {
@@ -784,6 +793,7 @@ function validateFixedConfiguration({
     fixtureRef,
     roleDefinitions,
     stagingRoot,
+    windowsJobRunnerDirectory,
     command,
     prefixArgs,
     argsContractDigest,
@@ -801,6 +811,7 @@ function validateFixedConfiguration({
     fixtureRef: clone(fixtureRef),
     roleDefinitions: clone(roleDefinitions),
     stagingRoot,
+    windowsJobRunnerDirectory,
     command,
     prefixArgs: [...prefixArgs],
     argsContractDigest,
@@ -824,6 +835,7 @@ function bindingDescriptor({
   fixtureRef,
   roleDefinitions,
   stagingRoot,
+  windowsJobRunnerDirectory,
   command,
   prefixArgs = [],
   argsContractDigest,
@@ -841,6 +853,7 @@ function bindingDescriptor({
     fixtureRef: clone(fixtureRef),
     roleDefinitions: clone(roleDefinitions),
     stagingRoot: String(stagingRoot || ""),
+    windowsJobRunnerDirectory: String(windowsJobRunnerDirectory || ""),
     command: String(command || ""),
     prefixArgs: [...prefixArgs],
     argsContractDigest: String(argsContractDigest || ""),

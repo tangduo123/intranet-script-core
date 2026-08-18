@@ -431,7 +431,7 @@ test("MVP1 的入口、模块与资产集合不能由允许清单自行缩减", 
   }
 });
 
-test("MVP1 生产闭包包含精确的 Windows Job Runner 源码、二进制与清单", async (t) => {
+test("MVP1 生产闭包包含精确的 Windows Job Runner 源码、载体与清单", async (t) => {
   const fixture = await createFixture(t);
   const modulePaths = [
     "scripts/intranet-control-center.mjs",
@@ -447,7 +447,7 @@ test("MVP1 生产闭包包含精确的 Windows Job Runner 源码、二进制与�
     "config/intranet-opencode-supported-combinations.json",
     "config/intranet-opencode/bin/playwright-mcp-launcher.mjs",
     "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
-    "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
     "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
     "config/intranet-opencode/opencode.json.template",
     "config/intranet-opencode/prompts/playwright-test-generator.md",

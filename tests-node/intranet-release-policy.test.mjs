@@ -68,7 +68,7 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
     "scripts/intranet-lifecycle-cli.mjs",
     "scripts/intranet-release-purity.mjs",
     "config/intranet-opencode/bin/intranet-windows-job-runner.cs",
-    "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
     "config/intranet-opencode/bin/intranet-windows-job-runner.manifest.json",
     "runtime/node/node.exe",
     "node_modules/@playwright/test",
@@ -99,7 +99,7 @@ test("the canonical release policy freezes the exact product, runtime, legal, an
   );
   for (const [id, fileName] of [
     ["asset-windows-job-runner-source", "intranet-windows-job-runner.cs"],
-    ["asset-windows-job-runner-binary", "intranet-windows-job-runner.exe"],
+    ["asset-windows-job-runner-carrier", "intranet-windows-job-runner.exe.hex"],
     ["asset-windows-job-runner-manifest", "intranet-windows-job-runner.manifest.json"],
   ]) {
     const productPath = `config/intranet-opencode/bin/${fileName}`;

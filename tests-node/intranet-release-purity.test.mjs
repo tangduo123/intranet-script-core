@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFile,
@@ -25,6 +26,11 @@ const verifierPath = fileURLToPath(
 const vendorExceptionManifestPath = fileURLToPath(
   new URL("../release/vendor-exceptions.json", import.meta.url),
 );
+const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
+const windowsJobRunnerCarrierPath = fileURLToPath(
+  new URL("../config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex", import.meta.url),
+);
+const IMMUTABLE_RC32_COMMIT = "205a085568c511e3d127b84a3e9ed110d4bc925e";
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -76,6 +82,39 @@ async function vendorExceptionManifestEntry() {
     role: "dependency-manifest",
     sourceId: "release-vendor-exceptions",
   };
+}
+
+function readImmutableRc32File(relativePath) {
+  const result = spawnSync("git", ["show", `${IMMUTABLE_RC32_COMMIT}:${relativePath}`], {
+    cwd: repositoryRoot,
+    encoding: null,
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, String(result.stderr || ""));
+  return result.stdout;
+}
+
+async function importImmutableRc32Verifier(t) {
+  const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), "intra-purity-rc32-"));
+  t.after(() => rm(isolatedRoot, { recursive: true, force: true }));
+  const scriptsRoot = path.join(isolatedRoot, "scripts");
+  const releaseRoot = path.join(isolatedRoot, "release");
+  await Promise.all([
+    mkdir(scriptsRoot, { recursive: true }),
+    mkdir(releaseRoot, { recursive: true }),
+  ]);
+  const immutableVerifierPath = path.join(scriptsRoot, "intranet-release-purity.mjs");
+  await Promise.all([
+    writeFile(
+      immutableVerifierPath,
+      readImmutableRc32File("scripts/intranet-release-purity.mjs"),
+    ),
+    writeFile(
+      path.join(releaseRoot, "vendor-exceptions.json"),
+      readImmutableRc32File("release/vendor-exceptions.json"),
+    ),
+  ]);
+  return import(`${pathToFileURL(immutableVerifierPath).href}?rc32=${Date.now()}`);
 }
 
 test("the deployable verifier and manifest run from an isolated directory without node_modules", async (t) => {
@@ -451,12 +490,12 @@ test("product-authored state cannot be hidden under the reserved runtime root", 
   );
 });
 
-test("the exact first-party Windows job runner binary is the only non-UTF-8 product asset", () => {
+test("the first-party Windows job runner carrier passes the normal product text scan", () => {
   const exactEntry = {
-    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
-    bytes: Buffer.from([0x4d, 0x5a, 0xff, 0x00]),
+    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+    bytes: Buffer.from("4d5a00ff\n", "utf8"),
     role: "product-asset",
-    sourceId: "asset-windows-job-runner-binary",
+    sourceId: "asset-windows-job-runner-carrier",
   };
 
   const receipt = verifyIntranetReleasePurity([exactEntry]);
@@ -465,20 +504,51 @@ test("the exact first-party Windows job runner binary is the only non-UTF-8 prod
   assert.equal(receipt.entryCount, 1);
 });
 
-test("Windows job runner binary text-scan exception is bound to path, role, and source id", () => {
+test("a first-party Windows job runner PE is rejected by the normal product text scan", () => {
   const exactEntry = {
     path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
     bytes: Buffer.from([0x4d, 0x5a, 0xff, 0x00]),
     role: "product-asset",
     sourceId: "asset-windows-job-runner-binary",
   };
-  for (const entry of [
-    { ...exactEntry, path: "config/intranet-opencode/bin/intranet-windows-job-runner-copy.exe" },
-    { ...exactEntry, role: "product-module" },
-    { ...exactEntry, sourceId: "asset-windows-job-runner-binary-copy" },
-  ]) {
+  assert.throws(
+    () => verifyIntranetReleasePurity([exactEntry]),
+    (error) => {
+      assert.deepEqual(error.violations.map(({ code }) => code), [
+        "PRODUCT_TEXT_ENCODING_INVALID",
+      ]);
+      return true;
+    },
+  );
+});
+
+test("the current verifier preserves the immutable published rc32 carrier receipt contract", async (t) => {
+  const immutable = await importImmutableRc32Verifier(t);
+  const carrierBytes = await readFile(windowsJobRunnerCarrierPath);
+  const carrierEntry = {
+    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe.hex",
+    bytes: carrierBytes,
+    role: "product-asset",
+    sourceId: "asset-windows-job-runner-carrier",
+  };
+
+  assert.deepEqual(
+    verifyIntranetReleasePurity([carrierEntry]),
+    immutable.verifyIntranetReleasePurity([carrierEntry]),
+  );
+
+  const encoded = carrierBytes.toString("utf8");
+  assert.match(encoded, /^(?:[a-f0-9]{2})+\n$/u);
+  const rawEntry = {
+    path: "config/intranet-opencode/bin/intranet-windows-job-runner.exe",
+    bytes: Buffer.from(encoded.slice(0, -1), "hex"),
+    role: "product-asset",
+    sourceId: "asset-windows-job-runner-binary",
+  };
+  assert.equal(rawEntry.bytes.length, 18_944);
+  for (const verifier of [verifyIntranetReleasePurity, immutable.verifyIntranetReleasePurity]) {
     assert.throws(
-      () => verifyIntranetReleasePurity([entry]),
+      () => verifier([rawEntry]),
       (error) => {
         assert.deepEqual(error.violations.map(({ code }) => code), [
           "PRODUCT_TEXT_ENCODING_INVALID",

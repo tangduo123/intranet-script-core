@@ -307,12 +307,6 @@ function isExactSelfVerifierEntry(entry) {
     && entry.sourceId === "release-purity-verifier";
 }
 
-function isExactWindowsJobRunnerBinaryEntry(entry) {
-  return entry.path === "config/intranet-opencode/bin/intranet-windows-job-runner.exe"
-    && entry.role === "product-asset"
-    && entry.sourceId === "asset-windows-job-runner-binary";
-}
-
 function hasResiduePath(entry) {
   const path = String(entry.path || "").toLowerCase();
   const sourceId = String(entry.sourceId || "").toLowerCase();
@@ -412,7 +406,6 @@ function scanProductContent(entries, vendorExceptionManifest) {
   const violations = [];
   for (const entry of entries) {
     if (isExactSelfVerifierEntry(entry)
-      || isExactWindowsJobRunnerBinaryEntry(entry)
       || hasExactVendorManifestPayloadEntry([entry], vendorExceptionManifest)) {
       continue;
     }
