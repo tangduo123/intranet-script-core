@@ -6269,6 +6269,669 @@ test("an unknown generation failure keeps only its safe governance reference", a
   assert.equal(JSON.stringify(generated.body).includes("private"), false);
 });
 
+test("unauthorized OpenCode export tools expose only one fixed safe failure contract", async (t) => {
+  const combination = fixtureCombination();
+  const secret = "TOP-SECRET-UNAUTHORIZED-EXPORT-TOOL";
+  const uppercaseSecret = "TOP_SECRET_UNAUTHORIZED_EXPORT_TOOL";
+  const harness = await createHarness(t, {
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ok: true,
+          ready: true,
+          blockers: [],
+          combination,
+          supportedCombination: combination,
+          doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+        };
+      },
+      async develop() {
+        const error = new Error(`unauthorized ${secret} at C:\\private\\${secret}.txt`);
+        error.status = 409;
+        error.code = "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED";
+        error.stdoutBytes = 321;
+        error.stderrBytes = 123;
+        error.details = {
+          eventIndex: 7,
+          predicate: "TOOL_NAME_UNAUTHORIZED",
+          statusCategory: "completed",
+          blocker: uppercaseSecret,
+          triggerCode: uppercaseSecret,
+          blockers: [uppercaseSecret],
+          role: "planner",
+          stage: "role-run",
+          tool: secret,
+          input: { password: secret },
+          output: secret,
+          error: secret,
+          secret,
+        };
+        throw error;
+      },
+      async validate({ output }) {
+        return output;
+      },
+    },
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-safe-unauthorized-tool-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
+    headers: projectHeaders,
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+  const persistedStateText = await readFile(
+    path.join(harness.workspaceRoot, "data", "intranet-workbench-state.json"),
+    "utf8",
+  );
+  const persistedState = JSON.parse(persistedStateText);
+  const expectedDetails = {
+    eventIndex: 7,
+    predicate: "TOOL_NAME_UNAUTHORIZED",
+    statusCategory: "completed",
+  };
+
+  assert.deepEqual(
+    [generated.status, generated.body.code, generated.body.message],
+    [
+      502,
+      "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED",
+      "OpenCode role export contained an unconfigured tool.",
+    ],
+  );
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "agent-flow");
+  assert.match(diagnostics.auditId, /^AUD-\d{6}$/u);
+  assert.deepEqual(listed.body.scriptVersions, []);
+  assert.deepEqual(persistedState.scriptVersions, {});
+
+  const auditFailure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  const outboxFailure = governance.body.outbox.find(({ auditId }) => auditId === auditFailure.id);
+  const stateAuditFailure = persistedState.audit.find(({ id }) => id === auditFailure.id);
+  const stateOutboxFailure = persistedState.outbox.find(({ auditId }) => auditId === auditFailure.id);
+  for (const failure of [auditFailure, outboxFailure, stateAuditFailure, stateOutboxFailure]) {
+    assert.equal(failure.failureCode, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+    assert.equal(failure.failurePhase, "agent-flow");
+    assert.deepEqual(failure.failureDetails, expectedDetails);
+    assert.deepEqual(failure.processBytes, { stderr: 0, stdout: 0 });
+  }
+  for (const [surface, observable] of [
+    ["HTTP response", JSON.stringify(generated.body)],
+    ["governance audit and outbox", JSON.stringify(governance.body)],
+    ["persisted state", persistedStateText],
+  ]) {
+    assert.equal(observable.includes(secret), false, surface);
+    assert.equal(observable.includes(uppercaseSecret), false, surface);
+    assert.equal(observable.includes("private"), false, surface);
+  }
+});
+
+test("unauthorized OpenCode export tool diagnostics reject unreachable lifecycle combinations", async (t) => {
+  const combination = fixtureCombination();
+  for (const [name, details] of [
+    ["invalid-status", {
+      eventIndex: 1,
+      predicate: "TOOL_NAME_UNAUTHORIZED",
+      statusCategory: "invalid",
+    }],
+    ["wrong-predicate", {
+      eventIndex: 1,
+      predicate: "TOOL_STATE_ERROR",
+      statusCategory: "error",
+    }],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const harness = await createHarness(subtest, {
+        scriptDevelopment: {
+          async doctor() {
+            return {
+              ok: true,
+              ready: true,
+              blockers: [],
+              combination,
+              supportedCombination: combination,
+              doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+            };
+          },
+          async develop() {
+            const error = new Error("TOP-SECRET-UNREACHABLE-UNAUTHORIZED-TOOL");
+            error.status = 502;
+            error.code = "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED";
+            error.details = details;
+            throw error;
+          },
+          async validate({ output }) {
+            return output;
+          },
+        },
+        generationProfiles: [fixtureProfile()],
+      });
+      const task = await createDataReadyTask(harness.url);
+
+      const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+        method: "POST",
+        headers: {
+          ...projectHeaders,
+          "Idempotency-Key": `generation-unauthorized-unreachable-${name}-0001`,
+        },
+        body: JSON.stringify({
+          expectedTaskVersion: task.version,
+          expectedTaskDigest: task.digest,
+          profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+        }),
+      });
+      const governance = await requestJson(harness.url, "/api/intranet/governance", {
+        headers: projectHeaders,
+      });
+      const { diagnostics, ...httpDetails } = generated.body.details;
+      const auditFailure = governance.body.audit.find(({ eventType }) => (
+        eventType === "script-version.generation-failed"
+      ));
+      const outboxFailure = governance.body.outbox.find(({ auditId }) => auditId === auditFailure.id);
+
+      assert.deepEqual(httpDetails, {});
+      assert.deepEqual(auditFailure.failureDetails, {});
+      assert.deepEqual(outboxFailure.failureDetails, {});
+      assert.equal(diagnostics.phase, "agent-flow");
+    });
+  }
+});
+
+test("OpenCode role tool failures retain a bounded error-tool count without generic detail bleed", async (t) => {
+  const combination = fixtureCombination();
+  const secret = "TOP-SECRET-ROLE-TOOL-FAILURE";
+  const uppercaseSecret = "TOP_SECRET_ROLE_TOOL_FAILURE";
+  const harness = await createHarness(t, {
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ok: true,
+          ready: true,
+          blockers: [],
+          combination,
+          supportedCombination: combination,
+          doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+        };
+      },
+      async develop() {
+        const error = new Error(`role tool failed with ${secret}`);
+        error.status = 502;
+        error.code = "GENERATION_OPENCODE_ROLE_TOOL_FAILED";
+        error.details = {
+          errorClass: "tool-execution",
+          errorToolPartCount: 2,
+          eventIndex: 3,
+          predicate: "TOOL_INPUT_INVALID",
+          role: "healer",
+          statusCategory: "completed",
+          toolClass: "file-edit",
+          blocker: uppercaseSecret,
+          triggerCode: uppercaseSecret,
+          blockers: [uppercaseSecret],
+          stage: "role-run",
+          tool: secret,
+          input: { token: secret },
+          output: secret,
+          error: secret,
+        };
+        throw error;
+      },
+      async validate({ output }) {
+        return output;
+      },
+    },
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-safe-role-tool-failed-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+  const expectedDetails = {
+    errorClass: "tool-execution",
+    errorToolPartCount: 2,
+    eventIndex: 3,
+    predicate: "TOOL_INPUT_INVALID",
+    role: "healer",
+    statusCategory: "completed",
+    toolClass: "file-edit",
+  };
+
+  assert.deepEqual([generated.status, generated.body.code], [502, "GENERATION_OPENCODE_ROLE_TOOL_FAILED"]);
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "agent-flow");
+  const failure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  assert.deepEqual(failure.failureDetails, expectedDetails);
+  assert.deepEqual(failure.processBytes, { stderr: 0, stdout: 0 });
+  for (const observable of [JSON.stringify(generated.body), JSON.stringify(governance.body)]) {
+    assert.equal(observable.includes(secret), false);
+    assert.equal(observable.includes(uppercaseSecret), false);
+  }
+});
+
+test("native OpenCode role tool errors retain bounded recovery evidence across every public surface", async (t) => {
+  const combination = fixtureCombination();
+  const secret = "TOP-SECRET-NATIVE-ROLE-TOOL-ERROR";
+  const uppercaseSecret = "TOP_SECRET_NATIVE_ROLE_TOOL_ERROR";
+  const harness = await createHarness(t, {
+    scriptDevelopment: {
+      async doctor() {
+        return {
+          ok: true,
+          ready: true,
+          blockers: [],
+          combination,
+          supportedCombination: combination,
+          doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+        };
+      },
+      async develop() {
+        const error = new Error(`native role failure ${secret}`);
+        error.status = 409;
+        error.code = "GENERATION_OPENCODE_ROLE_TOOL_FAILED";
+        error.details = {
+          attempts: [
+            {
+              attempt: 1,
+              errorClass: "write-failed",
+              role: "generator",
+              toolClass: "generator-write",
+            },
+            {
+              attempt: 2,
+              errorClass: "navigation-unreachable",
+              role: "planner",
+              toolClass: "browser-navigation",
+            },
+            {
+              attempt: 3,
+              role: "planner",
+              errorClass: "assertion-not-satisfied",
+              toolClass: "browser-assertion",
+            },
+          ],
+          downstreamRolesStarted: 0,
+          errorClass: "assertion-not-satisfied",
+          errorToolPartCount: 2,
+          eventIndex: 5,
+          predicate: "TOOL_STATE_ERROR",
+          recoveryAttempted: true,
+          role: "planner",
+          roleAttempt: 3,
+          secondaryFailureCodes: [
+            "GENERATION_TOOL_IDENTITY_CHANGED",
+            uppercaseSecret,
+            "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+            "GENERATION_TOOL_IDENTITY_CHANGED",
+          ],
+          statusCategory: "error",
+          toolClass: "browser-assertion",
+          blocker: uppercaseSecret,
+          stage: "role-run",
+          error: secret,
+          input: { token: secret },
+          output: secret,
+          tool: secret,
+        };
+        throw error;
+      },
+      async validate({ output }) {
+        return output;
+      },
+    },
+    generationProfiles: [fixtureProfile()],
+  });
+  const task = await createDataReadyTask(harness.url);
+
+  const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": "generation-native-role-tool-error-0001" },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
+  const listed = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/script-versions`, {
+    headers: projectHeaders,
+  });
+  const governance = await requestJson(harness.url, "/api/intranet/governance", {
+    headers: projectHeaders,
+  });
+  const persistedStateText = await readFile(
+    path.join(harness.workspaceRoot, "data", "intranet-workbench-state.json"),
+    "utf8",
+  );
+  const persistedState = JSON.parse(persistedStateText);
+  const expectedDetails = {
+    attempts: [
+      {
+        attempt: 1,
+        errorClass: "write-failed",
+        role: "generator",
+        toolClass: "generator-write",
+      },
+      {
+        attempt: 2,
+        errorClass: "navigation-unreachable",
+        role: "planner",
+        toolClass: "browser-navigation",
+      },
+      {
+        attempt: 3,
+        errorClass: "assertion-not-satisfied",
+        role: "planner",
+        toolClass: "browser-assertion",
+      },
+    ],
+    downstreamRolesStarted: 0,
+    errorClass: "assertion-not-satisfied",
+    errorToolPartCount: 2,
+    eventIndex: 5,
+    predicate: "TOOL_STATE_ERROR",
+    recoveryAttempted: true,
+    role: "planner",
+    roleAttempt: 3,
+    secondaryFailureCodes: [
+      "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
+      "GENERATION_TOOL_IDENTITY_CHANGED",
+    ],
+    statusCategory: "error",
+    toolClass: "browser-assertion",
+  };
+
+  assert.deepEqual(
+    [generated.status, generated.body.code, generated.body.message],
+    [
+      502,
+      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      "An OpenCode role tool reported an execution failure.",
+    ],
+  );
+  const { diagnostics, ...httpDetails } = generated.body.details;
+  assert.deepEqual(httpDetails, expectedDetails);
+  assert.equal(diagnostics.phase, "agent-flow");
+  assert.deepEqual(listed.body.scriptVersions, []);
+  assert.deepEqual(persistedState.scriptVersions, {});
+  const auditFailure = governance.body.audit.find(({ eventType }) => (
+    eventType === "script-version.generation-failed"
+  ));
+  const outboxFailure = governance.body.outbox.find(({ auditId }) => auditId === auditFailure.id);
+  const stateAuditFailure = persistedState.audit.find(({ id }) => id === auditFailure.id);
+  const stateOutboxFailure = persistedState.outbox.find(({ auditId }) => auditId === auditFailure.id);
+  for (const failure of [auditFailure, outboxFailure, stateAuditFailure, stateOutboxFailure]) {
+    assert.deepEqual(failure.failureDetails, expectedDetails);
+    assert.deepEqual(failure.processBytes, { stderr: 0, stdout: 0 });
+  }
+  for (const observable of [
+    JSON.stringify(generated.body),
+    JSON.stringify(governance.body),
+    persistedStateText,
+  ]) {
+    assert.equal(observable.includes(secret), false);
+    assert.equal(observable.includes(uppercaseSecret), false);
+  }
+});
+
+test("role tool recovery evidence accepts the runtime maximum and rejects overbound or mismatched histories", async (t) => {
+  const combination = fixtureCombination();
+  const attempt = (number, role, errorClass, toolClass) => ({
+    attempt: number,
+    errorClass,
+    role,
+    toolClass,
+  });
+  const validPrefix = [
+    attempt(1, "healer", "test-failed", "test-run"),
+    attempt(2, "generator", "write-failed", "generator-write"),
+    attempt(3, "planner", "navigation-unreachable", "browser-navigation"),
+  ];
+  const matchingFourth = attempt(4, "planner", "assertion-not-satisfied", "browser-assertion");
+  const cases = [
+    {
+      name: "runtime-role-attempt-four",
+      attempts: [...validPrefix, matchingFourth],
+      roleAttempt: 4,
+      expectedAttempts: [...validPrefix, matchingFourth],
+    },
+    {
+      name: "role-attempt-over-runtime-limit",
+      attempts: [...validPrefix, { ...matchingFourth, attempt: 5 }],
+      roleAttempt: 5,
+      expectedAttempts: null,
+    },
+    {
+      name: "history-attempt-over-runtime-limit",
+      attempts: [
+        attempt(5, "generator", "write-failed", "generator-write"),
+        matchingFourth,
+      ],
+      roleAttempt: 4,
+      expectedAttempts: null,
+    },
+    {
+      name: "attempt-history-over-persistence-limit",
+      attempts: [
+        attempt(1, "healer", "test-failed", "test-run"),
+        attempt(1, "generator", "write-failed", "generator-write"),
+        attempt(2, "planner", "navigation-unreachable", "browser-navigation"),
+        attempt(2, "generator", "timeout", "generator-write"),
+        attempt(3, "healer", "write-failed", "file-edit"),
+        attempt(3, "planner", "navigation-invalid", "browser-navigation"),
+        matchingFourth,
+      ],
+      roleAttempt: 4,
+      expectedAttempts: null,
+    },
+    {
+      name: "last-attempt-does-not-match-top-level-failure",
+      attempts: [
+        ...validPrefix.slice(0, 2),
+        attempt(3, "planner", "navigation-unreachable", "browser-navigation"),
+      ],
+      roleAttempt: 3,
+      expectedAttempts: null,
+    },
+  ];
+
+  for (const contract of cases) {
+    await t.test(contract.name, async (subtest) => {
+      const harness = await createHarness(subtest, {
+        scriptDevelopment: {
+          async doctor() {
+            return {
+              ok: true,
+              ready: true,
+              blockers: [],
+              combination,
+              supportedCombination: combination,
+              doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+            };
+          },
+          async develop() {
+            const error = new Error("TOP-SECRET-RECOVERY-HISTORY");
+            error.status = 502;
+            error.code = "GENERATION_OPENCODE_ROLE_TOOL_FAILED";
+            error.details = {
+              attempts: contract.attempts,
+              downstreamRolesStarted: 0,
+              errorClass: "assertion-not-satisfied",
+              errorToolPartCount: 1,
+              eventIndex: 4,
+              predicate: "TOOL_STATE_ERROR",
+              recoveryAttempted: true,
+              role: "planner",
+              roleAttempt: contract.roleAttempt,
+              statusCategory: "error",
+              toolClass: "browser-assertion",
+            };
+            throw error;
+          },
+          async validate({ output }) {
+            return output;
+          },
+        },
+        generationProfiles: [fixtureProfile()],
+      });
+      const task = await createDataReadyTask(harness.url);
+
+      const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+        method: "POST",
+        headers: {
+          ...projectHeaders,
+          "Idempotency-Key": `generation-role-recovery-${contract.name}-0001`,
+        },
+        body: JSON.stringify({
+          expectedTaskVersion: task.version,
+          expectedTaskDigest: task.digest,
+          profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+        }),
+      });
+      const governance = await requestJson(harness.url, "/api/intranet/governance", {
+        headers: projectHeaders,
+      });
+      const baseDetails = {
+        downstreamRolesStarted: 0,
+        errorClass: "assertion-not-satisfied",
+        errorToolPartCount: 1,
+        eventIndex: 4,
+        predicate: "TOOL_STATE_ERROR",
+        recoveryAttempted: true,
+        role: "planner",
+        statusCategory: "error",
+        toolClass: "browser-assertion",
+      };
+      const expectedDetails = contract.expectedAttempts
+        ? {
+            ...baseDetails,
+            attempts: contract.expectedAttempts,
+            roleAttempt: contract.roleAttempt,
+          }
+        : baseDetails;
+      const { diagnostics, ...httpDetails } = generated.body.details;
+      const failure = governance.body.audit.find(({ eventType }) => (
+        eventType === "script-version.generation-failed"
+      ));
+
+      assert.deepEqual(httpDetails, expectedDetails);
+      assert.deepEqual(failure.failureDetails, expectedDetails);
+      assert.equal(diagnostics.phase, "agent-flow");
+      assert.equal(JSON.stringify(generated.body).includes("TOP-SECRET-RECOVERY-HISTORY"), false);
+    });
+  }
+});
+
+test("OpenCode role tool failure diagnostics reject every unreachable predicate and status mix", async (t) => {
+  const combination = fixtureCombination();
+  const invalidCombinations = [
+    ["repair-with-error-status", "TOOL_INPUT_INVALID", "error", "tool-execution", "file-edit"],
+    ["repair-with-nonexecution-class", "TOOL_INPUT_INVALID", "completed", "timeout", "file-edit"],
+    ["tool-error-with-completed-status", "TOOL_STATE_ERROR", "completed", "write-failed", "file-edit"],
+    ["generic-predicate", "TOOL_STATE_INVALID", "error", "write-failed", "file-edit"],
+    ["tool-error-with-wrong-class", "TOOL_STATE_ERROR", "error", "tool-execution", "file-edit"],
+    ["tool-error-with-static-validation", "TOOL_STATE_ERROR", "error", "static-validation", "file-edit"],
+    ["setup-error-uses-another-code", "TOOL_STATE_ERROR", "error", "target-bootstrap", "setup"],
+  ];
+  for (const [name, predicate, statusCategory, errorClass, toolClass] of invalidCombinations) {
+    await t.test(name, async (subtest) => {
+      const harness = await createHarness(subtest, {
+        scriptDevelopment: {
+          async doctor() {
+            return {
+              ok: true,
+              ready: true,
+              blockers: [],
+              combination,
+              supportedCombination: combination,
+              doctorReceipt: sealFixtureDoctorReceipt(fixtureDoctorReceipt(combination)),
+            };
+          },
+          async develop() {
+            const error = new Error("TOP-SECRET-ROLE-TOOL-COMBINATION");
+            error.status = 502;
+            error.code = "GENERATION_OPENCODE_ROLE_TOOL_FAILED";
+            error.details = {
+              attempts: [{
+                attempt: 1,
+                errorClass: "tool-execution",
+                role: "healer",
+                toolClass: "file-edit",
+              }],
+              downstreamRolesStarted: 0,
+              errorClass,
+              errorToolPartCount: 1,
+              eventIndex: 2,
+              predicate,
+              recoveryAttempted: true,
+              role: "healer",
+              roleAttempt: 2,
+              secondaryFailureCodes: ["GENERATION_TOOL_IDENTITY_CHANGED"],
+              statusCategory,
+              toolClass,
+            };
+            throw error;
+          },
+          async validate({ output }) {
+            return output;
+          },
+        },
+        generationProfiles: [fixtureProfile()],
+      });
+      const task = await createDataReadyTask(harness.url);
+
+      const generated = await requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+        method: "POST",
+        headers: {
+          ...projectHeaders,
+          "Idempotency-Key": `generation-role-tool-invalid-${name}-0001`,
+        },
+        body: JSON.stringify({
+          expectedTaskVersion: task.version,
+          expectedTaskDigest: task.digest,
+          profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+        }),
+      });
+      const governance = await requestJson(harness.url, "/api/intranet/governance", {
+        headers: projectHeaders,
+      });
+      const { diagnostics, ...httpDetails } = generated.body.details;
+      const failure = governance.body.audit.find(({ eventType }) => (
+        eventType === "script-version.generation-failed"
+      ));
+
+      assert.deepEqual(httpDetails, {});
+      assert.deepEqual(failure.failureDetails, {});
+      assert.equal(diagnostics.phase, "agent-flow");
+    });
+  }
+});
+
 test("target-bootstrap role-tool diagnostics retain only reviewed metadata across HTTP and governance", async (t) => {
   const combination = fixtureCombination();
   const adapter = createOpenCodeGenerationAdapter({

@@ -2374,6 +2374,503 @@ test("generation gives each failed role one fresh-stage recovery attempt", async
   assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
 });
 
+test("generation recovers once from an exact OpenCode invalid wrapper for an allowed role tool", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const secret = "TOP-SECRET-OFFICIAL-INVALID-ARGUMENT";
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      return appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool: "playwright-test_planner_setup_page",
+      });
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(new Set(generationStages).size, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 1);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+  assert.equal(
+    prepared.harness.calls.some(({ options }) => String(options.stdin || "").includes(secret)),
+    false,
+  );
+});
+
+test("generation accepts an exact official invalid-wrapper error at the 64 KiB UTF-8 boundary", async (t) => {
+  let plannerExportCount = 0;
+  const boundaryError = "x".repeat(64 * 1024);
+  assert.equal(Buffer.byteLength(boundaryError, "utf8"), 64 * 1024);
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      return appendOfficialInvalidToolPart(result, {
+        error: boundaryError,
+        tool: "playwright-test_planner_setup_page",
+      });
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 1);
+  assert.equal(JSON.stringify(output).includes(boundaryError), false);
+});
+
+test("generation rejects a multibyte invalid-wrapper error beyond the 64 KiB UTF-8 boundary", async (t) => {
+  let plannerExportCount = 0;
+  const oversizedError = "界".repeat(Math.floor((64 * 1024) / 3) + 1);
+  assert.equal(oversizedError.length < 64 * 1024, true);
+  assert.equal(Buffer.byteLength(oversizedError, "utf8") > 64 * 1024, true);
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      return appendOfficialInvalidToolPart(result, {
+        error: oversizedError,
+        tool: "playwright-test_planner_setup_page",
+      });
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+      assert.equal(error?.details?.predicate, "TOOL_NAME_UNAUTHORIZED");
+      assert.equal(JSON.stringify(error).includes("界"), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("generation bounds a repeated exact OpenCode invalid-wrapper recovery to two role attempts", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-REPEATED-OFFICIAL-INVALID";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      return appendOfficialInvalidToolPart(result, {
+        error: `${secret}-${plannerExportCount}`,
+        tool: "playwright-test_planner_setup_page",
+      });
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.deepEqual(error?.details?.attempts, [
+        { attempt: 1, errorClass: "tool-execution", role: "planner", toolClass: "setup" },
+        { attempt: 2, errorClass: "tool-execution", role: "planner", toolClass: "setup" },
+      ]);
+      assert.equal(error?.details?.recoveryAttempted, true);
+      assert.equal(error?.details?.roleAttempt, 2);
+      assert.equal(error?.details?.errorToolPartCount, 1);
+      assert.equal(error?.details?.predicate, "TOOL_INPUT_INVALID");
+      assert.equal(error?.details?.statusCategory, "completed");
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner"],
+  );
+});
+
+test("generation rejects a later real unauthorized tool instead of recovering an earlier invalid wrapper", async (t) => {
+  let plannerExportCount = 0;
+  const repairSecret = "TOP-SECRET-EARLIER-INVALID";
+  const unauthorizedTool = "TOP-SECRET-LATER-UNAUTHORIZED";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const withRepair = appendOfficialInvalidToolPart(result, {
+        error: repairSecret,
+        tool: "playwright-test_planner_setup_page",
+      });
+      const exported = JSON.parse(withRepair.stdout);
+      const message = exported.messages[0];
+      const unauthorizedPart = structuredClone(message.parts[0]);
+      unauthorizedPart.id = "prt_fixture_later_real_unauthorized";
+      unauthorizedPart.callID = "call_fixture_later_real_unauthorized";
+      unauthorizedPart.tool = unauthorizedTool;
+      message.parts.push(unauthorizedPart);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+      assert.deepEqual(error?.details, {
+        eventIndex: 3,
+        predicate: "TOOL_NAME_UNAUTHORIZED",
+        role: "planner",
+        statusCategory: "completed",
+      });
+      assert.equal(JSON.stringify(error).includes(repairSecret), false);
+      assert.equal(JSON.stringify(error).includes(unauthorizedTool), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("generation rejects a later structural tool error instead of recovering an earlier invalid wrapper", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: "TOP-SECRET-EARLIER-STRUCTURAL-INVALID",
+        tool: "playwright-test_planner_setup_page",
+      }).stdout);
+      const message = exported.messages[0];
+      const malformedPart = structuredClone(message.parts[0]);
+      malformedPart.id = "prt_fixture_later_structural_invalid";
+      malformedPart.callID = "call_fixture_later_structural_invalid";
+      malformedPart.messageID = "msg_fixture_wrong_container";
+      message.parts.push(malformedPart);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.equal(error?.details?.predicate, "TOOL_MESSAGE_MISMATCH");
+      assert.equal(JSON.stringify(error).includes("TOP-SECRET"), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 1);
+});
+
+test("generation checks unsettled snapshot continuity before treating a replacement invalid wrapper as repairable", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-SNAPSHOT-REPAIR-ERROR";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount === 2) {
+        return appendOfficialInvalidToolPart(result, {
+          error: secret,
+          tool: "playwright-test_planner_setup_page",
+        });
+      }
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      const template = message.parts[0];
+      message.parts.push({
+        ...template,
+        id: "prt_fixture_official_invalid_tool",
+        callID: "call_fixture_official_invalid_tool",
+        tool: "playwright-test_planner_setup_page",
+        state: {
+          status: "pending",
+          input: template.state.input,
+          raw: "TOP-SECRET-PENDING-RAW",
+        },
+      });
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_SNAPSHOT_MISMATCH");
+      assert.equal(JSON.stringify(error).includes(secret), false);
+      assert.equal(JSON.stringify(error).includes("TOP-SECRET"), false);
+      return true;
+    },
+  );
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("generation recovers a later invalid wrapper before settling an earlier pending role tool", async (t) => {
+  let plannerExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: "TOP-SECRET-LATER-INVALID-WRAPPER",
+        tool: "playwright-test_planner_setup_page",
+      }).stdout);
+      const firstTool = exported.messages[0].parts[0];
+      firstTool.state = {
+        status: "pending",
+        input: firstTool.state.input,
+        raw: "TOP-SECRET-EARLIER-PENDING",
+      };
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("Generator invalid wrappers never become provisional browser-assertion evidence", async (t) => {
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (generatorExportCount !== 1) return result;
+      return appendOfficialInvalidToolPart(result, {
+        error: "TOP-SECRET-GENERATOR-INVALID-BROWSER-ARGUMENT",
+        tool: "playwright-test_browser_verify_text_visible",
+      });
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(generatorExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator", "healer"],
+  );
+  assert.deepEqual(output.transcriptReceipt.roles[1], {
+    role: "playwright-test-generator",
+    status: "passed",
+    observedErrorToolPartCount: 1,
+    provisionalErrorToolPartCount: 0,
+  });
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("invalid-wrapper recovery binds the underlying tool to the current role allowlist", async (t) => {
+  await t.test("Healer accepts its allowed edit tool on one clean recovery stage", async (subtest) => {
+    let healerExportCount = 0;
+    const generationStages = [];
+    const prepared = await prepareRuntime(subtest, {
+      beforeInvoke({ kind, options }) {
+        if (kind === "generation") generationStages.push(options.cwd);
+      },
+      mutate({ kind, result, sessionId }) {
+        if (kind !== "export" || sessionId !== "ses_fixture_healer") return result;
+        healerExportCount += 1;
+        if (healerExportCount !== 1) return result;
+        return appendOfficialInvalidToolPart(result, {
+          error: "TOP-SECRET-HEALER-EDIT-INVALID",
+          tool: "edit",
+        });
+      },
+    });
+    prepared.harness.reset();
+
+    const output = await prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    );
+
+    assert.equal(healerExportCount, 2);
+    assert.equal(new Set(generationStages).size, 2);
+    assert.deepEqual(
+      prepared.harness.calls
+        .filter(({ kind }) => kind === "generation")
+        .map(({ generationRole }) => generationRole),
+      ["planner", "generator", "healer", "planner", "generator", "healer"],
+    );
+    assert.equal(output.transcriptReceipt.roles[2].observedErrorToolPartCount, 1);
+    assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+  });
+
+  await t.test("Planner rejects the same edit tool without recovery", async (subtest) => {
+    let plannerExportCount = 0;
+    const secret = "TOP-SECRET-PLANNER-EDIT-INVALID";
+    const prepared = await prepareRuntime(subtest, {
+      mutate({ kind, result, sessionId }) {
+        if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+        plannerExportCount += 1;
+        return appendOfficialInvalidToolPart(result, { error: secret, tool: "edit" });
+      },
+    });
+    prepared.harness.reset();
+
+    await assert.rejects(
+      prepared.runtime.scriptDevelopment.develop(
+        fixtureGenerationRequest(prepared.profile.generationProfile),
+      ),
+      (error) => {
+        assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED");
+        assert.equal(error?.details?.predicate, "TOOL_NAME_UNAUTHORIZED");
+        assert.equal(error?.details?.role, "planner");
+        assert.equal(error?.details?.statusCategory, "completed");
+        assert.equal(JSON.stringify(error).includes(secret), false);
+        assert.equal(JSON.stringify(error).includes("edit"), false);
+        return true;
+      },
+    );
+    assert.equal(plannerExportCount, 1);
+  });
+});
+
+test("malformed or unbound invalid-tool lookalikes remain fail-closed and never recover", async (t) => {
+  const cases = [
+    ["extra state field", (part) => { part.state.extra = true; }],
+    ["extra input field", (part) => { part.state.input.extra = true; }],
+    ["missing input field", (part) => { delete part.state.input.error; }],
+    ["empty error", (part) => {
+      part.state.input.error = "";
+      part.state.output = "The arguments provided to the tool are invalid: ";
+    }],
+    ["oversized error", (part) => {
+      part.state.input.error = "x".repeat((64 * 1024) + 1);
+      part.state.output = `The arguments provided to the tool are invalid: ${part.state.input.error}`;
+    }],
+    ["unauthorized underlying tool", (part) => { part.state.input.tool = "edit"; }],
+    ["wrong title", (part) => { part.state.title = "invalid"; }],
+    ["nonempty metadata", (part) => { part.state.metadata = { leaked: true }; }],
+    ["wrong output", (part) => { part.state.output = "TOP-SECRET-WRONG-OUTPUT"; }],
+    ["extra time field", (part) => { part.state.time.compacted = 0; }],
+    ["reversed time", (part) => { part.state.time = { start: 2, end: 1 }; }],
+    ["attachments field", (part) => { part.state.attachments = []; }],
+    ["non-completed state", (part) => {
+      part.state = {
+        status: "error",
+        input: part.state.input,
+        error: "TOP-SECRET-DIRECT-INVALID-ERROR",
+        time: { start: 1, end: 2 },
+      };
+    }],
+  ];
+
+  for (const [name, mutatePart] of cases) {
+    await t.test(name, async (subtest) => {
+      let plannerExportCount = 0;
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+          plannerExportCount += 1;
+          const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+            error: "TOP-SECRET-MALFORMED-INVALID",
+            tool: "playwright-test_planner_setup_page",
+          }).stdout);
+          mutatePart(exported.messages[0].parts.at(-1));
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => {
+          assert.equal([
+            "GENERATION_OPENCODE_EXPORT_TOOL_INVALID",
+            "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED",
+          ].includes(error?.code), true, error?.code);
+          assert.equal(error?.code === "GENERATION_OPENCODE_ROLE_TOOL_FAILED", false);
+          assert.equal(JSON.stringify(error).includes("TOP-SECRET"), false);
+          return true;
+        },
+      );
+      assert.equal(plannerExportCount, 1);
+      assert.deepEqual(
+        prepared.harness.calls
+          .filter(({ kind }) => kind === "generation")
+          .map(({ generationRole }) => generationRole),
+        ["planner"],
+      );
+    });
+  }
+});
+
 test("generation reports the real role execution count across another role recovery", async (t) => {
   let plannerExportCount = 0;
   let generatorExportCount = 0;
@@ -11659,6 +12156,27 @@ function replaceExportedTools(result, tools) {
       title: tool,
     },
   }));
+  return outputResult(`${JSON.stringify(exported)}\n`);
+}
+
+function appendOfficialInvalidToolPart(result, { error, tool }) {
+  const exported = JSON.parse(result.stdout);
+  const [message] = exported.messages;
+  const template = message.parts.find((part) => part.type === "tool");
+  message.parts.push({
+    ...template,
+    id: "prt_fixture_official_invalid_tool",
+    callID: "call_fixture_official_invalid_tool",
+    tool: "invalid",
+    state: {
+      status: "completed",
+      input: { tool, error },
+      output: `The arguments provided to the tool are invalid: ${error}`,
+      metadata: {},
+      title: "Invalid Tool",
+      time: { start: 1, end: 2 },
+    },
+  });
   return outputResult(`${JSON.stringify(exported)}\n`);
 }
 

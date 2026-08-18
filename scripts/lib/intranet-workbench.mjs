@@ -114,6 +114,8 @@ const SAFE_OFFICIAL_VALIDATION_PROCESS_OUTCOMES = new Set([
 const SAFE_OFFICIAL_VALIDATION_REPORT_OUTCOMES = new Set(["absent", "invalid"]);
 const SAFE_OFFICIAL_VALIDATION_STDOUT_BYTES = 8 * 1024 * 1024;
 const SAFE_OFFICIAL_VALIDATION_STDERR_BYTES = 1024 * 1024;
+const SAFE_ROLE_TOOL_FAILURE_ATTEMPT_LIMIT = 6;
+const SAFE_ROLE_TOOL_FAILURE_ROLE_ATTEMPT_LIMIT = 4;
 const GENERATION_CAPABILITY_DETAILS = Object.freeze({
   "cli.direct-spawn": Object.freeze({
     label: "The native OpenCode executable can be spawned directly",
@@ -1826,6 +1828,13 @@ export function createIntranetWorkbench({
         });
       } catch (error) {
         const completedAt = now();
+        if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED") {
+          error.status = 502;
+          error.message = "OpenCode role export contained an unconfigured tool.";
+        } else if (error?.code === "GENERATION_OPENCODE_ROLE_TOOL_FAILED") {
+          error.status = 502;
+          error.message = "An OpenCode role tool reported an execution failure.";
+        }
         const diagnostics = await recordGenerationFailure({
           scope,
           taskId: task.id,
@@ -5074,6 +5083,12 @@ function safeGenerationFailureDetails(error) {
   if (error?.code === "GENERATION_PLAYWRIGHT_VALIDATION_MISSING") {
     return safeOfficialValidationMissingDetails(error);
   }
+  if (error?.code === "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED") {
+    return safeUnauthorizedExportToolDetails(error);
+  }
+  if (error?.code === "GENERATION_OPENCODE_ROLE_TOOL_FAILED") {
+    return safeRoleToolFailureDetails(error);
+  }
   const source = isPlainObject(error?.details) ? error.details : {};
   const details = {};
   for (const key of [
@@ -5152,6 +5167,114 @@ function safeGenerationFailureDetails(error) {
     if (secondaryFailureCodes.length > 0) details.secondaryFailureCodes = secondaryFailureCodes;
   }
   return details;
+}
+
+function safeUnauthorizedExportToolDetails(error) {
+  const source = isPlainObject(error?.details) ? error.details : {};
+  if (
+    !Number.isSafeInteger(source.eventIndex)
+    || source.eventIndex < 0
+    || source.predicate !== "TOOL_NAME_UNAUTHORIZED"
+    || !["pending", "running", "completed", "error"].includes(source.statusCategory)
+  ) return {};
+  return {
+    eventIndex: source.eventIndex,
+    predicate: source.predicate,
+    statusCategory: source.statusCategory,
+  };
+}
+
+function safeRoleToolFailureDetails(error) {
+  const source = isPlainObject(error?.details) ? error.details : {};
+  const coreFieldsValid = Number.isSafeInteger(source.eventIndex)
+    && source.eventIndex >= 0
+    && Number.isSafeInteger(source.errorToolPartCount)
+    && source.errorToolPartCount >= 1
+    && ["planner", "generator", "healer"].includes(source.role)
+    && SAFE_GENERATION_TOOL_CLASSES.has(source.toolClass);
+  const repairedInvalidInput = source.predicate === "TOOL_INPUT_INVALID"
+    && source.statusCategory === "completed"
+    && source.errorClass === "tool-execution";
+  const reportedToolError = source.predicate === "TOOL_STATE_ERROR"
+    && source.statusCategory === "error"
+    && roleToolStateErrorClassReachable(source.errorClass, source.toolClass);
+  if (!coreFieldsValid || (!repairedInvalidInput && !reportedToolError)) return {};
+  const details = {
+    errorClass: source.errorClass,
+    errorToolPartCount: source.errorToolPartCount,
+    eventIndex: source.eventIndex,
+    predicate: source.predicate,
+    role: source.role,
+    statusCategory: source.statusCategory,
+    toolClass: source.toolClass,
+  };
+  if (source.downstreamRolesStarted === 0) details.downstreamRolesStarted = 0;
+  if (typeof source.recoveryAttempted === "boolean") {
+    details.recoveryAttempted = source.recoveryAttempted;
+  }
+  const attempts = safeRoleToolFailureAttempts(source);
+  if (attempts) {
+    details.attempts = attempts;
+    details.roleAttempt = source.roleAttempt;
+  }
+  if (Array.isArray(source.secondaryFailureCodes)) {
+    const secondaryFailureCodes = [...new Set(source.secondaryFailureCodes
+      .map((value) => String(value || ""))
+      .filter((value) => SAFE_GENERATION_SECONDARY_FAILURE_CODES.has(value)))].sort();
+    if (secondaryFailureCodes.length > 0) details.secondaryFailureCodes = secondaryFailureCodes;
+  }
+  return details;
+}
+
+function safeRoleToolFailureAttempts(source) {
+  if (
+    !Array.isArray(source.attempts)
+    || source.attempts.length === 0
+    || source.attempts.length > SAFE_ROLE_TOOL_FAILURE_ATTEMPT_LIMIT
+    || !Number.isSafeInteger(source.roleAttempt)
+    || source.roleAttempt < 1
+    || source.roleAttempt > SAFE_ROLE_TOOL_FAILURE_ROLE_ATTEMPT_LIMIT
+  ) return null;
+  const attempts = [];
+  for (const attempt of source.attempts) {
+    if (
+      !isPlainObject(attempt)
+      || !Number.isSafeInteger(attempt.attempt)
+      || attempt.attempt < 1
+      || attempt.attempt > SAFE_ROLE_TOOL_FAILURE_ROLE_ATTEMPT_LIMIT
+      || !["planner", "generator", "healer"].includes(attempt.role)
+      || !SAFE_GENERATION_TOOL_CLASSES.has(attempt.toolClass)
+      || !SAFE_GENERATION_ERROR_CLASSES.has(attempt.errorClass)
+    ) return null;
+    attempts.push({
+      attempt: attempt.attempt,
+      errorClass: attempt.errorClass,
+      role: attempt.role,
+      toolClass: attempt.toolClass,
+    });
+  }
+  const last = attempts.at(-1);
+  if (
+    last.attempt !== source.roleAttempt
+    || last.errorClass !== source.errorClass
+    || last.role !== source.role
+    || last.toolClass !== source.toolClass
+  ) return null;
+  return attempts;
+}
+
+function roleToolStateErrorClassReachable(errorClass, toolClass) {
+  if (!SAFE_GENERATION_ERROR_CLASSES.has(errorClass) || toolClass === "setup") return false;
+  if (errorClass === "timeout") return true;
+  if (toolClass === "browser-navigation") {
+    return ["navigation-invalid", "navigation-unreachable"].includes(errorClass);
+  }
+  if (toolClass === "browser-assertion") return errorClass === "assertion-not-satisfied";
+  if (["generator-write", "file-edit", "plan-save"].includes(toolClass)) {
+    return errorClass === "write-failed";
+  }
+  if (toolClass === "test-run") return errorClass === "test-failed";
+  return errorClass === "tool-execution";
 }
 
 function safeOfficialValidationMissingDetails(error) {

@@ -166,6 +166,9 @@ const UNSETTLED_ROLE_TOOL_SNAPSHOTS = new WeakMap();
 const ROLE_TOOL_FAILURE_RECOVERY = new WeakMap();
 const HEALER_PRETEST_BROKER_STATE = new WeakMap();
 const ROLE_TOOL_FAILURE_ATTEMPT_LIMIT = 6;
+const OPENCODE_INVALID_TOOL_NAME_LIMIT = 512;
+const OPENCODE_INVALID_TOOL_ERROR_LIMIT = 64 * 1024;
+const OPENCODE_INVALID_TOOL_OUTPUT_PREFIX = "The arguments provided to the tool are invalid: ";
 const GENERATION_ROLE_PHASES = Object.freeze(["planner", "generator", "healer"]);
 const SAFE_GENERATION_SECONDARY_FAILURE_CODES = new Set([
   "GENERATION_OPENCODE_SESSION_CLEANUP_FAILED",
@@ -8383,12 +8386,25 @@ function verifyExportedRoleSession({
           : "TOOL_STATE_INVALID";
         throw exportedRoleToolInvalid({ eventIndex, predicate, role: roleRef.role, statusCategory });
       }
-      if (!Array.isArray(allowedTools) || !allowedTools.includes(part.tool)) {
-        throw runtimeError(
+      const repairFailure = officialInvalidToolRepairFailure({
+        allowedTools,
+        eventIndex,
+        part,
+        role: roleRef.role,
+      });
+      if (!repairFailure && (!Array.isArray(allowedTools) || !allowedTools.includes(part.tool))) {
+        const error = runtimeError(
           502,
           "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED",
           "OpenCode role export contained an unconfigured tool.",
         );
+        error.details = {
+          eventIndex,
+          predicate: "TOOL_NAME_UNAUTHORIZED",
+          role: exportedRoleCategory(roleRef.role),
+          statusCategory,
+        };
+        throw error;
       }
       return {
         callID: part.callID,
@@ -8406,12 +8422,27 @@ function verifyExportedRoleSession({
         stateDigest: digest(part.state),
         status: part.state.status,
         tool: part.tool,
+        ...(repairFailure ? { repairFailure } : {}),
       };
     });
   const currentToolSnapshot = verifyRoleToolSnapshotContinuity({
     current: validatedToolEvents,
     previous: previousToolSnapshot,
   });
+  const repairFailures = validatedToolEvents.filter(({ repairFailure }) => repairFailure);
+  if (repairFailures.length > 0) {
+    const repairFailure = repairFailures[0].repairFailure;
+    const error = runtimeError(
+      502,
+      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      "An OpenCode role tool reported an execution failure.",
+    );
+    error.details = {
+      ...repairFailure,
+      errorToolPartCount: repairFailures.length,
+    };
+    throw error;
+  }
   const failedEvents = validatedToolEvents.filter(({ status }) => status === "error");
   const failedEvent = failedEvents[0];
   const completedGeneratorWrite = validatedToolEvents.findLast(({ status, tool }) => (
@@ -8531,6 +8562,42 @@ function roleToolSnapshotMismatch() {
 
 function exportedRoleCategory(role) {
   return GENERATION_COMMAND_CONTRACTS.find((contract) => contract.role === role)?.phase;
+}
+
+function officialInvalidToolRepairFailure({ allowedTools, eventIndex, part, role }) {
+  if (part.tool !== "invalid") return null;
+  const state = part.state;
+  const input = state.input;
+  const time = state.time;
+  if (
+    state.status !== "completed"
+    || !hasExactKeys(state, ["input", "metadata", "output", "status", "time", "title"])
+    || !hasExactKeys(input, ["error", "tool"])
+    || typeof input.tool !== "string"
+    || input.tool.length === 0
+    || input.tool.length > OPENCODE_INVALID_TOOL_NAME_LIMIT
+    || typeof input.error !== "string"
+    || input.error.length === 0
+    || Buffer.byteLength(input.error, "utf8") > OPENCODE_INVALID_TOOL_ERROR_LIMIT
+    || !Array.isArray(allowedTools)
+    || !allowedTools.includes(input.tool)
+    || state.title !== "Invalid Tool"
+    || !hasExactKeys(state.metadata, [])
+    || state.output !== `${OPENCODE_INVALID_TOOL_OUTPUT_PREFIX}${input.error}`
+    || !hasExactKeys(time, ["end", "start"])
+    || !Number.isSafeInteger(time.start)
+    || time.start < 0
+    || !Number.isSafeInteger(time.end)
+    || time.end < time.start
+  ) return null;
+  return Object.freeze({
+    errorClass: "tool-execution",
+    eventIndex,
+    predicate: "TOOL_INPUT_INVALID",
+    role: exportedRoleCategory(role),
+    statusCategory: "completed",
+    toolClass: classifyRoleTool(input.tool),
+  });
 }
 
 function nonNegativeSafeInteger(value) {

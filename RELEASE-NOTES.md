@@ -1,3 +1,58 @@
+# intranet-script-core 0.1.0-rc.40
+
+`0.1.0-rc.40` is the sole fix-forward successor to rc.39. Rc.39 is an
+immutable failed version frozen at commit
+`04082eb7ad7b0488fd814e13daaacfc66babe713`, tree
+`388a7e6e3e9fe467355e0fbef64290a6185fc20a`, sole parent
+`f9a79c6dfe4d914ad9bb849bb923f91d2caa800d`, in the exact 35-commit history.
+There is no rc.39 tag, no push, no GitHub Release, and no assets. The rc.39
+canary will not be rerun.
+
+Rc.39 tombstone status:
+`LOCAL_FAILED_SOURCE_CANARY_DEVELOP_EXPORT_VALIDATION`.
+
+Exactly one rc.39 source-canary attempt returned `FAIL` with safe code
+`GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED` at stage `develop` after
+209,572 ms. Develop attempts were `1`; ScriptVersion counts before and after
+remained `0`. The state and last-good bytes, the source snapshot, and all
+bound input identities remained unchanged, and runtime staging entries were
+`0` after cleanup.
+
+A model-backed develop attempt ran. Whether the SUT was reached remains
+unknown; the exact role and underlying tool remain unknown. An OpenCode
+synthetic `invalid` tool part is the leading hypothesis, but it is not recorded
+as fact. Rc.40 does not reinterpret that bounded rc.39 evidence or claim that
+the wrapper caused the rc.39 failure.
+
+OpenCode drives Playwright to generate an automation script from a test case.
+输入用例，生成 Playwright 自动化脚本。
+
+What changes in rc.40:
+
+- The runtime applies a strictly narrow interpretation of an official OpenCode
+  `invalid` wrapper only when its completed part has the exact schema, exact
+  title and output binding, bounded fields, and an underlying tool admitted by
+  the current role allowlist. A qualifying wrapper enters the existing bounded
+  role-tool recovery on one clean fresh stage.
+- Malformed, unbound, unauthorized, structurally conflicting, or later real
+  tool events remain fail closed. Repeated qualifying failures remain bounded
+  and cannot become provisional browser-assertion evidence.
+- Dedicated, allowlisted safe-detail serializers cover both unauthorized
+  export tools and bounded role-tool failures. The raw error, raw output, and
+  exact tool name are not retained in the public failure receipt.
+- Repository and publication governance bind rc.40 directly to frozen rc.39
+  while permanently rejecting every rc.39 tag, GitHub Release, and asset set.
+
+The expected publication set remains exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.40.zip`
+- `intranet-script-core-0.1.0-rc.40.zip.sha256`
+- `intranet-script-core-0.1.0-rc.40.build-receipt.json`
+
+No rc.40 source canary, artifact build, downloaded offline transition, real
+5/5 validation, push, tag, GitHub Release, or asset publication is claimed
+here. No rc.40 publication claim is made.
+
 # intranet-script-core 0.1.0-rc.39
 
 `0.1.0-rc.39` is the sole fix-forward successor to rc.38. Rc.38 is an
