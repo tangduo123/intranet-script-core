@@ -1,3 +1,45 @@
+# intranet-script-core 0.1.0-rc.42
+
+`0.1.0-rc.42` is the sole fix-forward successor to rc.41. Rc.41 is an
+immutable failed version frozen at commit
+`51e31037a997df6ff50cfca015234c384e4ba23f`, tree
+`ca19c37ae99dfd53d6a648bc161202d8a5a2708d`, sole parent
+`1a3a670ba0a2663116f933b1731e7a391d60c139`, in the exact 37-commit history.
+
+Rc.41 tombstone status: `LOCAL_FAILED_SOURCE_CANARY_DEVELOP_ROLE_TOOL`.
+Exactly one rc.41 source-canary invocation was consumed and will not be rerun.
+It returned `FAIL` with safe code `GENERATION_OPENCODE_ROLE_TOOL_FAILED` at
+stage `develop`. No model or SUT result was persisted, and the bounded evidence
+cannot reconstruct whether the SUT was accessed. The complete rc.41 tombstone
+and candidate body are preserved byte-for-byte below. There is no rc.41 tag,
+no push, no GitHub Release, and no published asset.
+
+OpenCode drives Playwright to generate an automation script from a test case.
+输入用例，生成 Playwright 自动化脚本。
+
+What changes in rc.42:
+
+- Runtime handling adds strict same-session official invalid-marker
+  reconciliation. It recognizes the exact official synthetic completed marker
+  only when its embedded tool is already authorized for the current role;
+  unknown, malformed, cross-session, and non-allowlisted markers remain
+  rejected.
+- Safe diagnostic propagation now carries the bounded role, predicate,
+  recovery, and attempt fields end to end while keeping raw output and private
+  configuration outside the public failure envelope.
+- Repository and publication governance bind rc.42 directly to frozen rc.41
+  while permanently rejecting every rc.41 tag and GitHub Release.
+
+The expected publication set remains exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.42.zip`
+- `intranet-script-core-0.1.0-rc.42.zip.sha256`
+- `intranet-script-core-0.1.0-rc.42.build-receipt.json`
+
+No successful rc.42 source canary, artifact build, downloaded offline
+transition, real 5/5 validation, push, tag, GitHub Release, or asset publication
+is claimed here. No rc.42 publication claim is made.
+
 # intranet-script-core 0.1.0-rc.41
 
 Rc.41 tombstone status: `LOCAL_FAILED_SOURCE_CANARY_DEVELOP_ROLE_TOOL`.

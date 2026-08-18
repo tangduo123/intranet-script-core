@@ -5189,14 +5189,16 @@ function safeRoleToolFailureDetails(error) {
   const coreFieldsValid = Number.isSafeInteger(source.eventIndex)
     && source.eventIndex >= 0
     && Number.isSafeInteger(source.errorToolPartCount)
-    && source.errorToolPartCount >= 1
+    && source.errorToolPartCount >= 0
     && ["planner", "generator", "healer"].includes(source.role)
     && SAFE_GENERATION_TOOL_CLASSES.has(source.toolClass);
   const repairedInvalidInput = source.predicate === "TOOL_INPUT_INVALID"
     && source.statusCategory === "completed"
-    && source.errorClass === "tool-execution";
+    && source.errorClass === "tool-execution"
+    && (source.errorToolPartCount === 0 || source.role === "generator");
   const reportedToolError = source.predicate === "TOOL_STATE_ERROR"
     && source.statusCategory === "error"
+    && source.errorToolPartCount >= 1
     && roleToolStateErrorClassReachable(source.errorClass, source.toolClass);
   if (!coreFieldsValid || (!repairedInvalidInput && !reportedToolError)) return {};
   const details = {

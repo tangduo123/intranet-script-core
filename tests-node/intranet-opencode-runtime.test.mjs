@@ -2374,7 +2374,284 @@ test("generation gives each failed role one fresh-stage recovery attempt", async
   assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
 });
 
-test("generation recovers once from an exact OpenCode invalid wrapper for an allowed role tool", async (t) => {
+test("generation accepts a corrected allowed tool after its exact official invalid wrapper in the same stage", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const secret = "TOP-SECRET-CORRECTED-OFFICIAL-INVALID";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    fakeOpenCodeVersion: "1.18.18",
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const corrected = structuredClone(message.parts[setupIndex]);
+      corrected.id = "prt_fixture_corrected_after_invalid";
+      corrected.callID = "call_fixture_corrected_after_invalid";
+      message.parts.splice(setupIndex, 1, marker, corrected);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 1);
+  assert.equal(new Set(generationStages).size, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+});
+
+test("generation re-exports the same role session until a corrected pending tool after an invalid wrapper completes", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const secret = "TOP-SECRET-PENDING-CORRECTED-INVALID";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const corrected = structuredClone(message.parts[setupIndex]);
+      corrected.id = "prt_fixture_pending_corrected_after_invalid";
+      corrected.callID = "call_fixture_pending_corrected_after_invalid";
+      if (plannerExportCount < 5) {
+        corrected.state = {
+          status: "pending",
+          input: corrected.state.input,
+          raw: "TOP-SECRET-PENDING-CORRECTED-RAW",
+        };
+      }
+      message.parts.splice(setupIndex, 1, marker, corrected);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 5);
+  assert.equal(new Set(generationStages).size, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("generation re-exports the same role session until a corrected running tool after an invalid wrapper completes", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const secret = "TOP-SECRET-RUNNING-CORRECTED-INVALID";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const corrected = structuredClone(message.parts[setupIndex]);
+      corrected.id = "prt_fixture_running_corrected_after_invalid";
+      corrected.callID = "call_fixture_running_corrected_after_invalid";
+      if (plannerExportCount === 1) {
+        corrected.state = {
+          status: "running",
+          input: corrected.state.input,
+          title: corrected.state.title,
+          metadata: {},
+          time: { start: 3 },
+        };
+      } else {
+        corrected.state.time = { start: 3, end: 4 };
+      }
+      message.parts.splice(setupIndex, 1, marker, corrected);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(new Set(generationStages).size, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
+  assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
+});
+
+test("a real setup ToolStateError after an invalid wrapper wins and keeps its fresh-stage recovery", async (t) => {
+  let plannerExportCount = 0;
+  const markerSecret = "TOP-SECRET-MARKER-BEFORE-REAL-ERROR";
+  const errorSecret = "TOP-SECRET-REAL-SETUP-ERROR-AFTER-MARKER";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: markerSecret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const failed = structuredClone(message.parts[setupIndex]);
+      failed.id = "prt_fixture_real_setup_error_after_invalid";
+      failed.callID = "call_fixture_real_setup_error_after_invalid";
+      failed.state = {
+        status: "error",
+        input: failed.state.input,
+        error: errorSecret,
+        time: { start: 3, end: 4 },
+      };
+      message.parts.splice(setupIndex, 1, marker, failed);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_TARGET_BOOTSTRAP_FAILED");
+      assert.equal(error?.details?.predicate, "TOOL_STATE_ERROR");
+      assert.equal(error?.details?.statusCategory, "error");
+      assert.equal(error?.details?.errorClass, "target-bootstrap");
+      assert.equal(error?.details?.toolClass, "setup");
+      assert.equal(error?.details?.errorToolPartCount, 1);
+      assert.equal(error?.details?.recoveryAttempted, true);
+      assert.deepEqual(error?.details?.attempts, [
+        { attempt: 1, errorClass: "target-bootstrap", role: "planner", toolClass: "setup" },
+        { attempt: 2, errorClass: "target-bootstrap", role: "planner", toolClass: "setup" },
+      ]);
+      const publicError = JSON.stringify(error);
+      assert.equal(publicError.includes(markerSecret), false);
+      assert.equal(publicError.includes(errorSecret), false);
+      assert.equal(publicError.includes(tool), false);
+      return true;
+    },
+  );
+
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner"],
+  );
+});
+
+test("a real ToolStateError followed by a completed call still uses one fresh private stage", async (t) => {
+  let plannerExportCount = 0;
+  const generationStages = [];
+  const secret = "TOP-SECRET-REAL-ERROR-BEFORE-COMPLETION";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    beforeInvoke({ generationRole, kind, options }) {
+      if (kind === "generation" && generationRole === "planner") {
+        generationStages.push(options.cwd);
+      }
+    },
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(result.stdout);
+      const message = exported.messages[0];
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const completed = structuredClone(message.parts[setupIndex]);
+      completed.id = "prt_fixture_completed_after_real_error";
+      completed.callID = "call_fixture_completed_after_real_error";
+      const failed = message.parts[setupIndex];
+      failed.state = {
+        status: "error",
+        input: failed.state.input,
+        error: secret,
+        time: { start: 1, end: 2 },
+      };
+      message.parts.splice(setupIndex + 1, 0, completed);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.equal(new Set(generationStages).size, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 1);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+  assert.equal(JSON.stringify(output).includes(tool), false);
+});
+
+test("a completed tool before its exact invalid wrapper does not repair it and uses one fresh stage", async (t) => {
   let plannerExportCount = 0;
   const generationStages = [];
   const secret = "TOP-SECRET-OFFICIAL-INVALID-ARGUMENT";
@@ -2409,12 +2686,248 @@ test("generation recovers once from an exact OpenCode invalid wrapper for an all
       .map(({ generationRole }) => generationRole),
     ["planner", "planner", "generator", "healer"],
   );
-  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 1);
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
   assert.equal(JSON.stringify(output).includes(secret), false);
   assert.equal(
     prepared.harness.calls.some(({ options }) => String(options.stdin || "").includes(secret)),
     false,
   );
+});
+
+test("one completed call cannot ambiguously repair multiple exact invalid wrappers", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-AMBIGUOUS-INVALID-WRAPPERS";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: `${secret}-${plannerExportCount}`,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const firstMarker = message.parts.pop();
+      const secondMarker = structuredClone(firstMarker);
+      secondMarker.id = "prt_fixture_second_ambiguous_invalid";
+      secondMarker.callID = "call_fixture_second_ambiguous_invalid";
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const corrected = structuredClone(message.parts[setupIndex]);
+      corrected.id = "prt_fixture_single_completion_after_two_invalid";
+      corrected.callID = "call_fixture_single_completion_after_two_invalid";
+      message.parts.splice(setupIndex, 1, firstMarker, secondMarker, corrected);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+      assert.equal(error?.details?.predicate, "TOOL_INPUT_INVALID");
+      assert.equal(error?.details?.errorToolPartCount, 0);
+      assert.equal(error?.details?.recoveryAttempted, true);
+      assert.equal(error?.details?.roleAttempt, 2);
+      assert.deepEqual(error?.details?.attempts, [
+        { attempt: 1, errorClass: "tool-execution", role: "planner", toolClass: "setup" },
+        { attempt: 2, errorClass: "tool-execution", role: "planner", toolClass: "setup" },
+      ]);
+      const publicError = JSON.stringify(error);
+      assert.equal(publicError.includes(secret), false);
+      assert.equal(publicError.includes(tool), false);
+      return true;
+    },
+  );
+
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner"],
+  );
+});
+
+test("a different later allowed tool cannot repair an exact invalid wrapper", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-DIFFERENT-TOOL-AFTER-INVALID";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      if (plannerExportCount !== 1) return result;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const different = structuredClone(message.parts[setupIndex]);
+      different.id = "prt_fixture_different_after_invalid";
+      different.callID = "call_fixture_different_after_invalid";
+      different.tool = "read";
+      different.state.input = { filePath: "plans/AUT-000001.plan.md" };
+      message.parts.splice(setupIndex, 1, marker, different);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.equal(plannerExportCount, 2);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "planner", "generator", "healer"],
+  );
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+  assert.equal(JSON.stringify(output).includes(tool), false);
+});
+
+test("a cross-session completion after an exact invalid wrapper remains structurally invalid", async (t) => {
+  let plannerExportCount = 0;
+  const secret = "TOP-SECRET-CROSS-SESSION-AFTER-INVALID";
+  const secretSession = "ses_TOP_SECRET_CROSS_SESSION_COMPLETION";
+  const tool = "playwright-test_planner_setup_page";
+  const prepared = await prepareRuntime(t, {
+    mutate({ kind, result, sessionId }) {
+      if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+      plannerExportCount += 1;
+      const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+        error: secret,
+        tool,
+      }).stdout);
+      const message = exported.messages[0];
+      const marker = message.parts.pop();
+      const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+      const crossSession = structuredClone(message.parts[setupIndex]);
+      crossSession.id = "prt_fixture_cross_session_after_invalid";
+      crossSession.callID = "call_fixture_cross_session_after_invalid";
+      crossSession.sessionID = secretSession;
+      message.parts.splice(setupIndex, 1, marker, crossSession);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  await assert.rejects(
+    prepared.runtime.scriptDevelopment.develop(
+      fixtureGenerationRequest(prepared.profile.generationProfile),
+    ),
+    (error) => {
+      assert.equal(error?.code, "GENERATION_OPENCODE_EXPORT_TOOL_INVALID");
+      assert.deepEqual(error?.details, {
+        eventIndex: 1,
+        predicate: "TOOL_SESSION_MISMATCH",
+        role: "planner",
+        statusCategory: "completed",
+      });
+      const publicError = JSON.stringify(error);
+      assert.equal(publicError.includes(secret), false);
+      assert.equal(publicError.includes(secretSession), false);
+      assert.equal(publicError.includes(tool), false);
+      return true;
+    },
+  );
+
+  assert.equal(plannerExportCount, 1);
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner"],
+  );
+});
+
+test("ambiguous completions and multiple unresolved invalid wrappers remain bounded and fail closed", async (t) => {
+  const cases = [
+    {
+      name: "one marker with two later matching completions",
+      replacementParts({ marker, setup }) {
+        const first = structuredClone(setup);
+        first.id = "prt_fixture_first_ambiguous_completion";
+        first.callID = "call_fixture_first_ambiguous_completion";
+        const second = structuredClone(setup);
+        second.id = "prt_fixture_second_ambiguous_completion";
+        second.callID = "call_fixture_second_ambiguous_completion";
+        return [marker, first, second];
+      },
+    },
+    {
+      name: "two unresolved markers",
+      replacementParts({ marker }) {
+        const second = structuredClone(marker);
+        second.id = "prt_fixture_second_unresolved_invalid";
+        second.callID = "call_fixture_second_unresolved_invalid";
+        return [marker, second];
+      },
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      let plannerExportCount = 0;
+      const secret = `TOP-SECRET-${fixture.name}`;
+      const tool = "playwright-test_planner_setup_page";
+      const prepared = await prepareRuntime(subtest, {
+        mutate({ kind, result, sessionId }) {
+          if (kind !== "export" || sessionId !== "ses_fixture_planner") return result;
+          plannerExportCount += 1;
+          const exported = JSON.parse(appendOfficialInvalidToolPart(result, {
+            error: `${secret}-${plannerExportCount}`,
+            tool,
+          }).stdout);
+          const message = exported.messages[0];
+          const marker = message.parts.pop();
+          const setupIndex = message.parts.findIndex((part) => part.tool === tool);
+          const setup = structuredClone(message.parts[setupIndex]);
+          message.parts.splice(
+            setupIndex,
+            1,
+            ...fixture.replacementParts({ marker, setup }),
+          );
+          return outputResult(`${JSON.stringify(exported)}\n`);
+        },
+      });
+      prepared.harness.reset();
+
+      await assert.rejects(
+        prepared.runtime.scriptDevelopment.develop(
+          fixtureGenerationRequest(prepared.profile.generationProfile),
+        ),
+        (error) => {
+          assert.equal(error?.code, "GENERATION_OPENCODE_ROLE_TOOL_FAILED");
+          assert.equal(error?.details?.predicate, "TOOL_INPUT_INVALID");
+          assert.equal(error?.details?.errorToolPartCount, 0);
+          assert.equal(error?.details?.recoveryAttempted, true);
+          assert.equal(error?.details?.roleAttempt, 2);
+          const publicError = JSON.stringify(error);
+          assert.equal(publicError.includes(secret), false);
+          assert.equal(publicError.includes(tool), false);
+          return true;
+        },
+      );
+
+      assert.equal(plannerExportCount, 2);
+      assert.deepEqual(
+        prepared.harness.calls
+          .filter(({ kind }) => kind === "generation")
+          .map(({ generationRole }) => generationRole),
+        ["planner", "planner"],
+      );
+    });
+  }
 });
 
 test("generation accepts an exact official invalid-wrapper error at the 64 KiB UTF-8 boundary", async (t) => {
@@ -2440,7 +2953,7 @@ test("generation accepts an exact official invalid-wrapper error at the 64 KiB U
 
   assert.equal(output.protocolVersion, "playwright-role-output.v2");
   assert.equal(plannerExportCount, 2);
-  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 1);
+  assert.equal(output.transcriptReceipt.roles[0].observedErrorToolPartCount, 0);
   assert.equal(JSON.stringify(output).includes(boundaryError), false);
 });
 
@@ -2508,7 +3021,7 @@ test("generation bounds a repeated exact OpenCode invalid-wrapper recovery to tw
       ]);
       assert.equal(error?.details?.recoveryAttempted, true);
       assert.equal(error?.details?.roleAttempt, 2);
-      assert.equal(error?.details?.errorToolPartCount, 1);
+      assert.equal(error?.details?.errorToolPartCount, 0);
       assert.equal(error?.details?.predicate, "TOOL_INPUT_INVALID");
       assert.equal(error?.details?.statusCategory, "completed");
       assert.equal(JSON.stringify(error).includes(secret), false);
@@ -2727,7 +3240,7 @@ test("Generator invalid wrappers never become provisional browser-assertion evid
   assert.deepEqual(output.transcriptReceipt.roles[1], {
     role: "playwright-test-generator",
     status: "passed",
-    observedErrorToolPartCount: 1,
+    observedErrorToolPartCount: 0,
     provisionalErrorToolPartCount: 0,
   });
   assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
@@ -2765,7 +3278,7 @@ test("invalid-wrapper recovery binds the underlying tool to the current role all
         .map(({ generationRole }) => generationRole),
       ["planner", "generator", "healer", "planner", "generator", "healer"],
     );
-    assert.equal(output.transcriptReceipt.roles[2].observedErrorToolPartCount, 1);
+    assert.equal(output.transcriptReceipt.roles[2].observedErrorToolPartCount, 0);
     assert.equal(JSON.stringify(output).includes("TOP-SECRET"), false);
   });
 

@@ -72,9 +72,12 @@ const WINLDD_LICENSE_SHA256 =
   "c1ce3f3a3d8e448c92670ac23764695cfe9b5bbeab791c819b7f0a669ea5f213";
 const WINLDD_NOTICE_SHA256 =
   "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d";
-const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.41";
+const EXPECTED_PRODUCT_VERSION = "0.1.0-rc.42";
 const EXPECTED_RELEASE_NAME = `intranet-script-core-${EXPECTED_PRODUCT_VERSION}`;
-const EXPECTED_SBOM_CREATED = "2026-08-18T08:30:00Z";
+const EXPECTED_SBOM_CREATED = "2026-08-18T14:30:00Z";
+const FROZEN_RC41_NOTES_BYTES = 117753;
+const FROZEN_RC41_NOTES_SHA256 =
+  "6e4327be2d31dc2d429f144193e924d73dd251debe9b7bd01e5f3652b740e87a";
 const FROZEN_RC41_CANDIDATE_BODY_BYTES = 2266;
 const FROZEN_RC41_CANDIDATE_BODY_SHA256 =
   "468b8aaabd16741fd23a27bcb33a3576ad39eb33d064e22cf36ed14ab2af2876";
@@ -699,8 +702,67 @@ test("the rc.40 release notes freeze the failed rc.39 source canary and preserve
   );
 });
 
+test("the rc.42 release notes freeze failed rc.41 and preserve the entire exact rc.41 suffix", async () => {
+  const releaseNotes = await readFile(releaseNotesPath);
+  const rc42Heading = Buffer.from("# intranet-script-core 0.1.0-rc.42\n", "utf8");
+  const rc42Offset = releaseNotes.indexOf(rc42Heading);
+  assert.equal(rc42Offset, 0);
+  assert.equal(releaseNotes.lastIndexOf(rc42Heading), rc42Offset);
+
+  const rc41Heading = Buffer.from("# intranet-script-core 0.1.0-rc.41\n", "utf8");
+  const rc41Offset = releaseNotes.indexOf(rc41Heading);
+  assert.ok(rc41Offset > rc42Heading.byteLength);
+  assert.equal(releaseNotes.lastIndexOf(rc41Heading), rc41Offset);
+
+  const frozenRc41Suffix = releaseNotes.subarray(rc41Offset);
+  assert.equal(frozenRc41Suffix.byteLength, FROZEN_RC41_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc41Suffix).digest("hex"),
+    FROZEN_RC41_NOTES_SHA256,
+  );
+
+  const rc42Source = releaseNotes.subarray(0, rc41Offset).toString("utf8");
+  const rc42Notes = rc42Source.replace(/\s+/gu, " ");
+  assert.match(
+    rc42Notes,
+    /rc\.41.*immutable failed version.*commit `51e31037a997df6ff50cfca015234c384e4ba23f`.*tree `ca19c37ae99dfd53d6a648bc161202d8a5a2708d`.*sole parent `1a3a670ba0a2663116f933b1731e7a391d60c139`.*37-commit history/isu,
+  );
+  assert.match(
+    rc42Notes,
+    /rc\.41 tombstone status.*`LOCAL_FAILED_SOURCE_CANARY_DEVELOP_ROLE_TOOL`.*exactly one rc\.41 source-canary invocation.*will not be rerun/isu,
+  );
+  assert.match(rc42Notes, /no rc\.41 tag.*no push.*no GitHub Release.*no published asset/isu);
+  assert.match(
+    rc42Notes,
+    /strict same-session official invalid-marker reconciliation.*exact official synthetic completed marker.*tool.*authorized for the current role.*unknown, malformed, cross-session, and non-allowlisted.*rejected/isu,
+  );
+  assert.match(
+    rc42Notes,
+    /safe diagnostic propagation.*bounded role, predicate, recovery, and attempt fields.*end to end.*raw output.*private configuration.*outside/isu,
+  );
+  for (const asset of [
+    "intranet-script-core-0.1.0-rc.42.zip",
+    "intranet-script-core-0.1.0-rc.42.zip.sha256",
+    "intranet-script-core-0.1.0-rc.42.build-receipt.json",
+  ]) {
+    assert.equal(rc42Source.split(`\`${asset}\``).length - 1, 1);
+  }
+  assert.match(
+    rc42Notes,
+    /no successful rc\.42 source canary, artifact build, downloaded offline transition, real 5\/5 validation, push, tag, GitHub Release, or asset publication.*no rc\.42 publication claim/isu,
+  );
+  assert.doesNotMatch(
+    rc42Source,
+    /https?:\/\/|[A-Za-z]:[\\/]|\b(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)\b|proxy (?:URL|endpoint|value)|model (?:selection|identifier|value)\s*[:=]|target (?:configuration|identifier|URL|value)\s*[:=]/iu,
+  );
+});
+
 test("the rc.41 release notes freeze the failed rc.40 artifact canary and preserve the entire exact rc.40 suffix", async () => {
   const releaseNotes = await readFile(releaseNotesPath);
+  const rc41Heading = Buffer.from("# intranet-script-core 0.1.0-rc.41\n", "utf8");
+  const rc41Offset = releaseNotes.indexOf(rc41Heading);
+  assert.notEqual(rc41Offset, -1);
+  assert.equal(releaseNotes.lastIndexOf(rc41Heading), rc41Offset);
   const rc40Heading = Buffer.from("# intranet-script-core 0.1.0-rc.40\n", "utf8");
   const rc40Offset = releaseNotes.indexOf(rc40Heading);
   assert.notEqual(rc40Offset, -1);
@@ -713,7 +775,7 @@ test("the rc.41 release notes freeze the failed rc.40 artifact canary and preser
     FROZEN_RC40_NOTES_SHA256,
   );
 
-  const rc41Source = releaseNotes.subarray(0, rc40Offset).toString("utf8");
+  const rc41Source = releaseNotes.subarray(rc41Offset, rc40Offset).toString("utf8");
   const rc41Notes = rc41Source.replace(/\s+/gu, " ");
   assert.match(rc41Notes, /^# intranet-script-core 0\.1\.0-rc\.41 /u);
   assert.match(
@@ -744,7 +806,7 @@ test("the rc.41 release notes tombstone the consumed source canary without rewri
   const releaseNotes = await readFile(releaseNotesPath);
   const rc41Heading = Buffer.from("# intranet-script-core 0.1.0-rc.41\n", "utf8");
   const rc41Offset = releaseNotes.indexOf(rc41Heading);
-  assert.equal(rc41Offset, 0);
+  assert.notEqual(rc41Offset, -1);
   assert.equal(releaseNotes.lastIndexOf(rc41Heading), rc41Offset);
 
   const frozenCandidateBodyStart = Buffer.from(
@@ -765,7 +827,7 @@ test("the rc.41 release notes tombstone the consumed source canary without rewri
   );
 
   const tombstoneSource = releaseNotes
-    .subarray(rc41Heading.byteLength, frozenCandidateBodyOffset)
+    .subarray(rc41Offset + rc41Heading.byteLength, frozenCandidateBodyOffset)
     .toString("utf8");
   const tombstoneNotes = tombstoneSource.replace(/\s+/gu, " ");
   assert.match(
@@ -1314,8 +1376,8 @@ test("the rc.23 release notes preserve rc.22 and document the publication-verifi
   );
 });
 
-test("the rc.41 candidate declares one product identity and preserves frozen rc.40 plus prior release notes", async () => {
-  const expectedVersion = "0.1.0-rc.41";
+test("the rc.42 candidate declares one product identity and preserves frozen rc.41 plus prior release notes", async () => {
+  const expectedVersion = "0.1.0-rc.42";
   const [
     rootPackageManifest,
     rootPackageLock,
@@ -1359,7 +1421,17 @@ test("the rc.41 candidate declares one product identity and preserves frozen rc.
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
   assert.equal(
     releaseNotes.subarray(0, releaseNotes.indexOf(Buffer.from("\n", "utf8"))).toString("utf8"),
-    "# intranet-script-core 0.1.0-rc.41",
+    "# intranet-script-core 0.1.0-rc.42",
+  );
+
+  const rc41Heading = Buffer.from("# intranet-script-core 0.1.0-rc.41\n", "utf8");
+  const rc41Offset = releaseNotes.indexOf(rc41Heading);
+  assert.notEqual(rc41Offset, -1);
+  const frozenRc41Suffix = releaseNotes.subarray(rc41Offset);
+  assert.equal(frozenRc41Suffix.byteLength, FROZEN_RC41_NOTES_BYTES);
+  assert.equal(
+    createHash("sha256").update(frozenRc41Suffix).digest("hex"),
+    FROZEN_RC41_NOTES_SHA256,
   );
 
   const rc40Heading = Buffer.from("# intranet-script-core 0.1.0-rc.40\n", "utf8");
@@ -1572,7 +1644,7 @@ test("the rc.41 candidate declares one product identity and preserves frozen rc.
   );
 });
 
-test("the source and distributable metadata declare one rc.41 product identity", async () => {
+test("the source and distributable metadata declare one rc.42 product identity", async () => {
   const rootPackageManifest = JSON.parse(await readFile(rootPackageManifestPath, "utf8"));
   const rootPackageLock = JSON.parse(await readFile(rootPackageLockPath, "utf8"));
   const packageManifest = JSON.parse(await readFile(packageManifestPath, "utf8"));
@@ -1618,7 +1690,7 @@ test("the public release surfaces use version-neutral install examples and prese
     /intranet-script-core-0\.1\.0-rc\.(?:5|6|9|10|11|12|13)\.(?:zip|build-receipt\.json)/u,
   );
   assert.match(releaseReadme, /^# intranet-script-core（Windows Release）$/mu);
-  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.41");
+  assert.equal(releaseNotes.split(/\r?\n/u)[0], "# intranet-script-core 0.1.0-rc.42");
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.22$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.21$/mu);
   assert.match(releaseNotes, /^# intranet-script-core 0\.1\.0-rc\.20$/mu);

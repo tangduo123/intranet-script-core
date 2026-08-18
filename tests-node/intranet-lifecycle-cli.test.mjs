@@ -3985,7 +3985,7 @@ test("the model-off lifecycle fixture preserves the rc32-to-carrier seven-step c
     dispatcherBytes: await createDispatcherIdentityBytes("baseline"),
   });
   const candidate = await createDispatcherPayload(path.join(fixtureRoot, "candidate"), {
-    version: "0.1.0-rc.41",
+    version: "0.1.0-rc.42",
     dispatcherBytes: await createDispatcherIdentityBytes("candidate"),
     additionalFiles: [
       {

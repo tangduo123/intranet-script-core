@@ -8386,13 +8386,13 @@ function verifyExportedRoleSession({
           : "TOOL_STATE_INVALID";
         throw exportedRoleToolInvalid({ eventIndex, predicate, role: roleRef.role, statusCategory });
       }
-      const repairFailure = officialInvalidToolRepairFailure({
+      const invalidToolMarker = officialInvalidToolMarker({
         allowedTools,
         eventIndex,
         part,
         role: roleRef.role,
       });
-      if (!repairFailure && (!Array.isArray(allowedTools) || !allowedTools.includes(part.tool))) {
+      if (!invalidToolMarker && (!Array.isArray(allowedTools) || !allowedTools.includes(part.tool))) {
         const error = runtimeError(
           502,
           "GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED",
@@ -8422,27 +8422,17 @@ function verifyExportedRoleSession({
         stateDigest: digest(part.state),
         status: part.state.status,
         tool: part.tool,
-        ...(repairFailure ? { repairFailure } : {}),
+        ...(invalidToolMarker ? { invalidToolMarker } : {}),
       };
     });
   const currentToolSnapshot = verifyRoleToolSnapshotContinuity({
     current: validatedToolEvents,
     previous: previousToolSnapshot,
   });
-  const repairFailures = validatedToolEvents.filter(({ repairFailure }) => repairFailure);
-  if (repairFailures.length > 0) {
-    const repairFailure = repairFailures[0].repairFailure;
-    const error = runtimeError(
-      502,
-      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
-      "An OpenCode role tool reported an execution failure.",
-    );
-    error.details = {
-      ...repairFailure,
-      errorToolPartCount: repairFailures.length,
-    };
-    throw error;
-  }
+  const {
+    repairedEventIndexes: repairedInvalidMarkerIndexes,
+    unresolvedMarkers: repairFailures,
+  } = bindOfficialInvalidToolMarkers(validatedToolEvents);
   const failedEvents = validatedToolEvents.filter(({ status }) => status === "error");
   const failedEvent = failedEvents[0];
   const completedGeneratorWrite = validatedToolEvents.findLast(({ status, tool }) => (
@@ -8478,6 +8468,19 @@ function verifyExportedRoleSession({
     };
     throw error;
   }
+  if (repairFailures.length > 0) {
+    const repairFailure = repairFailures[0].invalidToolMarker.failure;
+    const error = runtimeError(
+      502,
+      "GENERATION_OPENCODE_ROLE_TOOL_FAILED",
+      "An OpenCode role tool reported an execution failure.",
+    );
+    error.details = {
+      ...repairFailure,
+      errorToolPartCount: failedEvents.length,
+    };
+    throw error;
+  }
   const unsettledEvent = validatedToolEvents.find(({ status }) => ["pending", "running"].includes(status));
   if (unsettledEvent) {
     const error = runtimeError(
@@ -8495,12 +8498,14 @@ function verifyExportedRoleSession({
     throw error;
   }
   if (auditOnly) return null;
-  const toolEvents = validatedToolEvents.map(({ input, tool }) => ({ input, tool }));
+  const lifecycleToolEvents = validatedToolEvents
+    .filter(({ eventIndex }) => !repairedInvalidMarkerIndexes.has(eventIndex))
+    .map(({ input, tool }) => ({ input, tool }));
   const lifecycleEvidence = verifyToolLifecycle({
     role: roleRef.role,
     setupBinding,
     stageDirectory,
-    toolEvents,
+    toolEvents: lifecycleToolEvents,
     output,
     paths,
   });
@@ -8511,7 +8516,10 @@ function verifyExportedRoleSession({
     role: roleRef.role,
     sessionDigest: digest({
       role: roleRef.role,
-      tools: toolEvents.map(({ tool, input }) => ({ tool, inputDigest: digest(input) })),
+      tools: validatedToolEvents.map(({ tool, input }) => ({
+        tool,
+        inputDigest: digest(input),
+      })),
     }),
   };
 }
@@ -8564,7 +8572,7 @@ function exportedRoleCategory(role) {
   return GENERATION_COMMAND_CONTRACTS.find((contract) => contract.role === role)?.phase;
 }
 
-function officialInvalidToolRepairFailure({ allowedTools, eventIndex, part, role }) {
+function officialInvalidToolMarker({ allowedTools, eventIndex, part, role }) {
   if (part.tool !== "invalid") return null;
   const state = part.state;
   const input = state.input;
@@ -8591,13 +8599,57 @@ function officialInvalidToolRepairFailure({ allowedTools, eventIndex, part, role
     || time.end < time.start
   ) return null;
   return Object.freeze({
-    errorClass: "tool-execution",
-    eventIndex,
-    predicate: "TOOL_INPUT_INVALID",
-    role: exportedRoleCategory(role),
-    statusCategory: "completed",
-    toolClass: classifyRoleTool(input.tool),
+    failure: Object.freeze({
+      errorClass: "tool-execution",
+      eventIndex,
+      predicate: "TOOL_INPUT_INVALID",
+      role: exportedRoleCategory(role),
+      statusCategory: "completed",
+      toolClass: classifyRoleTool(input.tool),
+    }),
+    tool: input.tool,
   });
+}
+
+function bindOfficialInvalidToolMarkers(events) {
+  const soleCandidateByMarkerIndex = new Map();
+  const laterToolSummaries = new Map();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event.invalidToolMarker) {
+      const summary = laterToolSummaries.get(event.invalidToolMarker.tool);
+      soleCandidateByMarkerIndex.set(
+        event.eventIndex,
+        summary?.count === 1 ? summary.candidate : null,
+      );
+    }
+    const existing = laterToolSummaries.get(event.tool);
+    laterToolSummaries.set(event.tool, existing
+      ? { candidate: null, count: 2 }
+      : { candidate: event, count: 1 });
+  }
+  const candidateClaimCounts = new Map();
+  for (const candidate of soleCandidateByMarkerIndex.values()) {
+    if (!candidate) continue;
+    candidateClaimCounts.set(
+      candidate.eventIndex,
+      (candidateClaimCounts.get(candidate.eventIndex) || 0) + 1,
+    );
+  }
+  const repairedEventIndexes = new Set();
+  const unresolvedMarkers = [];
+  for (const marker of events) {
+    if (!marker.invalidToolMarker) continue;
+    const candidate = soleCandidateByMarkerIndex.get(marker.eventIndex);
+    const unambiguous = candidate
+      && candidateClaimCounts.get(candidate.eventIndex) === 1;
+    if (unambiguous && candidate.status === "completed") {
+      repairedEventIndexes.add(marker.eventIndex);
+    } else if (!unambiguous || !["pending", "running"].includes(candidate.status)) {
+      unresolvedMarkers.push(marker);
+    }
+  }
+  return { repairedEventIndexes, unresolvedMarkers };
 }
 
 function nonNegativeSafeInteger(value) {
