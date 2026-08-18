@@ -1,3 +1,57 @@
+# intranet-script-core 0.1.0-rc.39
+
+`0.1.0-rc.39` is the sole fix-forward successor to rc.38. Rc.38 is an
+immutable failed version frozen at commit
+`f9a79c6dfe4d914ad9bb849bb923f91d2caa800d`, tree
+`347164fd98766ba32fb229fb155e7881b2e9546c`, sole parent
+`6e092da2ab2c27ffc0153e47c9f4d14bf7bf66ec`, in the exact 34-commit history.
+There is no rc.38 tag, no push, and no GitHub Release.
+
+Rc.38's exactly one source canary used proxy inheritance mode `0` and returned
+underlying blocker `GENERATION_OPENCODE_REGION_UNAVAILABLE` at `preflight`.
+Develop attempts remained `0`; no
+model or SUT calls occurred. State, last-good bytes, ScriptVersion count, and
+runtime staging remained unchanged, and that canary will not be rerun.
+
+Rc.39 tombstone status:
+`LOCAL_FAILED_SOURCE_CANARY_DEVELOP_EXPORT_VALIDATION`.
+
+Exactly one rc.39 source-canary attempt returned `FAIL` with safe code
+`GENERATION_OPENCODE_EXPORT_TOOL_UNAUTHORIZED` at stage `develop` after
+209,572 ms. Develop attempts were `1`; ScriptVersion counts before and after
+remained `0`. The state and last-good bytes, the source snapshot, and all
+bound input identities remained unchanged, and runtime staging entries were
+`0` after cleanup.
+
+A model-backed develop attempt ran. The bounded safe receipt cannot prove
+whether the SUT was reached; the exact role and underlying tool were not
+retained. An OpenCode synthetic `invalid` tool part is the leading hypothesis,
+but it is not recorded as fact and the underlying tool remains unknown. The
+rc.39 canary will not be rerun. There is no rc.39 tag, no push, and no GitHub
+Release.
+
+What changes in rc.39:
+
+- Release qualification now freezes proxy inheritance mode `1`, proven by a
+  model-off preflight before its single source canary. This changes the
+  qualification invocation only; product runtime behavior and the reviewed
+  carrier implementation remain byte-identical to rc.38.
+- The rc.39 one-shot launcher retains and strictly parses the harness's bounded
+  safe result even when the child exits unsuccessfully, without retaining raw
+  process output or private configuration.
+- Repository and publication governance bind rc.39 directly to the frozen rc.38
+  commit while permanently rejecting any rc.38 tag or Release.
+
+The expected publication set remains exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.39.zip`
+- `intranet-script-core-0.1.0-rc.39.zip.sha256`
+- `intranet-script-core-0.1.0-rc.39.build-receipt.json`
+
+The full repository gate returned `PASS` before the source canary. Artifact
+build, downloaded offline transition, and real 5/5 validation did not start.
+No rc.39 publication claim is made here.
+
 # intranet-script-core 0.1.0-rc.38
 
 Rc.38 tombstone status: `LOCAL_FAILED_SOURCE_CANARY_PREFLIGHT`.
