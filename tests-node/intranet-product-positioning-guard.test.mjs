@@ -23,10 +23,10 @@ const canonicalPositioning = [
   "OpenCode drives Playwright to generate an automation script from a test case.",
   "输入用例，生成 Playwright 自动化脚本。",
 ].join("\n");
-const frozenRc41Marker = Buffer.from("# intranet-script-core 0.1.0-rc.41\n", "utf8");
-const frozenRc41SuffixBytes = 117_753;
-const frozenRc41SuffixSha256 = "6e4327be2d31dc2d429f144193e924d73dd251debe9b7bd01e5f3652b740e87a";
-const frozenRc41PrivateSnippet = "The outer wrapper irreversibly";
+const frozenRc42Marker = Buffer.from("# intranet-script-core 0.1.0-rc.42\n", "utf8");
+const frozenRc42SuffixBytes = 119_814;
+const frozenRc42SuffixSha256 = "23a69d8bb10e3a001532b009c0a87cdbd0fa07a81e56e60c44e59daa25ab3bbc";
+const frozenRc42PrivateSnippet = "Runtime handling adds strict";
 
 function runGuard(root) {
   return spawnSync(process.execPath, [cli, "--root", root], {
@@ -43,21 +43,21 @@ async function createPositionedFixture(overrides = {}) {
     const absolutePath = path.join(root, relativePath);
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
     const defaultContent = relativePath === "RELEASE-NOTES.md"
-      ? releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc41Suffix())
+      ? releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc42Suffix())
       : canonicalPositioning;
     await fs.writeFile(absolutePath, overrides[relativePath] ?? defaultContent, "utf8");
   }
   return root;
 }
 
-async function readFrozenRc41Suffix() {
+async function readFrozenRc42Suffix() {
   const releaseNotes = await fs.readFile(path.join(repositoryRoot, "RELEASE-NOTES.md"));
-  const boundary = releaseNotes.length - frozenRc41SuffixBytes;
+  const boundary = releaseNotes.length - frozenRc42SuffixBytes;
   assert.ok(boundary >= 0);
   const suffix = releaseNotes.subarray(boundary);
-  assert.equal(suffix.length, frozenRc41SuffixBytes);
-  assert.equal(suffix.subarray(0, frozenRc41Marker.length).equals(frozenRc41Marker), true);
-  assert.equal(createHash("sha256").update(suffix).digest("hex"), frozenRc41SuffixSha256);
+  assert.equal(suffix.length, frozenRc42SuffixBytes);
+  assert.equal(suffix.subarray(0, frozenRc42Marker.length).equals(frozenRc42Marker), true);
+  assert.equal(createHash("sha256").update(suffix).digest("hex"), frozenRc42SuffixSha256);
   return Buffer.from(suffix);
 }
 
@@ -89,7 +89,7 @@ function withCrlf(source) {
   return Buffer.from(bytes);
 }
 
-test("the positioning guard accepts the current repository with its exact frozen rc41 history", () => {
+test("the positioning guard accepts the current repository with its exact frozen rc42 history", () => {
   const execution = runGuard(repositoryRoot);
   assert.equal(execution.error, undefined);
   assert.equal(execution.status, 0, `${execution.stdout}\n${execution.stderr}`);
@@ -97,11 +97,11 @@ test("the positioning guard accepts the current repository with its exact frozen
   assert.equal(JSON.parse(execution.stdout).ok, true);
 });
 
-test("the positioning guard rejects a safe byte drift in the newly frozen rc41 history", async () => {
-  const frozenSuffix = await readFrozenRc41Suffix();
-  const frozenPhrase = Buffer.from(frozenRc41PrivateSnippet, "utf8");
+test("the positioning guard rejects a safe byte drift in the newly frozen rc42 history", async () => {
+  const frozenSuffix = await readFrozenRc42Suffix();
+  const frozenPhrase = Buffer.from(frozenRc42PrivateSnippet, "utf8");
   const phraseOffset = frozenSuffix.indexOf(frozenPhrase);
-  assert.ok(phraseOffset > frozenRc41Marker.length);
+  assert.ok(phraseOffset > frozenRc42Marker.length);
   const driftedSuffix = Buffer.from(frozenSuffix);
   driftedSuffix[phraseOffset] = "C".charCodeAt(0);
   assert.equal(driftedSuffix.length, frozenSuffix.length);
@@ -127,9 +127,9 @@ test("the positioning guard rejects a safe byte drift in the newly frozen rc41 h
   }
 });
 
-test("the frozen rc41 suffix is exempt only behind a safe current release-notes prefix", async () => {
+test("the frozen rc42 suffix is exempt only behind a safe current release-notes prefix", async () => {
   const root = await createPositionedFixture({
-    "RELEASE-NOTES.md": releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc41Suffix()),
+    "RELEASE-NOTES.md": releaseNotesWithPrefix(`${canonicalPositioning}\n`, await readFrozenRc42Suffix()),
   });
   try {
     const execution = runGuard(root);
@@ -140,11 +140,11 @@ test("the frozen rc41 suffix is exempt only behind a safe current release-notes 
   }
 });
 
-test("the frozen rc41 history does not exempt a forbidden term in the current release-notes prefix", async () => {
+test("the frozen rc42 history does not exempt a forbidden term in the current release-notes prefix", async () => {
   const root = await createPositionedFixture({
     "RELEASE-NOTES.md": releaseNotesWithPrefix(
       `${canonicalPositioning}\nTrack this defect.\n`,
-      await readFrozenRc41Suffix(),
+      await readFrozenRc42Suffix(),
     ),
   });
   try {
@@ -162,7 +162,7 @@ test("the frozen rc41 history does not exempt a forbidden term in the current re
 });
 
 test("the positioning guard rejects equal-length frozen suffix drift even after both forbidden tokens are removed", async () => {
-  const frozenSuffix = await readFrozenRc41Suffix();
+  const frozenSuffix = await readFrozenRc42Suffix();
   const replacement = replaceAllSameLength(frozenSuffix, "defect", "detail");
   assert.equal(replacement.count, 2);
   assert.equal(replacement.result.length, frozenSuffix.length);
@@ -177,16 +177,16 @@ test("the positioning guard rejects equal-length frozen suffix drift even after 
       code: "FROZEN_RELEASE_NOTES_SUFFIX_MISMATCH",
       path: "RELEASE-NOTES.md",
     }]);
-    assert.equal(execution.stdout.includes(frozenRc41PrivateSnippet), false);
+    assert.equal(execution.stdout.includes(frozenRc42PrivateSnippet), false);
   } finally {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
-test("the frozen rc41 suffix identity fails closed for every raw-byte boundary drift", async (t) => {
-  const frozenSuffix = await readFrozenRc41Suffix();
+test("the frozen rc42 suffix identity fails closed for every raw-byte boundary drift", async (t) => {
+  const frozenSuffix = await readFrozenRc42Suffix();
   const byteFlip = Buffer.from(frozenSuffix);
-  byteFlip[frozenRc41Marker.length + 8] ^= 0x01;
+  byteFlip[frozenRc42Marker.length + 8] ^= 0x01;
   const markerDrift = Buffer.from(frozenSuffix);
   markerDrift[0] = 0x21;
   const scenarios = [
@@ -214,7 +214,7 @@ test("the frozen rc41 suffix identity fails closed for every raw-byte boundary d
           && violation.path === "RELEASE-NOTES.md"
           && violation.rule === "UNRELATED_ISSUE_RECORD"
         )));
-        assert.equal(execution.stdout.includes(frozenRc41PrivateSnippet), false);
+        assert.equal(execution.stdout.includes(frozenRc42PrivateSnippet), false);
       } finally {
         await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
@@ -222,11 +222,11 @@ test("the frozen rc41 suffix identity fails closed for every raw-byte boundary d
   }
 });
 
-test("a duplicate rc41 heading in the prefix receives no historical exemption", async () => {
+test("a duplicate rc42 heading in the prefix receives no historical exemption", async () => {
   const root = await createPositionedFixture({
     "RELEASE-NOTES.md": releaseNotesWithPrefix(
-      `${canonicalPositioning}\n${frozenRc41Marker.toString("utf8")}Track this defect.\n`,
-      await readFrozenRc41Suffix(),
+      `${canonicalPositioning}\n${frozenRc42Marker.toString("utf8")}Track this defect.\n`,
+      await readFrozenRc42Suffix(),
     ),
   });
   try {
@@ -243,11 +243,11 @@ test("a duplicate rc41 heading in the prefix receives no historical exemption", 
   }
 });
 
-test("copying the frozen rc41 suffix to another first-party file grants no exemption", async () => {
+test("copying the frozen rc42 suffix to another first-party file grants no exemption", async () => {
   const root = await createPositionedFixture();
   try {
     await fs.mkdir(path.join(root, "source"), { recursive: true });
-    await fs.writeFile(path.join(root, "source", "copied-release-history.md"), await readFrozenRc41Suffix());
+    await fs.writeFile(path.join(root, "source", "copied-release-history.md"), await readFrozenRc42Suffix());
     const execution = runGuard(root);
     assert.equal(execution.status, 1, `${execution.stdout}\n${execution.stderr}`);
     assert.ok(JSON.parse(execution.stdout).violations.some((violation) => (

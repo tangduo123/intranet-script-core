@@ -1185,23 +1185,41 @@ export function validateGenerationSpecContent(content, request, {
     /\bfor\s*\(\s*const\s+([a-zA-Z_$][\w$]*)\s+of\s+([a-zA-Z_$][\w$]*)\s*\)\s*\{/,
   );
   const testCalls = executionInspection.testDeclarations;
+  const recordIterations = inspectSupportedRecordIterations(source, {
+    loaderIndex: loader ? Number(loader.index) : -1,
+    loaderName: loader?.[1] || "",
+  });
   const loopOpenIndex = recordLoop ? Number(recordLoop.index) + recordLoop[0].lastIndexOf("{") : -1;
   const loopCloseIndex = loopOpenIndex >= 0 ? findMatchingBrace(source, loopOpenIndex) : -1;
   const testCallIndex = testCalls.length === 1 ? Number(testCalls[0].index) : -1;
-  if (
-    !loader
-    || !recordLoop
-    || Number(loader.index) >= Number(recordLoop.index)
-    || recordLoop[2] !== loader[1]
-    || testCalls.length !== 1
-    || testCallIndex <= loopOpenIndex
-    || testCallIndex >= loopCloseIndex
-  ) {
+  const recordLoopIsCanonical = Boolean(
+    loader
+    && recordLoop
+    && recordIterations.count === 1
+    && recordIterations.forOfIndices.includes(Number(recordLoop.index))
+    && Number(loader.index) < Number(recordLoop.index)
+    && recordLoop[2] === loader[1]
+    && testCalls.length === 1
+    && testCallIndex > loopOpenIndex
+    && testCallIndex < loopCloseIndex
+  );
+  const recordForEach = recordIterations.count === 1
+    ? inspectCanonicalRecordForEach(source, {
+        loaderIndex: loader ? Number(loader.index) : -1,
+        loaderName: loader?.[1] || "",
+        testCallIndex,
+        testCallCount: testCalls.length,
+      })
+    : null;
+  if (!recordLoopIsCanonical && !recordForEach) {
     blockers.push("RECORD_TEST_SHAPE_INVALID");
   }
-  const recordVariable = recordLoop?.[1] || "";
+  const recordVariable = recordLoopIsCanonical
+    ? recordLoop[1]
+    : recordForEach?.recordVariable || "";
   if (
-    !recordVariable
+    !loader
+    || !recordVariable
     || !new RegExp(`\\b${escapeRegExp(recordVariable)}\\s*\\.\\s*data(?:\\s*\\.|\\s*\\[)`).test(source)
   ) {
     blockers.push("RECORD_DATA_REFERENCE_MISSING");
@@ -2297,6 +2315,307 @@ function planContainsExactValue(source, value) {
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function inspectSupportedRecordIterations(source, { loaderIndex, loaderName }) {
+  const inspection = { count: 0, forOfIndices: [] };
+  if (!loaderName || loaderIndex < 0) return inspection;
+  let ast;
+  try {
+    ast = babelParse(source, "candidate.spec.ts", true);
+  } catch {
+    return inspection;
+  }
+  traversePlaywrightAst(ast, {
+    ForOfStatement(loopPath) {
+      const right = loopPath.node.right;
+      if (right?.type !== "Identifier" || right.name !== loaderName) return;
+      const loaderBinding = loopPath.scope.getBinding(loaderName);
+      if (
+        !isCanonicalLoaderConstBinding(loaderBinding, loaderName, loaderIndex)
+        || !hasExclusiveLoaderBindingReference(loaderBinding, right)
+      ) return;
+      inspection.count += 1;
+      inspection.forOfIndices.push(Number(loopPath.node.start));
+    },
+    CallExpression(callPath) {
+      const callee = callPath.node.callee;
+      if (
+        callee?.type !== "MemberExpression"
+        || callee.computed
+        || callee.optional === true
+        || callPath.node.optional === true
+        || callee.object?.type !== "Identifier"
+        || callee.object.name !== loaderName
+        || callee.property?.type !== "Identifier"
+        || callee.property.name !== "forEach"
+      ) return;
+      const loaderBinding = callPath.scope.getBinding(loaderName);
+      if (
+        !isCanonicalLoaderConstBinding(loaderBinding, loaderName, loaderIndex)
+        || !hasExclusiveLoaderBindingReference(loaderBinding, callee.object)
+      ) return;
+      inspection.count += 1;
+    },
+  });
+  return inspection;
+}
+
+function inspectCanonicalRecordForEach(source, {
+  loaderIndex,
+  loaderName,
+  testCallIndex,
+  testCallCount,
+}) {
+  if (!loaderName || loaderIndex < 0 || testCallIndex < 0 || testCallCount !== 1) return null;
+  let ast;
+  try {
+    ast = babelParse(source, "candidate.spec.ts", true);
+  } catch {
+    return null;
+  }
+  const candidates = [];
+  let testDeclaration = null;
+  let testDeclarationPath = null;
+  let testOwner = null;
+  let testStatement = null;
+  traversePlaywrightAst(ast, {
+    CallExpression(callPath) {
+      if (Number(callPath.node.start) === testCallIndex) {
+        testDeclaration = callPath.node;
+        testDeclarationPath = callPath;
+        testOwner = nearestEnclosingFunction(callPath);
+        testStatement = callPath.parentPath?.node?.type === "ExpressionStatement"
+          ? callPath.parentPath.node
+          : null;
+      }
+      const callee = callPath.node.callee;
+      if (
+        callee?.type !== "MemberExpression"
+        || callee.computed
+        || callee.optional === true
+        || callPath.node.optional === true
+        || callee.object?.type !== "Identifier"
+        || callee.object.name !== loaderName
+        || callee.property?.type !== "Identifier"
+        || callee.property.name !== "forEach"
+      ) return;
+      const loaderBinding = callPath.scope.getBinding(loaderName);
+      if (
+        !isCanonicalLoaderConstBinding(loaderBinding, loaderName, loaderIndex)
+        || !hasExclusiveLoaderBindingReference(loaderBinding, callee.object)
+        || Number(loaderBinding.path.parentPath.node.end) >= Number(callPath.node.start)
+      ) return;
+      if (
+        callPath.parentPath?.node?.type !== "ExpressionStatement"
+        || callPath.parentPath?.parentPath?.node?.type !== "Program"
+      ) return;
+      if (callPath.node.arguments.length !== 1) return;
+      const callback = callPath.node.arguments[0];
+      if (
+        callback?.type !== "ArrowFunctionExpression"
+        || callback.async
+        || callback.generator
+        || callback.params.length !== 1
+        || callback.params[0].type !== "Identifier"
+        || callback.body?.type !== "BlockStatement"
+      ) return;
+      const callbackPath = callPath.get("arguments")?.[0];
+      const recordBinding = callbackPath?.scope?.getBinding(callback.params[0].name);
+      if (
+        !recordBinding?.constant
+        || recordBinding.constantViolations?.length !== 0
+        || recordBinding.identifier !== callback.params[0]
+        || bindingHasRootedMutation(recordBinding)
+      ) return;
+      candidates.push({
+        callback,
+        recordBinding,
+        recordReferences: [...recordBinding.referencePaths],
+        recordVariable: callback.params[0].name,
+      });
+    },
+  });
+  const testCallback = testDeclaration?.arguments?.at(-1);
+  const testTitle = testDeclaration?.arguments?.[0];
+  const testCallbackBody = ["ArrowFunctionExpression", "FunctionExpression"].includes(testCallback?.type)
+    && testCallback.body?.type === "BlockStatement"
+    ? testCallback.body
+    : null;
+  const matches = candidates.filter(({
+    callback,
+    recordBinding,
+    recordReferences,
+    recordVariable,
+  }) => (
+    callback === testOwner
+    && testDeclaration
+    && testStatement
+    && callback.body.body.includes(testStatement)
+    && testCallbackBody
+    && testTitle
+    && !containsShadowedBinding(testDeclarationPath, recordVariable, recordBinding)
+    && hasOnlyCanonicalRecordReferences(recordReferences, { testCallbackBody, testTitle })
+  ));
+  return candidates.length === 1 && matches.length === 1
+    ? { recordVariable: matches[0].recordVariable }
+    : null;
+}
+
+function containsShadowedBinding(rootPath, name, expectedBinding) {
+  let shadowed = false;
+  rootPath?.traverse({
+    Identifier(identifierPath) {
+      if (
+        identifierPath.node.name === name
+        && identifierPath.scope.getBinding(name) !== expectedBinding
+      ) shadowed = true;
+    },
+  });
+  return shadowed;
+}
+
+function isDirectRecordDataReference(referencePath) {
+  return isDirectRecordPropertyReference(referencePath, "data");
+}
+
+function isDirectRecordPropertyReference(referencePath, propertyName) {
+  const member = referencePath.parentPath?.node;
+  return Boolean(
+    member?.type === "MemberExpression"
+    && member.object === referencePath.node
+    && !member.computed
+    && member.optional !== true
+    && member.property?.type === "Identifier"
+    && member.property.name === propertyName
+  );
+}
+
+function bindingHasRootedMutation(binding) {
+  return binding.referencePaths.some((referencePath) => {
+    let targetPath = referencePath;
+    while (
+      ["MemberExpression", "OptionalMemberExpression"].includes(targetPath.parentPath?.node?.type)
+      && targetPath.parentPath.node.object === targetPath.node
+    ) {
+      targetPath = targetPath.parentPath;
+    }
+    return isMutationTarget(targetPath);
+  });
+}
+
+function hasOnlyCanonicalRecordReferences(referencePaths, { testCallbackBody, testTitle }) {
+  let hasDataField = false;
+  let hasName = false;
+  for (const referencePath of referencePaths) {
+    if (isDirectRecordPropertyReference(referencePath, "name")) {
+      if (!nodeContainsReference(testTitle, referencePath)) return false;
+      hasName = true;
+      continue;
+    }
+    if (!isConcreteRecordDataFieldReference(referencePath)) return false;
+    if (!nodeContainsReference(testCallbackBody, referencePath)) return false;
+    hasDataField = true;
+  }
+  return hasDataField && hasName;
+}
+
+function nodeContainsReference(node, referencePath) {
+  return Boolean(
+    node
+    && Number(referencePath.node.start) >= Number(node.start)
+    && Number(referencePath.node.end) <= Number(node.end)
+  );
+}
+
+function isConcreteRecordDataFieldReference(referencePath) {
+  if (!isDirectRecordDataReference(referencePath)) return false;
+  const dataMemberPath = referencePath.parentPath;
+  const fieldMemberPath = dataMemberPath.parentPath;
+  return Boolean(
+    fieldMemberPath?.node?.type === "MemberExpression"
+    && fieldMemberPath.node.object === dataMemberPath.node
+    && fieldMemberPath.node.optional !== true
+    && staticMemberNameAtPath(fieldMemberPath) !== null
+  );
+}
+
+function isMutationTarget(targetPath) {
+  let cursor = targetPath;
+  while (cursor?.parentPath) {
+    const parentPath = cursor.parentPath;
+    const parent = parentPath.node;
+    if (parent?.type === "AssignmentExpression") return parent.left === cursor.node;
+    if (parent?.type === "UpdateExpression") return parent.argument === cursor.node;
+    if (parent?.type === "UnaryExpression" && parent.operator === "delete") {
+      return parent.argument === cursor.node;
+    }
+    if (["ForInStatement", "ForOfStatement"].includes(parent?.type)) {
+      return parent.left === cursor.node;
+    }
+    const carriesAssignmentTarget = (
+      (parent?.type === "ObjectProperty" && parent.value === cursor.node)
+      || (parent?.type === "RestElement" && parent.argument === cursor.node)
+      || (parent?.type === "AssignmentPattern" && parent.left === cursor.node)
+      || (parent?.type === "ArrayPattern" && parent.elements.includes(cursor.node))
+      || (parent?.type === "ObjectPattern" && parent.properties.includes(cursor.node))
+      || ([
+        "ParenthesizedExpression",
+        "TSAsExpression",
+        "TSNonNullExpression",
+        "TypeCastExpression",
+      ].includes(parent?.type) && parent.expression === cursor.node)
+    );
+    if (!carriesAssignmentTarget) return false;
+    cursor = parentPath;
+  }
+  return false;
+}
+
+function nearestEnclosingFunction(targetPath) {
+  for (let cursor = targetPath.parentPath; cursor; cursor = cursor.parentPath) {
+    if ([
+      "ArrowFunctionExpression",
+      "ClassMethod",
+      "FunctionDeclaration",
+      "FunctionExpression",
+      "ObjectMethod",
+    ].includes(cursor.node?.type)) return cursor.node;
+  }
+  return null;
+}
+
+function isCanonicalLoaderConstBinding(binding, loaderName, loaderIndex) {
+  const declarationPath = binding?.path;
+  const declaration = declarationPath?.node;
+  const statement = declarationPath?.parentPath?.node;
+  const initializer = declaration?.init;
+  const loaderFunctionBinding = declarationPath?.scope?.getBinding("loadTestRecords");
+  return Boolean(
+    binding?.constant
+    && binding?.constantViolations?.length === 0
+    && declaration?.type === "VariableDeclarator"
+    && declaration.id?.type === "Identifier"
+    && declaration.id.name === loaderName
+    && binding?.identifier === declaration.id
+    && statement?.type === "VariableDeclaration"
+    && statement.kind === "const"
+    && Number(statement.start) === loaderIndex
+    && initializer?.type === "CallExpression"
+    && initializer.optional !== true
+    && initializer.callee?.type === "Identifier"
+    && initializer.callee.name === "loadTestRecords"
+    && initializer.arguments.length === 1
+    && ["StringLiteral", "Literal"].includes(initializer.arguments[0]?.type)
+    && typeof initializer.arguments[0]?.value === "string"
+    && loaderFunctionBinding?.path?.node?.type === "ImportSpecifier"
+    && loaderFunctionBinding.path.node.local?.name === "loadTestRecords"
+  );
+}
+
+function hasExclusiveLoaderBindingReference(binding, expectedNode) {
+  return binding?.referencePaths?.length === 1
+    && binding.referencePaths[0].node === expectedNode;
 }
 
 function findMatchingBrace(source, openIndex) {

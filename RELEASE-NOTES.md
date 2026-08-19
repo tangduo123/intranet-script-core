@@ -1,3 +1,48 @@
+# intranet-script-core 0.1.0-rc.43
+
+`0.1.0-rc.43` is the sole fix-forward successor to rc.42. Rc.42 is an
+immutable failed version frozen at commit
+`e95fd44c8706a4a774986ddffe007ee600d85a44`, tree
+`b35baf0917bbcae065e48ef89e1b62aaee5e9228`, sole parent
+`51e31037a997df6ff50cfca015234c384e4ba23f`, in the exact 38-commit history.
+
+Rc.42 tombstone status: `LOCAL_FAILED_D_MAIN_PATH_GENERATION_STATIC_VALIDATION`.
+Exactly two rc.42 D-main-path Generation invocations were consumed and will
+not be rerun. At its 300-second request limit, the external caller cancelled
+the first. The second completed after 423459 ms and failed
+closed with three static blockers; its bounded diagnostics recorded attempt 2
+and recovery true. No generated script was accepted or run.
+
+The rc.42 annotated tag object
+`1fa1a69e0f1ff48e2cba5e50c7c39b24ca237bbc` existed only in an isolated
+candidate. There is no authoritative local rc.42 tag, no push, no remote rc.42
+tag, no GitHub Release, and no published asset. The complete rc.42 body and all
+prior release notes are preserved byte-for-byte below.
+
+OpenCode drives Playwright to generate an automation script from a test case.
+输入用例，生成 Playwright 自动化脚本。
+
+What changes in rc.43:
+
+- Static validation distinguishes safe data iteration such as `forEach` from
+  Playwright multi-match action misuse, while still making genuine ambiguous
+  or multi-match action patterns fail closed.
+- The Generation prompt states the same executable-script constraints before
+  OpenCode produces the reviewable Playwright spec; no second reasoning system
+  or target-specific workflow is added.
+- Repository and publication governance bind rc.43 directly to frozen rc.42
+  while permanently rejecting every rc.42 tag and GitHub Release.
+
+The expected publication set remains exactly three assets:
+
+- `intranet-script-core-0.1.0-rc.43.zip`
+- `intranet-script-core-0.1.0-rc.43.zip.sha256`
+- `intranet-script-core-0.1.0-rc.43.build-receipt.json`
+
+No successful rc.43 D-main-path validation, artifact build, push, tag, GitHub
+Release, or asset publication is claimed here. No rc.43 publication claim is
+made.
+
 # intranet-script-core 0.1.0-rc.42
 
 `0.1.0-rc.42` is the sole fix-forward successor to rc.41. Rc.41 is an

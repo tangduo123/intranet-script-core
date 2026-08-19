@@ -3510,6 +3510,97 @@ test("an invalid Generator checkpoint is recovered on a clean stage before Heale
   assert.deepEqual(await readdir(prepared.stagingRoot), []);
 });
 
+test("Generator checkpoint recovery supplies an executable dataset contract to OpenCode", async (t) => {
+  const specPath = "tests/generated/AUT-000001.spec.ts";
+  const canonicalRecordBlock = [
+    "for (const rec of records) {",
+    '  test("frozen neutral behavior " + rec.name, async ({ page }) => {',
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    "  });",
+    "}",
+  ].join("\n");
+  const invalidRecordBlock = [
+    'test("frozen neutral behavior", async ({ page }) => {',
+    '  await expect(page.getByRole("status")).toHaveText("sample");',
+    "});",
+  ].join("\n");
+  const makeInvalidRecordShape = (source) => {
+    const rejected = source.replace(canonicalRecordBlock, invalidRecordBlock);
+    assert.notEqual(rejected, source);
+    return rejected;
+  };
+  const hasExecutableDatasetContract = (prompt) => {
+    const source = String(prompt || "");
+    return source.includes('loadTestRecords("DATA-000001")')
+      && source.includes("records.forEach((record) => {")
+      && source.includes("for (const record of records) {")
+      && /exactly one test\(\.\.\.\) declaration inside/u.test(source)
+      && /test title[^.]*record\.name/u.test(source)
+      && /dataset-derived[^.]*record\.data/u.test(source)
+      && /Generator journal or live MCP[^.]*real-time browser operations only/u.test(source)
+      && /before writing the spec[^.]*record\.data binding/u.test(source)
+      && source.includes("Recovery action for HARDCODED_DATA_VALUE:")
+      && source.includes("Recovery action for RECORD_DATA_REFERENCE_MISSING:")
+      && source.includes("Recovery action for RECORD_TEST_SHAPE_INVALID:");
+  };
+  const corruptGeneratorAttempts = new Map();
+  const generatorPrompts = [];
+  let generatorRunCount = 0;
+  let generatorExportCount = 0;
+  const prepared = await prepareRuntime(t, {
+    async mutate({ generationRole, kind, options, result, sessionId }) {
+      if (kind === "generation" && generationRole === "generator") {
+        generatorRunCount += 1;
+        generatorPrompts.push(options.stdin);
+        const shouldCorrupt = generatorRunCount === 1
+          || !hasExecutableDatasetContract(options.stdin);
+        corruptGeneratorAttempts.set(generatorRunCount, shouldCorrupt);
+        if (shouldCorrupt) {
+          const stagedSpecPath = path.join(options.cwd, specPath);
+          await writeFile(
+            stagedSpecPath,
+            makeInvalidRecordShape(await readFile(stagedSpecPath, "utf8")),
+            "utf8",
+          );
+        }
+        return result;
+      }
+      if (kind !== "export" || sessionId !== "ses_fixture_generator") return result;
+      generatorExportCount += 1;
+      if (!corruptGeneratorAttempts.get(generatorExportCount)) return result;
+      const exported = JSON.parse(result.stdout);
+      const write = exported.messages[0].parts.find(
+        (candidate) => candidate.tool === "playwright-test_generator_write_test",
+      );
+      write.state.input.code = makeInvalidRecordShape(write.state.input.code);
+      return outputResult(`${JSON.stringify(exported)}\n`);
+    },
+  });
+  prepared.harness.reset();
+
+  const output = await prepared.runtime.scriptDevelopment.develop(
+    fixtureGenerationRequest(prepared.profile.generationProfile),
+  );
+
+  assert.equal(output.protocolVersion, "playwright-role-output.v2");
+  assert.deepEqual(
+    prepared.harness.calls
+      .filter(({ kind }) => kind === "generation")
+      .map(({ generationRole }) => generationRole),
+    ["planner", "generator", "planner", "generator", "healer"],
+  );
+  assert.equal(generatorPrompts.length, 2);
+  assert.match(
+    generatorPrompts[1],
+    /RECOVERY_STATIC_BLOCKER_CODES_JSON:\["HARDCODED_DATA_VALUE","RECORD_DATA_REFERENCE_MISSING","RECORD_TEST_SHAPE_INVALID"\]/u,
+  );
+  assert.equal(hasExecutableDatasetContract(generatorPrompts[1]), true);
+  assert.match(output.spec.content, /for \(const rec of records\)/u);
+  assert.match(output.spec.content, /rec\.name/u);
+  assert.match(output.spec.content, /rec\.data\.label/u);
+  assert.deepEqual(await readdir(prepared.stagingRoot), []);
+});
+
 test("checkpoint recovery preserves ToolPart errors observed on the rejected Generator stage", async (t) => {
   const specPath = "tests/generated/AUT-000001.spec.ts";
   const originalLine = '    await expect(page.getByRole("status")).toHaveText(rec.data.label);';

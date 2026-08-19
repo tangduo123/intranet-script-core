@@ -4385,6 +4385,615 @@ test("an unreviewed secret-ref profile cannot create a candidate for later appro
   assert.deepEqual(listed.body.scriptVersions, []);
 });
 
+test("canonical records.forEach generation succeeds through the public HTTP seam", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput();
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-0001",
+  );
+
+  assert.equal(generated.status, 201, JSON.stringify(generated.body));
+  assert.equal(generated.body.scriptVersion.spec.content, output.spec.content);
+});
+
+test("canonical records.forEach allows a transparent alias of one callback data leaf", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    const expectedLabel = rec.data.label;\n    await expect(page.getByRole("status")).toHaveText(expectedLabel);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-leaf-alias-0001",
+  );
+
+  assert.equal(generated.status, 201, JSON.stringify(generated.body));
+  assert.equal(generated.body.scriptVersion.spec.content, output.spec.content);
+});
+
+test("canonical records.forEach still rejects a hardcoded reviewed dataset value", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+      'await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+      'void rec.data.label;\n    await expect(page.getByRole("status")).toHaveText("sample");',
+    ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-hardcoded-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("HARDCODED_DATA_VALUE"));
+});
+
+test("canonical records.forEach rejects iteration before its dataset loader", async (t) => {
+  const loader = 'const records = loadTestRecords("DATA-000001");';
+  const output = fixtureCanonicalForEachRoleOutput((source) => (
+    `${source.replace(`${loader}\n`, "").trimEnd()}\n${loader}\n`
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-before-loader-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects an iterator wrapped by a conditional", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source
+    .replace("records.forEach((rec) => {", "if (true) {\n  records.forEach((rec) => {")
+    .replace("\n});\n", "\n  });\n}\n"));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-conditional-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects an iterator outside the Program body", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source
+    .replace("records.forEach((rec) => {", "function registerTests() {\n  records.forEach((rec) => {")
+    .replace("\n});\n", "\n  });\n}\nregisterTests();\n"));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-nested-function-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects a test call that is not a direct statement", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '  test("frozen neutral behavior " + rec.name,',
+    '  void test("frozen neutral behavior " + rec.name,',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-indirect-test-statement-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects a test declaration wrapped by a conditional", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source
+    .replace('  test("frozen neutral behavior " + rec.name,', '  if (true) {\n    test("frozen neutral behavior " + rec.name,')
+    .replace("\n  });\n});\n", "\n    });\n  }\n});\n"));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-conditional-test-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects a second top-level iterator over the loader binding", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => (
+    `${source.trimEnd()}\nrecords.forEach((other) => { void other; });\n`
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-second-top-level-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects a nested second iterator over the loader binding", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    "records.forEach((rec) => {",
+    "records.forEach((rec) => {\n  records.forEach((other) => { void other; });",
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-nested-second-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("a dataset loader binding supports exactly one record iterator", async (t) => {
+  const appendToRoleOutput = (output, statement) => {
+    output.spec.content = `${output.spec.content.trimEnd()}\n${statement}\n`;
+    output.files[0].content = output.spec.content;
+    return output;
+  };
+  const cases = [
+    {
+      name: "for-of plus forEach mutation",
+      key: "generation-record-iterator-for-of-foreach-0001",
+      output: appendToRoleOutput(
+        fixtureRoleOutput(),
+        "records.forEach((other) => { other.data.label = other.data.label; });",
+      ),
+    },
+    {
+      name: "forEach plus extra for-of",
+      key: "generation-record-iterator-foreach-for-of-0001",
+      output: appendToRoleOutput(
+        fixtureCanonicalForEachRoleOutput(),
+        "for (const other of records) { void other; }",
+      ),
+    },
+    {
+      name: "two for-of loops",
+      key: "generation-record-iterator-two-for-of-0001",
+      output: appendToRoleOutput(
+        fixtureRoleOutput(),
+        "for (const other of records) { void other; }",
+      ),
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const generated = await generateFixtureOutputThroughPublicHttp(
+        subtest,
+        fixture.output,
+        fixture.key,
+      );
+
+      assert.deepEqual(
+        [generated.status, generated.body.code],
+        [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+      );
+      assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+    });
+  }
+});
+
+test("a canonical for-of rejects every additional noncanonical use of its dataset loader binding", async (t) => {
+  const appendToRoleOutput = (statement) => {
+    const output = fixtureRoleOutput();
+    output.spec.content = `${output.spec.content.trimEnd()}\n${statement}\n`;
+    output.files[0].content = output.spec.content;
+    return output;
+  };
+  const cases = [
+    {
+      name: "computed literal forEach",
+      key: "generation-record-loader-computed-foreach-0001",
+      statement: 'records["forEach"]((other) => { void other; });',
+    },
+    {
+      name: "computed dynamic method",
+      key: "generation-record-loader-dynamic-method-0001",
+      statement: 'const method = "forEach";\nrecords[method]((other) => { void other; });',
+    },
+    {
+      name: "optional receiver forEach",
+      key: "generation-record-loader-optional-receiver-0001",
+      statement: "records?.forEach((other) => { void other; });",
+    },
+    {
+      name: "optional forEach call",
+      key: "generation-record-loader-optional-call-0001",
+      statement: "records.forEach?.((other) => { void other; });",
+    },
+    {
+      name: "aliased forEach method",
+      key: "generation-record-loader-aliased-method-0001",
+      statement: "const each = records.forEach;\neach((other) => { void other; });",
+    },
+  ];
+
+  for (const fixture of cases) {
+    await t.test(fixture.name, async (subtest) => {
+      const generated = await generateFixtureOutputThroughPublicHttp(
+        subtest,
+        appendToRoleOutput(fixture.statement),
+        fixture.key,
+      );
+
+      assert.deepEqual(
+        [generated.status, generated.body.code],
+        [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+      );
+      assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+    });
+  }
+});
+
+test("canonical records.forEach rejects overriding the loader binding forEach property", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    'const records = loadTestRecords("DATA-000001");',
+    'const records = loadTestRecords("DATA-000001");\nrecords.forEach = () => {};',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-property-override-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects mutation rooted at a loader record", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    'const records = loadTestRecords("DATA-000001");',
+    'const records = loadTestRecords("DATA-000001");\nrecords[0] = records[0];',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-record-mutation-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects mutation rooted at callback record data", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    rec.data.label = rec.data.label;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-callback-data-mutation-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects destructuring assignment rooted at callback record data", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    ({ value: rec.data.label } = { value: rec.data.label });\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-callback-data-destructure-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects destructuring data from the callback record", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    const { data } = rec;\n    void data.label;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-record-destructure-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects aliasing the callback record as a whole", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    const alias = rec;\n    void alias.data.label;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-record-alias-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects aliasing callback record data as a whole", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    const data = rec.data;\n    void data.label;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-data-alias-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects passing whole callback data to Object.assign", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    Object.assign(rec.data, { other: "value" });\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-object-assign-data-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects passing whole callback data to Object.defineProperty", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    Object.defineProperty(rec.data, "other", { value: "value" });\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-object-define-property-data-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects passing whole callback data to an arbitrary call", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source
+    .replace(
+      'const records = loadTestRecords("DATA-000001");',
+      'function mutate(value) { void value; }\nconst records = loadTestRecords("DATA-000001");',
+    )
+    .replace(
+      '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+      '    mutate(rec.data);\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-arbitrary-data-call-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects using callback data as a whole value", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    void rec.data;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-whole-data-value-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects using the callback record as a bare value", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    void rec;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-bare-record-value-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects callback record properties outside name and data", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    void rec.other;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-other-record-property-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects callback record name references outside the title", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    '    void rec.name;\n    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-record-name-body-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects callback data field references outside the test body", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    'test("frozen neutral behavior " + rec.name,',
+    'test("frozen neutral behavior " + rec.name + rec.data.label,',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-data-field-title-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects shadowing the callback record inside the test", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    '    await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+    [
+      "    void rec.data.label;",
+      "    {",
+      '      const rec = { data: { label: "shadow-value" } };',
+      '      await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+      "    }",
+    ].join("\n"),
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-record-shadow-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects dataset data used only in the test title", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source
+    .replace(
+      'test("frozen neutral behavior " + rec.name,',
+      'test("frozen neutral behavior " + rec.name + rec.data.label,',
+    )
+    .replace(
+      'await expect(page.getByRole("status")).toHaveText(rec.data.label);',
+      'await expect(page.getByRole("status")).toBeVisible();',
+    ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-title-only-data-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
+test("canonical records.forEach rejects a title without the callback record name", async (t) => {
+  const output = fixtureCanonicalForEachRoleOutput((source) => source.replace(
+    'test("frozen neutral behavior " + rec.name,',
+    'test("frozen neutral behavior",',
+  ));
+  const generated = await generateFixtureOutputThroughPublicHttp(
+    t,
+    output,
+    "generation-canonical-foreach-title-record-name-0001",
+  );
+
+  assert.deepEqual(
+    [generated.status, generated.body.code],
+    [409, "GENERATION_SPEC_STATIC_VALIDATION_FAILED"],
+  );
+  assert.ok(generated.body.details.blockers.includes("RECORD_TEST_SHAPE_INVALID"));
+});
+
 test("a spec without the exact dataset loader, record loop, and rec.data references is rejected", async (t) => {
   const output = fixtureRoleOutput();
   output.spec.content = [
@@ -7808,6 +8417,15 @@ function fixtureRoleOutput() {
   };
 }
 
+function fixtureCanonicalForEachRoleOutput(mutate = (source) => source) {
+  const output = fixtureRoleOutput();
+  output.spec.content = mutate(output.spec.content
+    .replace("for (const rec of records) {", "records.forEach((rec) => {")
+    .replace("\n}\n", "\n});\n"));
+  output.files[0].content = output.spec.content;
+  return output;
+}
+
 function fixtureRoleOutputV2Base() {
   const legacy = fixtureRoleOutput();
   return {
@@ -8049,6 +8667,20 @@ async function createDataReadyTask(
   });
   assert.equal(bound.status, 200, JSON.stringify(bound.body));
   return bound.body.task;
+}
+
+async function generateFixtureOutputThroughPublicHttp(t, output, idempotencyKey) {
+  const harness = await createOutputGenerationHarness(t, output);
+  const task = await createDataReadyTask(harness.url);
+  return requestJson(harness.url, `/api/intranet/tasks/${task.id}/generate`, {
+    method: "POST",
+    headers: { ...projectHeaders, "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({
+      expectedTaskVersion: task.version,
+      expectedTaskDigest: task.digest,
+      profileRef: { id: "PROFILE-000001", version: 1, digest: "a".repeat(64) },
+    }),
+  });
 }
 
 async function requestJson(baseUrl, pathname, options = {}) {

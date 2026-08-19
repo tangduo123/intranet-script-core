@@ -6854,6 +6854,21 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
     "Do not use browser_evaluate as a generation strategy because the Generator journal can turn it into forbidden page.evaluate code.",
     "The product-owned final Playwright run is the pass/fail authority when no non-throwing live verifier exists; an expected MCP ToolPart error is never assertion evidence.",
   ];
+  const generatorDatasetPolicy = [
+    `Import loadTestRecords from \"../../src/data/testData\", then bind loadTestRecords(\"${datasetId}\") to a local collection such as records before declaring tests.`,
+    "Use exactly one supported executable iteration shape: records.forEach((record) => { ... }); or for (const record of records) { ... }. Both official Generator shapes are valid.",
+    "Declare exactly one test(...) declaration inside the selected record iteration; the test title must include record.name so each enabled record creates one named test.",
+    "Every dataset-derived navigation value, form input, expected value, assertion value, and other sink must read through record.data; never copy a frozen dataset value into the spec.",
+    "Concrete values observed in the Generator journal or live MCP are for real-time browser operations only; before writing the spec, replace every dataset-derived observed value with its record.data binding.",
+  ];
+  const generatorStaticRecoveryActions = recoveryStaticBlockerCodes.flatMap((code) => {
+    const action = {
+      HARDCODED_DATA_VALUE: "Recovery action for HARDCODED_DATA_VALUE: replace every copied frozen dataset literal with the corresponding record.data property.",
+      RECORD_DATA_REFERENCE_MISSING: "Recovery action for RECORD_DATA_REFERENCE_MISSING: read every dataset-derived sink through record.data, including inputs and expected assertion values.",
+      RECORD_TEST_SHAPE_INVALID: "Recovery action for RECORD_TEST_SHAPE_INVALID: keep the loader binding before one supported record iteration, put exactly one test(...) declaration inside it, and include record.name in the test title.",
+    }[code];
+    return action ? [action] : [];
+  });
   return [
     {
       phase: "planner",
@@ -6882,7 +6897,7 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
         "Use the exact official Playwright Generator workflow and the saved plan.",
         `Call generator_setup_page exactly once with plan \"product-bound\", project \"${PROJECT_NAME}\", and seedFile \"${paths.seed}\". The product-owned MCP boundary supplies the verified saved plan and replaces that short placeholder at the wire boundary; never copy the complete plan into the tool input. An optional role observation may read \"${paths.plan}\", but that read is not an authority or prerequisite.`,
         `Write only \"${paths.spec}\".`,
-        `Import loadTestRecords from \"../../src/data/testData\", call loadTestRecords(\"${datasetId}\"), and iterate the returned frozen records for exactly one scenario.`,
+        ...generatorDatasetPolicy,
         "Do not hardcode dataset records, credentials, target URLs, or environment values.",
         "Produce an executable deterministic-policy-clean Playwright spec.",
         "Do not use test.fixme, test.skip, test.fail, test.only, describe.only, or any non-executing, focused, expected-failure, or status modifier.",
@@ -6895,6 +6910,7 @@ function governedRoleTasks({ request, paths, recoveryContext = null }) {
           ...(recoveryStaticBlockerCodes.length > 0 ? [
             "The prior Generator checkpoint failed deterministic static policy. Produce a new portable policy-clean spec without reusing the rejected source.",
             `RECOVERY_STATIC_BLOCKER_CODES_JSON:${canonicalJson(recoveryStaticBlockerCodes)}`,
+            ...generatorStaticRecoveryActions,
           ] : []),
           ...(recoveryContext.toolClass === "browser-assertion"
             && recoveryContext.errorClass === "assertion-not-satisfied" ? [
